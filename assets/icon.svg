@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1F2A44"/>
+      <stop offset="1" stop-color="#0F1626"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <!-- loop: an open circle whose arrowhead continues the arc's tangent -->
+  <path d="M 638.8 273.6 A 270 270 0 1 1 273.6 385.2" fill="none" stroke="#7DD3FC" stroke-width="72" stroke-linecap="round"/>
+  <path d="M 207.4 350.0 L 329.0 281.1 L 339.8 420.5 Z" fill="#7DD3FC" stroke="#7DD3FC" stroke-width="20" stroke-linejoin="round"/>
+  <!-- gate: a check mark, centered -->
+  <path d="M 392 516 L 472 596 L 632 436" fill="none" stroke="#86EFAC" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
