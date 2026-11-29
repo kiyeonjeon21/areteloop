@@ -33,9 +33,11 @@ All notable changes to this project are listed here.
 - Record end-to-end results and remaining unverified items
 - Record interactive-mode findings
 - Describe the recorder and hook-side finalization, and record the final run
+- Record the verified GitHub install path
 
 ### Maintenance
 
 - Generate changelog for v0.1.0
+- Regenerate changelog for v0.1.0
 - Regenerate changelog for v0.1.0
 
