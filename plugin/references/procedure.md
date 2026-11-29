@@ -8,14 +8,19 @@ Do not edit, stash, reset or commit anything yourself.
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
-Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
+Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
 For resume, text after the flags is the user's answers to earlier questions.
 
 ## 2. Check the preflight facts
 
 Look at the preflight JSON shown above.
 
-- `inGitRepo` false, or `hasCommits` false: tell the user areteloop needs a git repository with at least one commit, and stop.
+- `inGitRepo` false, or `hasCommits` false: the project has no first commit yet. Only for the `all` and `roadmap` phases, offer to create it, using `bootstrap`:
+  - If `bootstrap.refused` is set, show it and stop.
+  - If `bootstrap.risky` or `bootstrap.heavy` is not empty, list them, ask the user to add them to `.gitignore`, and stop.
+  - Otherwise show `bootstrap.fileCount` and the first `bootstrap.files`, and ask with AskUserQuestion whether to create the initial commit with them (and `git init` first when `bootstrap.needsInit` is true). This step needs the user's yes.
+  - On yes, run `node <STATE> bootstrap`, show its output, and continue with step 3. On no, stop.
+  - For every other phase, tell the user areteloop needs a git repository with at least one commit, and stop.
 - `clean` false and the phase changes code (run without `--mode plan`, build, simplify, ship): list `dirtyFiles` and ask the user to commit or stash those changes themselves. Stop. Never stash, reset or commit for them.
 
 ## 3. Prepare the run
@@ -33,9 +38,9 @@ Otherwise its output is the workflow args JSON.
 
 ## 4. Start the workflow
 
-Call the Workflow tool with `name: "areteloop:loop"` and `args` set to the args JSON object, unchanged.
+Call the Workflow tool with `name` set to the `workflow` value in the args JSON (`areteloop:loop` or `areteloop:roadmap`) and `args` set to the args JSON object, unchanged.
 
-If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` in their allowed tools. Then stop. Do not run the phases by hand.
+If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` (and `Workflow(areteloop:roadmap)` for roadmaps) in their allowed tools. Then stop. Do not run the phases by hand.
 
 After the workflow starts, record its run id:
 
@@ -52,6 +57,7 @@ Report it to the user from the returned value, without running any command:
 
 - the status and termination reason, and the detail if there is one;
 - for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
+- for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`;
 - otherwise: `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
 - `unresolved`, `preexistingFailures` and `nextSteps`;
 - where the evidence is: `/areteloop:status` prints it.

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -275,7 +276,8 @@ test('resume of a plan-only run refuses a dirty tree', () => {
 test('the procedure subcommand prints the shared skill procedure', () => {
   const out = execFileSync('node', [STATE, 'procedure'], { cwd: '/', encoding: 'utf8', env })
   assert.match(out, /^# areteloop procedure/)
-  assert.match(out, /Workflow tool with `name: "areteloop:loop"`/)
+  assert.match(out, /`workflow` value in the args JSON/)
+  assert.match(out, /node <STATE> bootstrap/)
 })
 
 test('every skill that injects the procedure does it through the state script, never cat', () => {
@@ -290,8 +292,13 @@ test('every skill that injects the procedure does it through the state script, n
 
 test('raw arguments are parsed into requirement and flags by the script', () => {
   assert.deepEqual(parseUserArgs('all', '"Add a --json flag to export" --mode plan --max-iterations 3 --model builder=sonnet --model judge=opus'), {
-    phase: 'all', requirement: 'Add a --json flag to export', flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
+    phase: 'all', requirement: 'Add a --json flag to export', words: ['Add a --json flag to export'], flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
   })
+  const rm = parseUserArgs('roadmap', 'docs/SPEC.md --auto --max-milestones 4')
+  assert.equal(rm.auto, true)
+  assert.equal(rm.flags.limits.maxMilestones, 4)
+  assert.deepEqual(rm.words, ['docs/SPEC.md'])
+  assert.throws(() => parseUserArgs('roadmap', 'x --auto=yes'), /Unknown option --auto/)
   assert.equal(parseUserArgs('all', "Don't break the API, add caching").requirement, "Don't break the API, add caching")
   assert.equal(parseUserArgs('all', 'Add x --max-parallel=2').flags.limits.maxParallel, 2)
   assert.equal(parseUserArgs('review', '--base main').base, 'main')
@@ -339,4 +346,127 @@ test('finish ignores a report recorded before the current phase started', () => 
     assert.equal(err.status, 2)
     assert.match(err.stderr, /No final report was recorded/)
   } finally { r.cleanup() }
+})
+
+test('roadmap prepare detects a spec file inside the repository and names the roadmap workflow', () => {
+  const r = tempRepo()
+  try {
+    mkdirSync(join(r.dir, 'docs'))
+    writeFileSync(join(r.dir, 'docs', 'SPEC.md'), '# spec\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'spec'])
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    try {
+      const a = prepare(parseUserArgs('roadmap', 'docs/SPEC.md start with the CLI'), r.dir)
+      assert.equal(a.workflow, 'areteloop:roadmap')
+      assert.equal(a.specPath, 'docs/SPEC.md')
+      assert.equal(a.requirement, 'start with the CLI')
+      assert.equal(a.auto, false)
+      assert.equal(a.repo.runBranch, undefined, 'no branch until the roadmap is implemented')
+      const b = prepare(parseUserArgs('roadmap', 'docs/SPEC.md --auto'), r.dir)
+      assert.equal(b.auto, true)
+      assert.match(b.repo.runBranch, /^areteloop\//)
+      assert.throws(() => prepare(parseUserArgs('roadmap', 'docs/MISSING.md'), r.dir), /does not exist/)
+      assert.throws(() => prepare(parseUserArgs('roadmap', '/etc/hosts'), r.dir), /inside the repository/)
+      const t = prepare(parseUserArgs('roadmap', 'Build a todo CLI with add and list'), r.dir)
+      assert.equal(t.specPath, undefined)
+      assert.equal(t.requirement, 'Build a todo CLI with add and list')
+    } finally { process.chdir(cwd) }
+    const normal = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+    assert.equal(normal.workflow, 'areteloop:loop')
+  } finally { r.cleanup() }
+})
+
+test('roadmap resume skips passed milestones, carries their checks, and retries a failed one with a full budget', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }, { id: 'M3', title: 'three' }] }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }] } } })
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M2', output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M2', output: { tasks: [{ id: 'T1' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, milestone: 'M2', output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 5, milestone: 'M2', output: { checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M2', gatePassed: false, terminationReason: 'max_iterations' } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.workflow, 'areteloop:roadmap')
+    assert.equal(res.auto, true)
+    assert.deepEqual(res.passedMilestones, [{ id: 'M1' }])
+    assert.deepEqual(res.carriedChecks.map(c => c.name), ['test-M1'])
+    assert.equal(res.resumeMilestone.id, 'M2')
+    assert.deepEqual(res.resumeMilestone.completedTaskIds, ['T1'])
+    assert.equal(res.resumeMilestone.iterationsUsed, undefined)
+    assert.match(res.repo.runBranch, /^areteloop\//, 'implementing the roadmap creates the run branch')
+    const text = statusData(a.runId, r.dir).milestones
+    assert.deepEqual(text.map(m => m.state), ['passed', 'failed (max_iterations)', 'pending'])
+  } finally { r.cleanup() }
+})
+
+test('bootstrap creates the first commit of a new project, and preflight shows what it would include', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-boot-')))
+  try {
+    mkdirSync(join(dir, 'docs'))
+    writeFileSync(join(dir, 'docs', 'SPEC.md'), '# spec\n')
+    writeFileSync(join(dir, '.env.example'), 'TOKEN=\n')
+    const pre = inspect(dir)
+    assert.equal(pre.inGitRepo, false)
+    assert.deepEqual(pre.bootstrap.files.sort(), ['.env.example', 'docs/SPEC.md'])
+    assert.deepEqual(pre.bootstrap.risky, [])
+    const out = execFileSync('node', [STATE, 'bootstrap'], { cwd: dir, encoding: 'utf8', env: { ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+    assert.match(out, /Created the initial commit [0-9a-f]+ with 2 file/)
+    assert.equal(sh(dir, 'git', ['log', '--format=%s']), 'chore: initial commit')
+    assert.equal(sh(dir, 'git', ['status', '--porcelain']), '')
+    let err
+    try { execFileSync('node', [STATE, 'bootstrap'], { cwd: dir, encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.match(err.stderr, /already has commits/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('bootstrap refuses secrets and dependency folders, and commits nothing', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-boot-')))
+  try {
+    writeFileSync(join(dir, 'README.md'), '# x\n')
+    writeFileSync(join(dir, '.env'), 'TOKEN=secret\n')
+    mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(join(dir, 'node_modules', 'pkg', 'index.js'), '')
+    const pre = inspect(dir)
+    assert.deepEqual(pre.bootstrap.risky, ['.env'])
+    assert.deepEqual(pre.bootstrap.heavy, ['node_modules/'])
+    let err
+    try { execFileSync('node', [STATE, 'bootstrap'], { cwd: dir, encoding: 'utf8', env: { ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t' }, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.equal(err.status, 2)
+    assert.match(err.stderr, /secret or key: \.env[\s\S]*node_modules\//)
+    assert.ok(!existsSync(join(dir, '.git')), 'nothing was initialized')
+    // Once ignored, the same directory bootstraps cleanly.
+    writeFileSync(join(dir, '.gitignore'), '.env\nnode_modules/\n')
+    execFileSync('git', ['init', '-q'], { cwd: dir })
+    const ok = inspect(dir)
+    assert.deepEqual(ok.bootstrap.risky, [])
+    assert.deepEqual(ok.bootstrap.heavy, [])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('bootstrap needs a git identity', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-boot-')))
+  try {
+    writeFileSync(join(dir, 'a.md'), 'x\n')
+    let err
+    const noId = { ...env, HOME: dir, XDG_CONFIG_HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'none'), GIT_CONFIG_NOSYSTEM: '1' }
+    try { execFileSync('node', [STATE, 'bootstrap'], { cwd: dir, encoding: 'utf8', env: noId, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.match(err.stderr, /no user\.name or user\.email/)
+    assert.ok(!existsSync(join(dir, '.git')))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('bootstrap is never offered or run in the home directory or the filesystem root', () => {
+  assert.match(inspect('/').bootstrap.refused, /home directory or the filesystem root/)
+  let err
+  try { execFileSync('node', [STATE, 'bootstrap'], { cwd: '/', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+  assert.match(err.stderr, /home directory or the filesystem root/)
 })

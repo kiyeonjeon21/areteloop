@@ -3,6 +3,7 @@
 //
 //   state.mjs preflight                 inspect the repository (JSON, always exits 0)
 //   state.mjs procedure                 print the shared skill procedure (references/procedure.md)
+//   state.mjs bootstrap                 first commit of a new project (run only after the user agrees)
 //   state.mjs prepare <phase> < args    create or attach a run from the user's raw arguments,
 //                                       print Workflow args (JSON)
 //   state.mjs note <runId> <key=value>  store a small fact, e.g. workflowRunId
@@ -10,8 +11,9 @@
 //                                       (reads the result JSON on stdin only if none was recorded)
 //   state.mjs status [runId] [--json]   print a run report
 
-import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
@@ -19,7 +21,7 @@ import {
   ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID,
 } from './lib.mjs'
 
-const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume']
+const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
 const ATTACH_PHASES = ['build', 'test', 'review', 'simplify', 'ship']
 const PLUGIN_VERSION = readJSON(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), {}).version || 'unknown'
 
@@ -31,7 +33,7 @@ class UserError extends Error {}
 
 export function inspect(cwd) {
   const root = mainRoot(cwd)
-  if (!root) return { inGitRepo: false, cwd }
+  if (!root) return { inGitRepo: false, cwd, bootstrap: bootstrapFacts(cwd, false) }
   const head = git(['rev-parse', '--verify', '-q', 'HEAD'], root, { allowFail: true })
   const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], root, { allowFail: true })
   const dirty = head ? dirtyFiles(root) : []
@@ -51,7 +53,85 @@ export function inspect(cwd) {
     claudeMd: existsSync(join(root, 'CLAUDE.md')) || existsSync(join(root, '.claude', 'CLAUDE.md')),
     activeRun: readCurrent(root),
     latestRun: listRuns(root)[0] || null,
+    bootstrap: head ? undefined : bootstrapFacts(root, true),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap: the first commit of a new project, only after the user confirms it.
+// ---------------------------------------------------------------------------
+
+const RISKY_FILE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|[^/]*\.(pem|key|p12|pfx|keystore|jks)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|[^/]*credentials[^/]*|\.npmrc|\.pypirc|\.netrc)$/i
+const HEAVY_DIR = /^(node_modules|\.venv|venv|__pycache__|target|dist|build|\.next|\.nuxt|\.gradle|\.terraform)(\/|$)/
+
+// Files a first commit would include. In a repository, .gitignore applies; outside one,
+// the directory is listed without descending into directories that are usually ignored.
+function candidateFiles(dir, inRepo) {
+  if (inRepo) return git(['ls-files', '--others', '--exclude-standard'], dir).split('\n').filter(Boolean)
+  const out = []
+  const walk = (rel, depth) => {
+    if (out.length > 2000 || depth > 8) return
+    let names = []
+    try { names = readdirSync(join(dir, rel)) } catch { return }
+    for (const name of names) {
+      if (name === '.git') continue
+      const p = rel ? `${rel}/${name}` : name
+      let st
+      try { st = lstatSync(join(dir, p)) } catch { continue }
+      if (st.isDirectory()) {
+        if (HEAVY_DIR.test(p + '/')) { out.push(p + '/'); continue }
+        walk(p, depth + 1)
+      } else out.push(p)
+    }
+  }
+  walk('', 0)
+  return out
+}
+
+// A project is never bootstrapped in the home directory or the filesystem root.
+function unsafeBootstrapDir(dir) {
+  const real = realpathSync(dir)
+  return real === sep || real === realpathSync(homedir())
+}
+
+function bootstrapFacts(dir, inRepo) {
+  if (unsafeBootstrapDir(dir)) return { refused: 'areteloop does not create a repository in the home directory or the filesystem root.' }
+  const files = candidateFiles(dir, inRepo)
+  const risky = files.filter(f => RISKY_FILE.test(f))
+  const heavy = [...new Set(files.filter(f => HEAVY_DIR.test(f)).map(f => f.split('/')[0] + '/'))]
+  return { needsInit: !inRepo, fileCount: files.length, files: files.slice(0, 40), risky, heavy }
+}
+
+export function bootstrap(cwd) {
+  let root = mainRoot(cwd)
+  if (root && git(['rev-parse', '--verify', '-q', 'HEAD'], root, { allowFail: true })) {
+    throw new UserError('This repository already has commits; there is nothing to bootstrap.')
+  }
+  if (!git(['config', 'user.name'], cwd, { allowFail: true }) || !git(['config', 'user.email'], cwd, { allowFail: true })) {
+    throw new UserError('git has no user.name or user.email. Set them with `git config --global user.name ...` and `git config --global user.email ...`, then try again.')
+  }
+  const before = bootstrapFacts(root || cwd, !!root)
+  if (before.refused) throw new UserError(before.refused)
+  if (before.risky.length || before.heavy.length) throw new UserError(riskyMessage(before))
+  if (!root) {
+    git(['init'], cwd)
+    root = mainRoot(cwd)
+  }
+  // Check again with .gitignore applied by git itself, then commit exactly what was checked.
+  const facts = bootstrapFacts(root, true)
+  if (facts.risky.length || facts.heavy.length) throw new UserError(riskyMessage(facts))
+  if (facts.fileCount) git(['add', '--', ...candidateFiles(root, true)], root)
+  git(['commit', '--allow-empty', '-q', '-m', 'chore: initial commit'], root)
+  const sha = git(['rev-parse', '--short', 'HEAD'], root)
+  return `Created the initial commit ${sha} with ${facts.fileCount} file(s) in ${root}.`
+}
+
+function riskyMessage(f) {
+  const lines = ['The first commit would include files that should not be committed:']
+  for (const x of f.risky) lines.push(`  secret or key: ${x}`)
+  for (const x of f.heavy) lines.push(`  generated or dependency folder: ${x}`)
+  lines.push('Add them to .gitignore (or move them), then try again.')
+  return lines.join('\n')
 }
 
 function defaultBranch(root) {
@@ -72,7 +152,7 @@ function newRunId() {
 // The user's raw command arguments
 // ---------------------------------------------------------------------------
 
-const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel' }
+const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones' }
 
 // Splits like a shell, but leniently: a quote opens a quoted token only at the start of a
 // token and closes only before whitespace or the end, so text such as don't stays literal.
@@ -106,8 +186,9 @@ export function parseUserArgs(phase, text) {
     if (!/^--[a-z-]+(=|$)/.test(t)) { words.push(t); continue }
     const eq = t.indexOf('=')
     const name = eq < 0 ? t : t.slice(0, eq)
+    if (name === '--auto' && eq < 0) { input.auto = true; continue }
     if (!['--mode', '--model', '--base', '--run'].includes(name) && !LIMIT_FLAGS[name]) {
-      throw new UserError(`Unknown option ${name}. Options: --mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --model, --base, --run.`)
+      throw new UserError(`Unknown option ${name}. Options: --mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto.`)
     }
     const value = eq < 0 ? tokens[++k] : t.slice(eq + 1)
     if (value === undefined) throw new UserError(`${name} needs a value.`)
@@ -123,6 +204,7 @@ export function parseUserArgs(phase, text) {
     else input.runId = value
   }
   const text2 = words.join(' ').trim()
+  input.words = words
   if (phase === 'resume') input.clarifications = text2
   else input.requirement = text2
   if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
@@ -158,7 +240,14 @@ export function prepare(input, cwd) {
 function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
-  const requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
+  let requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
+  let specPath = null
+  if (phase === 'roadmap') {
+    const words = input.words || splitArgs(requirement)
+    specPath = specFile(root, words[0])
+    if (specPath) requirement = words.slice(1).join(' ').trim()
+    if (!specPath && !requirement) throw new UserError('A specification file or a requirement is needed, e.g. /areteloop:roadmap docs/SPEC.md.')
+  }
   if (['all', 'define', 'plan'].includes(phase) && !requirement) throw new UserError('A requirement is needed, e.g. /areteloop:run "Add a --verbose flag".')
 
   const runId = newRunId()
@@ -166,7 +255,7 @@ function createRun(phase, input, facts, config) {
   let runBranch = null
   const baseBranch = facts.branch || facts.defaultBranch || 'main'
 
-  if (phase === 'all' && mode !== 'plan') {
+  if ((phase === 'all' || (phase === 'roadmap' && input.auto)) && mode !== 'plan') {
     if (!facts.clean) throw dirty(facts)
     runBranch = `areteloop/${runId}`
     git(['switch', '-c', runBranch], root)
@@ -193,9 +282,25 @@ function createRun(phase, input, facts, config) {
     status: 'running',
     history: [{ phase, startedAt: new Date().toISOString() }],
   }
+  if (phase === 'roadmap') Object.assign(run, { kind: 'roadmap', auto: !!input.auto, specPath: specPath || undefined })
   writeJSON(join(runDir(root, runId), 'run.json'), run)
   setCurrent(root, runId)
-  return workflowArgs(run, phase, facts, {})
+  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath: specPath || undefined, auto: !!input.auto } : {})
+}
+
+// A specification file named as the first argument. It must be a file inside the repository.
+function specFile(root, word) {
+  if (!word || !/[./]/.test(word)) return null
+  const abs = resolve(process.cwd(), word)
+  if (!existsSync(abs)) {
+    if (/\.(md|markdown|txt|rst|adoc)$/i.test(word)) throw new UserError(`The specification file ${word} does not exist.`)
+    return null
+  }
+  const real = realpathSync(abs)
+  const realRoot = realpathSync(root)
+  if (!real.startsWith(realRoot + sep)) throw new UserError(`The specification file must be inside the repository: ${word}`)
+  if (!statSync(real).isFile()) throw new UserError(`${word} is not a file.`)
+  return relative(realRoot, real).split(sep).join('/')
 }
 
 function attachableRun(root, facts, phase, wanted) {
@@ -271,22 +376,67 @@ function resumeRun(input, facts, config) {
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
 
+  if (run.kind === 'roadmap') return workflowArgs(run, 'roadmap', inspect(root), roadmapResume(run, events(root, id)))
+  return workflowArgs(run, 'all', inspect(root), loopResume(events(root, id)))
+}
+
+// What one loop already did, derived from its recorded events, so a resume repeats nothing.
+function loopResume(evs) {
+  const latest = (role, where = () => true) => {
+    const list = evs.filter(e => e.role === role && where(e))
+    return list.length ? list[list.length - 1].output : null
+  }
   const extra = {}
-  const spec = latestOutput(root, id, 'definer')
-  if (spec && !spec.blockingQuestions.length) extra.spec = spec
-  const plan = extra.spec && latestOutput(root, id, 'planner')
-  if (plan) extra.plan = plan
-  const baseline = plan && latestOutput(root, id, 'tester', e => e.phase === 'baseline')
+  const spec = latest('definer')
+  if (spec && !(spec.blockingQuestions || []).length) extra.spec = spec
+  const plan = extra.spec && latest('planner')
+  if (!plan) return extra
+  extra.plan = plan
+  const baseline = latest('tester', e => e.phase === 'baseline')
   if (baseline) extra.baseline = baseline
-  if (plan) extra.completedTaskIds = completedTasks(root, id)
-  if (plan && sinceLastPlan(root, id).some(e => e.role === 'simplifier')) extra.simplifyDone = true
-  const used = events(root, id).filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
-  if (plan && used) extra.iterationsUsed = used
-  return workflowArgs(run, 'all', inspect(root), extra)
+  const since = afterLastPlan(evs)
+  extra.completedTaskIds = completedFrom(since)
+  if (since.some(e => e.role === 'simplifier')) extra.simplifyDone = true
+  const used = evs.filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
+  if (used) extra.iterationsUsed = used
+  return extra
+}
+
+// A roadmap resumes after its last passed milestone. Passed milestones are never rebuilt,
+// their required checks stay required, and the interrupted milestone continues from its evidence.
+function roadmapResume(run, evs) {
+  const extra = { specPath: run.specPath || undefined }
+  const out = [...evs].reverse().find(e => e.role === 'roadmapper')
+  const roadmap = out && !(out.output.questions || []).length ? out.output : null
+  if (!roadmap) return Object.assign(extra, { auto: !!run.auto })
+  const results = evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result).map(e => e.output.result)
+  const passedIds = new Set(results.filter(r => r.gatePassed === true).map(r => r.milestone))
+  const passed = roadmap.milestones.filter(m => passedIds.has(m.id))
+  const carried = []
+  for (const m of passed) {
+    const r = [...results].reverse().find(x => x.milestone === m.id && x.gatePassed === true)
+    for (const c of r.requiredChecks || []) if (!carried.some(x => x.name === c.name)) carried.push(Object.assign({}, c, { required: true }))
+  }
+  Object.assign(extra, {
+    auto: true,
+    roadmap,
+    passedMilestones: passed.map(m => ({ id: m.id })),
+    carriedChecks: carried,
+  })
+  const next = roadmap.milestones.find(m => !passedIds.has(m.id))
+  if (next) {
+    const mx = loopResume(evs.filter(e => e.milestone === next.id))
+    // A milestone that already failed gets its full iteration budget again on retry.
+    if (results.some(r => r.milestone === next.id && r.gatePassed !== true)) delete mx.iterationsUsed
+    if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
+  }
+  return extra
 }
 
 function workflowArgs(run, phase, facts, extra) {
   return {
+    // Which workflow the skill calls with these args.
+    workflow: run.kind === 'roadmap' ? 'areteloop:roadmap' : 'areteloop:loop',
     runId: run.runId,
     requirement: run.requirement,
     clarifications: run.clarifications || undefined,
@@ -344,18 +494,21 @@ function latestOutput(root, runId, role, where = () => true) {
 }
 
 // Events after the latest plan; task ids restart with every plan, so older ones do not count.
-function sinceLastPlan(root, runId) {
-  const all = events(root, runId)
+function afterLastPlan(evs) {
   let start = 0
-  all.forEach((e, idx) => { if (e.role === 'planner') start = idx + 1 })
-  return all.slice(start)
+  evs.forEach((e, idx) => { if (e.role === 'planner') start = idx + 1 })
+  return evs.slice(start)
+}
+
+function completedTasks(root, runId) {
+  return completedFrom(afterLastPlan(events(root, runId)))
 }
 
 // Tasks finished in the main tree, plus worktree lanes that were merged into it.
 // An unmerged worktree result does not count: its work is not on the run branch.
-function completedTasks(root, runId) {
+function completedFrom(evs) {
   const done = new Set()
-  for (const e of sinceLastPlan(root, runId)) {
+  for (const e of evs) {
     if (e.role !== 'builder' || e.phase !== 'build') continue
     const o = e.output
     if (Array.isArray(o.taskIds) && o.merged === true && o.conflict !== true) {
@@ -453,9 +606,20 @@ export function statusData(runId, cwd) {
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
   const lastEvent = ev[ev.length - 1] || null
   const lastTest = [...ev].reverse().find(e => e.role === 'tester')
-  const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, verdict: e.output.verdict, rootCause: e.output.rootCause }))
+  const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
   const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
-  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, verdicts, result, durationMs }
+  let milestones = null
+  if (run.kind === 'roadmap') {
+    const rm = [...ev].reverse().find(e => e.role === 'roadmapper')
+    const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result).map(e => e.output.result)
+    const current = lastEvent && lastEvent.milestone
+    milestones = rm ? rm.output.milestones.map(m => {
+      const r = [...results].reverse().find(x => x.milestone === m.id)
+      const state = r ? (r.gatePassed ? 'passed' : `failed (${r.terminationReason})`) : current === m.id && run.status === 'running' ? 'in progress' : 'pending'
+      return { id: m.id, title: m.title, state }
+    }) : []
+  }
+  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, verdicts, result, durationMs, milestones }
 }
 
 export function status(runId, cwd, { asJson = false } = {}) {
@@ -469,14 +633,19 @@ export function status(runId, cwd, { asJson = false } = {}) {
   lines.push(`Mode: ${run.mode}`)
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
-  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}`)
+  if (run.specPath) lines.push(`Specification: ${run.specPath}`)
+  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}`)
+  if (d.milestones && d.milestones.length) {
+    lines.push('Milestones:')
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(12)} ${m.title}`)
+  }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
   if (d.lastTest) {
     lines.push('Latest verification:')
     for (const c of d.lastTest.checks) lines.push(`  ${c.status.padEnd(6)} exit ${String(c.exitCode).padEnd(3)} ${c.name}: ${c.command}`)
   }
-  if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `#${v.iteration} ${v.verdict}`).join(', ')}`)
+  if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `${v.milestone ? `${v.milestone} ` : ''}#${v.iteration} ${v.verdict}`).join(', ')}`)
   if (result) {
     const prUrl = result.prUrl || (result.ship && result.ship.prUrl)
     if (prUrl) lines.push(`Pull request: ${prUrl}`)
@@ -535,6 +704,8 @@ function main(argv) {
   switch (cmd) {
     case 'preflight':
       return JSON.stringify(inspect(cwd), null, 2)
+    case 'bootstrap':
+      return bootstrap(cwd)
     case 'procedure':
       // Skills inject this through the state script, which their allowed-tools permit;
       // `cat` of a plugin file is blocked in manual mode because the plugin is outside the project.
@@ -552,7 +723,7 @@ function main(argv) {
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | procedure | prepare | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
+      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
   }
 }
 

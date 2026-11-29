@@ -32,6 +32,7 @@ export function record(input) {
     role: agentType.slice('areteloop:'.length),
     phase: stamp.phase,
     iteration: stamp.iteration,
+    milestone: typeof stamp.milestone === 'string' ? stamp.milestone : undefined,
     agentId: input.agent_id || null,
     toolUseId: input.tool_use_id || null,
     output: redact(output),
