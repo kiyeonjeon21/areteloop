@@ -1,0 +1,200 @@
+// Shared helpers for areteloop scripts. Node.js built-ins only.
+
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, readdirSync, statSync, renameSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { homedir } from 'node:os'
+
+export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
+export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
+export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper']
+export const MODES = ['plan', 'local', 'pr']
+export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8] }
+export const STATE_DIR = '.areteloop'
+// Paths areteloop itself creates; they never count as user changes.
+export const OWN_PATHS = ['.areteloop/', '.claude/worktrees/']
+
+export function git(args, cwd, { allowFail = false, trim = true } = {}) {
+  try {
+    const out = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 })
+    return trim ? out.trim() : out
+  } catch (e) {
+    if (allowFail) return null
+    const msg = (e.stderr || e.message || '').toString().trim()
+    throw new Error(`git ${args.join(' ')} failed: ${msg}`)
+  }
+}
+
+export function commandOk(cmd, args, cwd) {
+  try {
+    execFileSync(cmd, args, { cwd, stdio: 'ignore', timeout: 15000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// The main repository root, also when cwd is inside a linked worktree.
+export function mainRoot(cwd) {
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd, { allowFail: true })
+  if (!common) return null
+  if (common.endsWith('/.git')) return dirname(common)
+  return git(['rev-parse', '--show-toplevel'], cwd, { allowFail: true })
+}
+
+export function dirtyFiles(root) {
+  // Porcelain lines start with a two-column status, so the output must not be trimmed.
+  const out = git(['status', '--porcelain', '--untracked-files=all'], root, { trim: false })
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map(l => l.slice(3))
+    .filter(p => !OWN_PATHS.some(own => p.startsWith(own) || p.replace(/^"|"$/g, '').startsWith(own)))
+}
+
+export function runsDir(root) {
+  return join(root, STATE_DIR, 'runs')
+}
+
+export function runDir(root, runId) {
+  if (!SAFE_ID.test(runId)) throw new Error(`unsafe run id: ${runId}`)
+  return join(runsDir(root), runId)
+}
+
+export function readJSON(path, fallback = null) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+export function writeJSON(path, value) {
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n')
+  renameSync(tmp, path)
+}
+
+export function appendJSONL(path, value) {
+  mkdirSync(dirname(path), { recursive: true })
+  appendFileSync(path, JSON.stringify(value) + '\n')
+}
+
+export function readJSONL(path) {
+  if (!existsSync(path)) return []
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map(l => { try { return JSON.parse(l) } catch { return null } })
+    .filter(Boolean)
+}
+
+export function listRuns(root) {
+  const dir = runsDir(root)
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter(id => SAFE_ID.test(id) && existsSync(join(dir, id, 'run.json')))
+    .map(id => ({ id, mtime: statSync(join(dir, id, 'run.json')).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .map(r => r.id)
+}
+
+// Make sure areteloop's own files never show up as changes, without touching .gitignore.
+export function ensureExcluded(root) {
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+  const file = join(common, 'info', 'exclude')
+  const current = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const missing = OWN_PATHS.filter(p => !current.split('\n').includes(p))
+  if (!missing.length) return
+  mkdirSync(dirname(file), { recursive: true })
+  const prefix = current && !current.endsWith('\n') ? '\n' : ''
+  appendFileSync(file, `${prefix}# areteloop run state and agent worktrees\n${missing.join('\n')}\n`)
+}
+
+// ---------------------------------------------------------------------------
+// Secret redaction for everything written to run state
+// ---------------------------------------------------------------------------
+
+const SECRET_PATTERNS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED PRIVATE KEY]'],
+  [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, '[REDACTED]'],
+  [/\bsk-[A-Za-z0-9_-]{20,}/g, '[REDACTED]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[REDACTED]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, '[REDACTED]'],
+  [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, '[REDACTED]'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED JWT]'],
+  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[REDACTED]'],
+  [/(\b[A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*\s*[:=]\s*["']?)[^\s"',;]{6,}/gi, '$1[REDACTED]'],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, '$1[REDACTED]@'],
+]
+
+export function redact(value) {
+  if (typeof value === 'string') {
+    let s = value
+    for (const [re, rep] of SECRET_PATTERNS) s = s.replace(re, rep)
+    return s
+  }
+  if (Array.isArray(value)) return value.map(redact)
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = redact(v)
+    return out
+  }
+  return value
+}
+
+// ---------------------------------------------------------------------------
+// Configuration: user file < project file < command-line flags
+// ---------------------------------------------------------------------------
+
+export function configPaths(root) {
+  const base = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  return [join(base, 'areteloop.json'), join(root, '.claude', 'areteloop.json')]
+}
+
+export function validateConfig(c, source) {
+  const errors = []
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
+  if (c.limits !== undefined) {
+    for (const [k, v] of Object.entries(c.limits || {})) {
+      const r = LIMIT_RANGES[k]
+      if (!r) errors.push(`${source}: unknown limit "${k}"`)
+      else if (!Number.isInteger(v) || v < r[0] || v > r[1]) errors.push(`${source}: limits.${k} must be an integer from ${r[0]} to ${r[1]}`)
+    }
+  }
+  if (c.models !== undefined) {
+    for (const [k, v] of Object.entries(c.models || {})) {
+      if (!ROLES.includes(k)) errors.push(`${source}: unknown role "${k}" in models`)
+      else if (typeof v !== 'string' || !SAFE_MODEL.test(v)) errors.push(`${source}: models.${k} is not a valid model name`)
+    }
+  }
+  return errors
+}
+
+export function loadConfig(root, flags = {}) {
+  const merged = { mode: 'local', limits: {}, models: {} }
+  const errors = []
+  const sources = []
+  for (const path of configPaths(root)) {
+    if (!existsSync(path)) continue
+    const c = readJSON(path)
+    const errs = c === null ? [`${path}: not valid JSON`] : validateConfig(c, path)
+    if (errs.length) { errors.push(...errs); continue }
+    sources.push(path)
+    if (c.mode) merged.mode = c.mode
+    Object.assign(merged.limits, c.limits || {})
+    Object.assign(merged.models, c.models || {})
+  }
+  const errs = validateConfig(flags, 'flags')
+  if (errs.length) errors.push(...errs)
+  else {
+    if (flags.mode) merged.mode = flags.mode
+    Object.assign(merged.limits, flags.limits || {})
+    Object.assign(merged.models, flags.models || {})
+  }
+  return { config: merged, errors, sources }
+}

@@ -1,0 +1,5 @@
+.claude/settings.local.json
+.claude/worktrees/
+.areteloop/
+node_modules/
+*.tmp-*

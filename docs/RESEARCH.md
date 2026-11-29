@@ -1,0 +1,125 @@
+# Research
+
+This document records what areteloop's design is based on.
+Each fact is marked **verified** (read in official docs or observed on a real Claude Code run), **docs** (stated in official docs, not exercised by us), or **unverified**.
+Research was done on 2026-11-29 against Claude Code 2.1.332 on macOS with Node.js 24.21.0.
+
+## Sources
+
+Official documentation (code.claude.com):
+
+- [Workflows](https://code.claude.com/docs/en/workflows.md)
+- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference.md)
+- [Plugin components](https://code.claude.com/docs/en/plugins/components.md)
+- [Marketplace reference](https://code.claude.com/docs/en/plugins/marketplace-reference.md)
+- [Publishing plugins](https://code.claude.com/docs/en/plugins/publish.md)
+- [Plugin CLI reference](https://code.claude.com/docs/en/plugins/cli-reference.md)
+- [Installing plugins](https://code.claude.com/docs/en/plugins/install.md)
+- [Plugin loading and versions](https://code.claude.com/docs/en/plugins/loading.md)
+- [Skills](https://code.claude.com/docs/en/skills.md)
+- [Subagents](https://code.claude.com/docs/en/sub-agents.md)
+- [Hooks](https://code.claude.com/docs/en/hooks.md)
+- [Model configuration](https://code.claude.com/docs/en/model-config.md)
+- [Environment variables](https://code.claude.com/docs/en/env-vars.md)
+- [Settings reference](https://code.claude.com/docs/en/settings-reference.md)
+- [Worktrees](https://code.claude.com/docs/en/worktrees.md)
+- [Headless mode](https://code.claude.com/docs/en/headless.md) and [CLI reference](https://code.claude.com/docs/en/cli-reference.md)
+- [Agent SDK TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript.md) (Workflow tool input and result message shape)
+- [Claude Code changelog](https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md)
+
+Official plugins read from the local `claude-plugins-official` marketplace checkout: `feature-dev`, `code-review`, `code-simplifier`, `ralph-loop`, `pr-review-toolkit`, `superpowers` (5.0.7), `code-modernization` and `claude-security`.
+
+Spike experiments: a throwaway plugin and git repositories, run with `claude -p --plugin-dir`.
+The spike scripts are not part of this repository; their results are recorded below.
+
+## Plugins and distribution
+
+- **docs** A plugin is a directory with optional `.claude-plugin/plugin.json`; `name` is the only required key. Components are discovered from `skills/`, `agents/`, `hooks/hooks.json`, `workflows/` and others at the plugin root.
+- **docs** One repository can be both a marketplace and a plugin: `.claude-plugin/marketplace.json` with one entry whose `source` is `"./"`.
+- **verified** `claude plugin validate --strict .` accepts this repository and lists every skill, agent, hook and the workflow.
+- **docs** Install commands: `/plugin marketplace add owner/repo` then `/plugin install name@marketplace`; CLI forms are `claude plugin marketplace add` and `claude plugin install`.
+- **docs** Plugin updates have no in-session command; use `claude plugin update name@marketplace` or the `/plugin` Installed tab. `/reload-plugins` applies changes in a running session.
+- **docs** Version resolution: the manifest `version` wins; without one, the git commit SHA is the version. A pinned `version` keeps users on the cached copy until the string changes.
+- **docs** Auto-update is on by default only for `claude-plugins-official`; third-party marketplaces default to off.
+- **docs** `${CLAUDE_PLUGIN_ROOT}` changes on every update, so state must not live there. `${CLAUDE_PLUGIN_DATA}` survives updates.
+- **docs** `claude-plugins-official` does not take submissions. Public listing goes through the plugin directory portal at claude.ai/directory/manage, which requires a paid plan, a GitHub repository, and `claude plugin validate --strict` passing. The portal applies extra rules (README, license, icon) that `validate` reports under its directory profile.
+
+## Native workflows
+
+- **verified** A plugin can ship workflows: `workflows/*.js` at the plugin root, registered as `<plugin>:<meta.name>`. Ours runs as `areteloop:loop`.
+- **verified** The Workflow tool runs a plugin workflow by `name` in headless mode (`claude -p`), and the session waits for it to finish.
+- **docs** A user-invoked skill whose instructions call Workflow counts as the user's opt-in.
+- **docs** Scripts are plain JavaScript with no filesystem, shell, network or module access. `Date.now()`, `Math.random()` and argument-less `new Date()` throw, because they would break resume.
+- **verified** `agent()` accepts `agentType: '<plugin>:<agent>'`, `schema`, `model`, `isolation: 'worktree'`, `label` and `phase`. With a schema it returns the validated object.
+- **verified** `agent()` with an unknown model returns `null` instead of throwing, and logs `unrecognized_model`.
+- **verified** `model: 'inherit'` is accepted per invocation.
+- **verified** JSON Schema `const` is enforced: an agent told to report other values still had to return the schema's constants.
+- **docs** Schema-invalid output is retried up to five times, then `agent()` throws. A stalled agent restarts up to five times.
+- **docs** Concurrency is capped at 16 agents (fewer with fewer CPUs), 1,000 agents per run, 4,096 items per `parallel()` call.
+- **docs** `resumeFromRunId` replays cached agent results, but only within the same session. A new session starts a workflow over.
+- **docs** Workflows are off by default on the Pro plan (enable "Dynamic workflows" in `/config`), and can be disabled by `disableWorkflows` or `CLAUDE_CODE_DISABLE_WORKFLOWS=1`.
+- **docs** In `claude -p`, the Workflow call needs an allow rule such as `Workflow(areteloop:loop)`.
+- **verified** A skill's `allowed-tools` entry `Workflow(areteloop:loop)` is enough in `claude -p` manual permission mode.
+
+## Skills
+
+- **verified** Plugin skills run as `/<plugin>:<skill>`; `$ARGUMENTS` is substituted.
+- **verified** `` !`command` `` injection runs before the skill reaches the model, and `allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/x *)` grants it in manual permission mode.
+- **verified** `${CLAUDE_PLUGIN_ROOT}` is substituted in `SKILL.md`, but not inside text produced by an injected command. Each skill therefore states the script path itself.
+- **verified** A quoted heredoc (`<<'EOF'`) passes the user's requirement to a script without shell expansion.
+- **docs** `disable-model-invocation: true` keeps Claude from starting a skill on its own.
+
+## Subagents
+
+- **docs** Plugin agents support `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `maxTurns`, `isolation`, `color` and a few others. They ignore `permissionMode`, `hooks` and `mcpServers` for security reasons.
+- **docs** `model` accepts the aliases `fable`, `opus`, `sonnet`, `haiku`, `inherit`, or a full model id.
+- **docs** Model precedence: per-invocation model, then the agent's `model`, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the parent's model. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`, `ANTHROPIC_DEFAULT_*_MODEL`, `availableModels` and `fallbackModel` all apply natively.
+- **verified** A plugin agent with `model: haiku` ran on Haiku 5.5 inside a workflow.
+- **docs** Subagents get CLAUDE.md files injected and use the session's permission rules and mode.
+
+## Hooks
+
+- **verified** Plugin hooks fire for tool calls made by workflow subagents, and the input carries `agent_type` (for example `areteloop:tester`) and `agent_id`.
+- **verified** The `StructuredOutput` tool call is visible to `PreToolUse` and `PostToolUse` hooks, and `tool_input` holds the full validated object. areteloop records evidence from it.
+- **docs** A `PreToolUse` hook can return `permissionDecision: "deny"`; deny wins over every allow. Deny and ask rules are evaluated regardless of what a hook returns.
+- **docs** Exit code 2 blocks; other non-zero exit codes are non-blocking errors.
+
+## Worktrees
+
+- **verified** `isolation: 'worktree'` creates `.claude/worktrees/<id>/` inside the repository on branch `worktree-<id>`. An unchanged worktree is removed; one with commits stays.
+- **verified** In a repository with an `origin` remote, the worktree starts from the remote default branch, not from the current branch. Without a remote it starts from local HEAD. This matches the documented default `worktree.baseRef: "fresh"`.
+- **verified** `git reset --keep <sha>` inside a fresh worktree moves its branch to the run's current commit, and a commit made there is reachable from the main repository for merging.
+- **docs** The docs do not say how a worktree subagent's branch is handed back to the caller. areteloop has the builder report `branch` and `worktreePath` in its structured output.
+- **verified** `.claude/worktrees/` appears as untracked in `git status` unless excluded. areteloop adds it to `.git/info/exclude`.
+
+## Headless execution
+
+- **docs** `claude -p` supports `--output-format json`, `--allowedTools`, `--permission-mode`, `--max-turns`, `--model`, `--fallback-model`, `--plugin-dir` and `--max-budget-usd`. Since 2.1.302 it starts in manual mode and denies calls that need approval.
+- **docs** `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (default 10 minutes) limits how long `-p` waits for idle background work such as a workflow.
+- **verified** The JSON result includes `total_cost_usd`, `num_turns`, `permission_denials` and `session_id`.
+
+## Existing plugins
+
+| Plugin | Approach | Strengths | Limits areteloop addresses |
+|---|---|---|---|
+| feature-dev | One command, seven phases, explorer, architect and reviewer agents | Strong human checkpoints, parallel exploration | The main session orchestrates in prose; no executable loop or gate |
+| code-review | One command, parallel reviewers, one validator per finding | High signal: unvalidated findings are dropped | Review only; no fix loop |
+| code-simplifier | One agent, behavior-preserving cleanup | Clear rules, focused on recent changes | No verification after simplifying |
+| ralph-loop | Stop hook re-feeds the same prompt until a promise string or max iterations | Very simple, state in a file | Completion is self-reported; no independent verification |
+| superpowers | Skills injected at session start; plan, subagent-per-task, two-stage review | Rich methodology, TDD discipline | Orchestration is model-driven instructions |
+| pr-review-toolkit | Six specialist review agents selected by diff | Specialist lenses | Review only |
+| code-modernization, claude-security | Commands plus `workflows/*.js` with typed agents, adversarial verification and quorum tallied in code | Deterministic fan-out, verdicts tallied in code | Domain-specific |
+
+areteloop's differentiators:
+
+- The whole loop, including iteration, gates and termination, is executable code in one workflow, not instructions to a model.
+- Shipping is reachable only behind a gate computed in code from objective evidence, and a deterministic hook blocks publishing without a recorded PASS.
+- Evidence is captured by a hook from schema-validated outputs, not reported by the agents who did the work.
+- Every phase is usable on its own and shares the same agents, schemas and gate.
+
+## Unverified
+
+- Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
+- Plugin workflows on the Pro plan with workflows disabled. We rely on the documented error and tell the user how to enable them.
+- `resumeFromRunId` with a plugin workflow name. areteloop's resume does not depend on it.
+- Windows. Scripts use Node.js and git only, but no Windows run was done.

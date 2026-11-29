@@ -1,0 +1,13 @@
+{
+  "name": "areteloop",
+  "owner": { "name": "Kiyeon Jeon", "url": "https://github.com/kiyeonjeon21" },
+  "description": "The areteloop plugin for Claude Code.",
+  "plugins": [
+    {
+      "name": "areteloop",
+      "source": "./",
+      "description": "Autonomous software engineering loop with an independent quality gate.",
+      "category": "development"
+    }
+  ]
+}

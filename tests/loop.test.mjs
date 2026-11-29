@@ -1,0 +1,414 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  runLoop, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
+  noSimplify, verdict, shipped, sha,
+} from './harness.mjs'
+
+const never = role => () => { throw new Error(`${role} must not be called`) }
+
+test('successful first-pass implementation reaches Ship', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy())
+  assert.equal(result.status, 'ready')
+  assert.equal(result.terminationReason, 'quality_gate_passed')
+  assert.equal(result.iterations, 1)
+  assert.deepEqual(roles, ['definer', 'planner', 'tester', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper'])
+  assert.equal(result.shipped, true)
+})
+
+test('pr mode reports shipped and asks the shipper for a draft pull request', async () => {
+  const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/1' }) }))
+  assert.equal(result.status, 'shipped')
+  assert.match(calls.at(-1).prompt, /draft pull request/)
+})
+
+test('failed test followed by successful remediation', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    tester: [green(), red(), green()],
+    builder: [built(['T1']), built([])],
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 2)
+  const fix = calls.filter(c => c.role === 'builder')[1]
+  assert.match(fix.prompt, /Make check \\"test\\" pass|Make check "test" pass/)
+  assert.match(fix.prompt, /never weaken, skip or delete tests/)
+  // Review does not run while checks fail.
+  assert.equal(calls.filter(c => c.role === 'reviewer').length, 1)
+})
+
+test('blocking review finding followed by a fix', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    reviewer: [reviewOut([finding('R1')]), reviewOut()],
+    builder: [built(['T1']), built([])],
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 2)
+  assert.match(calls.filter(c => c.role === 'builder')[1].prompt, /Fix review finding R1/)
+  // The judge never runs while a blocking finding is open.
+  const firstJudge = calls.findIndex(c => c.role === 'judge')
+  const secondReview = calls.map(c => c.role).lastIndexOf('reviewer')
+  assert.ok(firstJudge > secondReview)
+})
+
+test('findings without evidence or below high severity never block', async () => {
+  const { result } = await runLoop(baseArgs(), happy({
+    reviewer: reviewOut([
+      finding('R1', { evidence: ' ' }),
+      finding('R2', { severity: 'medium' }),
+      finding('R3', { severity: 'nit', category: 'maintainability' }),
+      finding('R4', { blocking: false }),
+    ]),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 1)
+})
+
+test('regression introduced by simplification is reverted and re-verified', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    tester: [green(), green(), red(['simplified away']), green()],
+    simplifier: { changed: true, commitSha: sha(5), filesChanged: ['src/sum.js'], rationale: 'inline' },
+    builder: [built(['T1']), { reverted: true, headSha: sha(6), notes: '' }],
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.simplify.outcome, 'reverted')
+  const revert = calls.find(c => c.label === 'revert simplify #1')
+  assert.match(revert.prompt, new RegExp(`git revert --no-edit ${sha(5)}`))
+  assert.ok(result.trace.some(t => t.event === 'simplify_regression_reverted'))
+  // Verification ran again after the revert, before the judge.
+  const roles = calls.map(c => c.role)
+  assert.deepEqual(roles.slice(roles.indexOf('simplifier')), ['simplifier', 'tester', 'builder', 'tester', 'judge', 'shipper'])
+})
+
+test('maximum iteration exhaustion stops without shipping', async () => {
+  let n = 0
+  const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 3, maxStalled: 10 } }), happy({
+    tester: () => (n++ === 0 ? green() : red([`failure-${n}`])),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.status, 'stopped')
+  assert.equal(result.terminationReason, 'max_iterations')
+  assert.equal(result.iterations, 3)
+  assert.equal(result.shipped, false)
+  assert.ok(!roles.includes('shipper'))
+  assert.ok(result.unresolved.length > 0)
+})
+
+test('no progress across consecutive iterations stops the loop', async () => {
+  let n = 0
+  const { result } = await runLoop(baseArgs(), happy({
+    // Different failures each time, but never fewer.
+    tester: () => (n++ === 0 ? green() : red([`a-${n}`, `b-${n}`])),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'no_progress')
+  assert.equal(result.iterations, 3)
+})
+
+test('repeated identical failure stops the loop', async () => {
+  const { result } = await runLoop(baseArgs(), happy({
+    tester: [green(), red(['same']), red(['same'])],
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'repeated_failure')
+  assert.equal(result.iterations, 2)
+})
+
+test('judge FAIL leads to targeted remediation from its required fixes', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    judge: [verdict('FAIL'), verdict('PASS')],
+    builder: [built(['T1']), built([])],
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 2)
+  assert.match(calls.filter(c => c.role === 'builder')[1].prompt, /fix sum/)
+})
+
+test('unresolved issues name the judge\'s required fixes', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ judge: verdict('FAIL'), shipper: never('shipper') }))
+  assert.ok(result.unresolved.includes('judge requires: fix sum'))
+})
+
+test('judge BLOCKED stops immediately without shipping', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    judge: verdict('BLOCKED', { rootCause: 'environment', rationale: 'database credentials missing' }),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'judge_blocked')
+  assert.match(result.detail, /credentials/)
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('a judge PASS cannot override a failing required check', async () => {
+  const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [green(), red()],
+    judge: verdict('PASS'),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.status, 'stopped')
+  assert.ok(!roles.includes('judge'))
+})
+
+test('a judge PASS with an unmet required criterion is a failure', async () => {
+  const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    judge: verdict('PASS', { criteria: [{ id: 'AC-1', status: 'unknown', evidence: '' }] }),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'max_iterations')
+  assert.ok(result.unresolved.some(r => /AC-1/.test(r)))
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('a tester claiming pass with a non-zero exit code is not believed', async () => {
+  const lying = testOut([check('test', 'passed', [], 1), check('lint')])
+  const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [green(), lying],
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.status, 'stopped')
+  assert.ok(!roles.includes('judge'))
+})
+
+test('a planned check the tester did not report counts as a failure', async () => {
+  const missing = testOut([check('lint')])
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [green(), missing],
+    shipper: never('shipper'),
+  }))
+  assert.ok(result.unresolved.some(r => /not-run/.test(r)))
+})
+
+test('pre-existing failures from the baseline do not block, new ones do', async () => {
+  const baseline = testOut([check('test', 'failed', [{ id: 'old', message: 'x' }]), check('lint')])
+  const { result } = await runLoop(baseArgs(), happy({ tester: [baseline, baseline] }))
+  assert.equal(result.status, 'ready')
+
+  const { result: r2 } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [baseline, testOut([check('test', 'failed', [{ id: 'old', message: 'x' }, { id: 'new', message: 'y' }]), check('lint')])],
+  }))
+  assert.equal(r2.status, 'stopped')
+  assert.ok(r2.unresolved.some(r => /new/.test(r)) && !r2.unresolved.some(r => /: old$/.test(r)))
+})
+
+test('a check that failed at baseline without identified failures still blocks', async () => {
+  const accept = (status, exitCode) => testOut([check('test'), { ...check('accept', status, [], exitCode), command: 'node accept.js' }])
+  const p = plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'accept', command: 'node accept.js', kind: 'e2e', required: true }] })
+  const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ planner: p, tester: [accept('failed', 1), accept('failed', 1)], shipper: never('shipper') }))
+  assert.equal(result.status, 'stopped')
+  assert.ok(result.unresolved.some(r => /accept/.test(r)))
+  assert.ok(!roles.includes('judge'))
+})
+
+test('pre-existing failures are reported', async () => {
+  const baseline = testOut([check('test', 'failed', [{ id: 'old', message: 'x' }]), check('lint')])
+  const { result } = await runLoop(baseArgs(), happy({ tester: [baseline, baseline] }))
+  assert.deepEqual(result.preexistingFailures, [{ name: 'test', failures: ['old'] }])
+})
+
+test('a failing non-required check does not block', async () => {
+  const { result } = await runLoop(baseArgs(), happy({ tester: [green(), testOut([check('test'), check('lint', 'failed', [{ id: 'style', message: 'x' }])])] }))
+  assert.equal(result.status, 'ready')
+})
+
+test('uncommitted changes left after testing block the gate', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [green(), testOut([check('test'), check('lint')], { workingTreeClean: false })],
+  }))
+  assert.ok(result.unresolved.some(r => /uncommitted/.test(r)))
+})
+
+test('invalid structured agent output stops with invalid_agent_output', async () => {
+  const { result } = await runLoop(baseArgs(), happy({
+    planner: { approach: 'x' }, // missing required fields: the harness throws like the runtime
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'invalid_agent_output')
+  assert.equal(result.shipped, false)
+})
+
+test('agent execution failure is retried once on the session model, then stops', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({ reviewer: null, shipper: never('shipper') }))
+  assert.equal(result.terminationReason, 'agent_failure')
+  const reviews = calls.filter(c => c.role === 'reviewer')
+  assert.equal(reviews.length, 2)
+  assert.equal(reviews[0].model, undefined)
+  assert.equal(reviews[1].model, 'inherit')
+})
+
+test('unsupported model override falls back to the agent default and is reported', async () => {
+  const { result, calls } = await runLoop(baseArgs({ models: { judge: 'no-such-model' } }), happy({
+    judge: ({ opts }) => (opts.model === 'no-such-model' ? null : verdict('PASS')),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.modelFallbacks, [{ role: 'judge', from: 'no-such-model', to: 'agent default' }])
+  assert.deepEqual(calls.filter(c => c.role === 'judge').map(c => c.model), ['no-such-model', undefined])
+})
+
+test('malformed model names are rejected before any agent runs', async () => {
+  const { result, calls } = await runLoop(baseArgs({ models: { judge: 'opus; rm -rf /' } }), happy())
+  assert.equal(result.terminationReason, 'invalid_args')
+  assert.equal(calls.length, 0)
+})
+
+test('missing test command stops before any code changes', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [{ name: 'lint', command: 'npm run lint', kind: 'lint', required: false }] }),
+    builder: never('builder'),
+  }))
+  assert.equal(result.terminationReason, 'no_verification_command')
+  assert.deepEqual(roles, ['definer', 'planner'])
+})
+
+test('missing GitHub authentication in pr mode stops before any agent runs', async () => {
+  const args = baseArgs({ mode: 'pr' })
+  args.repo.ghAuth = false
+  const { result, calls } = await runLoop(args, happy())
+  assert.equal(result.terminationReason, 'missing_github_auth')
+  assert.equal(calls.length, 0)
+})
+
+test('existing uncommitted user changes stop the run before any agent runs', async () => {
+  const args = baseArgs()
+  args.repo.clean = false
+  const { result, calls } = await runLoop(args, happy())
+  assert.equal(result.terminationReason, 'dirty_worktree')
+  assert.equal(calls.length, 0)
+})
+
+test('plan mode works on a dirty tree and never builds', async () => {
+  const args = baseArgs({ mode: 'plan' })
+  args.repo.clean = false
+  delete args.repo.runBranch
+  const { result, roles } = await runLoop(args, happy({ builder: never('builder') }))
+  assert.equal(result.status, 'planned')
+  assert.deepEqual(roles, ['definer', 'planner'])
+})
+
+test('blocking questions stop the run for clarification', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({ definer: spec({ blockingQuestions: ['Which database?'] }) }))
+  assert.equal(result.terminationReason, 'needs_clarification')
+  assert.match(result.detail, /Which database/)
+  assert.deepEqual(roles, ['definer'])
+})
+
+test('independent tasks build in parallel worktrees and integrate one by one', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['src/c.js'], ['T1', 'T2'])] })
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: p,
+    builder: ({ opts }) => {
+      if (opts.label.startsWith('integrate')) return { merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
+      return built(id, sha(3), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  const builds = calls.filter(c => c.role === 'builder').map(c => [c.label, c.isolation || 'main'])
+  assert.deepEqual(builds, [
+    ['build T1 (worktree)', 'worktree'],
+    ['build T2 (worktree)', 'worktree'],
+    ['integrate T1', 'main'],
+    ['integrate T2', 'main'],
+    ['build T3', 'main'],
+  ])
+  assert.match(calls.find(c => c.label === 'build T1 (worktree)').prompt, /git reset --keep a{40}/)
+  assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
+})
+
+test('tasks sharing files are never parallelized', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/a.js'])] })
+  const { calls } = await runLoop(baseArgs(), happy({ planner: p, builder: built(['T1', 'T2']) }))
+  assert.deepEqual(calls.filter(c => c.role === 'builder').map(c => c.isolation), [undefined])
+})
+
+test('parallel worktree conflict re-runs the lane sequentially on integrated code', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js'])] })
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: p,
+    builder: ({ opts }) => {
+      if (opts.label === 'integrate T1') return { merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      if (opts.label === 'integrate T2') return { merged: false, conflict: true, headSha: sha(7), conflictFiles: ['package.json'], notes: 'conflict' }
+      const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
+      return built(id, sha(8), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/wt/${id[0]}` } : {})
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(result.trace.some(t => t.event === 'worktree_conflict' && t.files.includes('package.json')))
+  const last = calls.filter(c => c.role === 'builder').at(-1)
+  assert.equal(last.label, 'build T2')
+  assert.equal(last.isolation, undefined)
+})
+
+test('maximum agent invocations stop the run', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxAgents: 5 } }), happy())
+  assert.equal(result.terminationReason, 'max_agents')
+  assert.equal(result.agentCalls, 5)
+})
+
+test('an exhausted token budget stops the run', async () => {
+  const budget = { total: 1000, spent: () => 1000, remaining: () => 0 }
+  const { result, calls } = await runLoop(baseArgs(), happy(), { budget })
+  assert.equal(result.terminationReason, 'budget_exhausted')
+  assert.equal(calls.length, 0)
+})
+
+test('a requirements root cause returns to Define and Plan once', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    judge: [verdict('FAIL', { rootCause: 'requirements' }), verdict('PASS')],
+    builder: [built(['T1']), built(['T1'])],
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(roles.filter(r => r === 'definer').length, 2)
+  assert.equal(roles.filter(r => r === 'planner').length, 2)
+})
+
+test('resume skips completed phases and tasks', async () => {
+  const args = baseArgs({ spec: spec(), plan: plan({ tasks: [task('T1', ['a']), task('T2', ['b'])] }), baseline: green(), completedTaskIds: ['T1'], iterationsUsed: 1 })
+  const { result, calls } = await runLoop(args, happy({ definer: never('definer'), planner: never('planner'), builder: built(['T2']) }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 2)
+  assert.match(calls.find(c => c.role === 'builder').prompt, /"id": "T2"/)
+  assert.doesNotMatch(calls.find(c => c.role === 'builder').prompt, /"id": "T1"/)
+})
+
+test('single-phase review runs only the reviewer', async () => {
+  const { result, roles } = await runLoop(baseArgs({ phase: 'review' }), happy())
+  assert.equal(result.status, 'done')
+  assert.deepEqual(roles, ['reviewer'])
+})
+
+test('single-phase ship refuses without a passing gate', async () => {
+  const { result, roles } = await runLoop(baseArgs({ phase: 'ship' }), happy({ judge: verdict('FAIL'), shipper: never('shipper') }))
+  assert.equal(result.terminationReason, 'gate_failed')
+  assert.deepEqual(roles, ['tester', 'reviewer', 'judge'])
+})
+
+test('invalid args dispatch nothing', async () => {
+  for (const bad of [undefined, '{not json', { mode: 'local' }, baseArgs({ runId: '../x' }), baseArgs({ limits: { maxIterations: 99 } })]) {
+    const { result, calls } = await runLoop(bad, happy())
+    assert.equal(result.terminationReason, 'invalid_args')
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('every agent output is stamped with the run id, phase and iteration', async () => {
+  const { calls } = await runLoop(baseArgs(), happy())
+  for (const c of calls) {
+    assert.equal(c.result.run.runId, '20261129-120000-ab12')
+    assert.equal(c.result.run.phase, c.phase.toLowerCase())
+  }
+  assert.deepEqual(calls.map(c => c.result.run.iteration), [0, 0, 0, 1, 1, 1, 1, 1, 1])
+})
+
+// Invariant: across every scenario above, Ship is reached only after PASS.
+test('property: the shipper is called only after a PASS verdict in the same run', async () => {
+  const variants = [
+    happy(), happy({ judge: verdict('FAIL') }), happy({ judge: verdict('BLOCKED') }),
+    happy({ tester: [green(), red()] }), happy({ reviewer: reviewOut([finding('R1')]) }),
+  ]
+  for (const v of variants) {
+    const { calls } = await runLoop(baseArgs({ limits: { maxIterations: 2 } }), v)
+    const shipAt = calls.findIndex(c => c.role === 'shipper')
+    if (shipAt === -1) continue
+    const judges = calls.slice(0, shipAt).filter(c => c.role === 'judge')
+    assert.equal(judges.at(-1).result.verdict, 'PASS')
+  }
+})

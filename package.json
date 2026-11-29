@@ -1,0 +1,12 @@
+{
+  "name": "areteloop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Development scripts for the areteloop Claude Code plugin. The plugin has no runtime dependencies.",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test 'tests/*.test.mjs'",
+    "check": "node --check scripts/lib.mjs && node --check scripts/state.mjs && node --check scripts/hook.mjs && node --test 'tests/*.test.mjs' && claude plugin validate --strict ."
+  }
+}

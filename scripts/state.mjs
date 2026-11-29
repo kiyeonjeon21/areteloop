@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// areteloop run state. The only writer of .areteloop/runs/<id>/run.json and result files.
+//
+//   state.mjs preflight                 inspect the repository (JSON, always exits 0)
+//   state.mjs prepare  < input.json     create or attach a run, print Workflow args (JSON)
+//   state.mjs note <runId> <key=value>  store a small fact, e.g. workflowRunId
+//   state.mjs finish <runId> < result   store the workflow result, print the report
+//   state.mjs status [runId] [--json]   print a run report
+
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import {
+  git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
+  ensureExcluded, redact, loadConfig, SAFE_ID, STATE_DIR,
+} from './lib.mjs'
+
+const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume']
+const ATTACH_PHASES = ['build', 'test', 'review', 'simplify', 'ship']
+const PLUGIN_VERSION = readJSON(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), {}).version || 'unknown'
+
+class UserError extends Error {}
+
+// ---------------------------------------------------------------------------
+// Repository facts
+// ---------------------------------------------------------------------------
+
+export function inspect(cwd) {
+  const root = mainRoot(cwd)
+  if (!root) return { inGitRepo: false, cwd }
+  const head = git(['rev-parse', '--verify', '-q', 'HEAD'], root, { allowFail: true })
+  const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], root, { allowFail: true })
+  const dirty = head ? dirtyFiles(root) : []
+  const hasRemote = !!git(['remote', 'get-url', 'origin'], root, { allowFail: true })
+  return {
+    inGitRepo: true,
+    root,
+    hasCommits: !!head,
+    headSha: head,
+    branch: branch || null,
+    detached: !branch,
+    defaultBranch: defaultBranch(root),
+    clean: dirty.length === 0,
+    dirtyFiles: dirty.slice(0, 20),
+    hasRemote,
+    ghInstalled: commandOk('gh', ['--version'], root),
+    claudeMd: existsSync(join(root, 'CLAUDE.md')) || existsSync(join(root, '.claude', 'CLAUDE.md')),
+    activeRun: readCurrent(root),
+    latestRun: listRuns(root)[0] || null,
+  }
+}
+
+function defaultBranch(root) {
+  const ref = git(['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'], root, { allowFail: true })
+  if (ref) return ref.replace(/^origin\//, '')
+  for (const b of ['main', 'master', 'trunk']) {
+    if (git(['rev-parse', '--verify', '-q', `refs/heads/${b}`], root, { allowFail: true })) return b
+  }
+  return null
+}
+
+function ghAuthOk(root) {
+  return commandOk('gh', ['auth', 'status'], root)
+}
+
+function readCurrent(root) {
+  const p = join(root, STATE_DIR, 'current')
+  if (!existsSync(p)) return null
+  const id = readFileSync(p, 'utf8').trim()
+  return SAFE_ID.test(id) ? id : null
+}
+
+function newRunId() {
+  const d = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
+  return `${d}-${randomBytes(2).toString('hex')}`
+}
+
+// ---------------------------------------------------------------------------
+// prepare
+// ---------------------------------------------------------------------------
+
+export function prepare(input, cwd) {
+  const phase = input.phase || 'all'
+  if (!PHASES.includes(phase)) throw new UserError(`Unknown phase "${phase}".`)
+  const facts = inspect(cwd)
+  if (!facts.inGitRepo) throw new UserError('areteloop runs inside a git repository. Run `git init` and commit first.')
+  if (!facts.hasCommits) throw new UserError('The repository has no commits yet. Make an initial commit first.')
+  const root = facts.root
+  const { config, errors } = loadConfig(root, input.flags || {})
+  if (errors.length) throw new UserError(`Invalid configuration:\n${errors.join('\n')}`)
+
+  ensureExcluded(root)
+
+  if (phase === 'resume') return resumeRun(input, facts, config)
+
+  let run = null
+  if (ATTACH_PHASES.includes(phase)) run = attachableRun(root, facts, phase, input.runId)
+  if (phase === 'build' && !run) throw new UserError('Nothing to build: run /areteloop:plan first, or use /areteloop:run.')
+
+  if (run) return attach(run, phase, input, facts, config)
+  return createRun(phase, input, facts, config)
+}
+
+function createRun(phase, input, facts, config) {
+  const root = facts.root
+  const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
+  const requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
+  if (['all', 'define', 'plan'].includes(phase) && !requirement) throw new UserError('A requirement is needed, e.g. /areteloop:run "Add a --verbose flag".')
+
+  const runId = newRunId()
+  let baseSha = facts.headSha
+  let runBranch = null
+  const baseBranch = facts.branch || facts.defaultBranch || 'main'
+
+  if (phase === 'all' && mode !== 'plan') {
+    if (!facts.clean) throw dirty(facts)
+    runBranch = `areteloop/${runId}`
+    git(['switch', '-c', runBranch], root)
+  } else if (ATTACH_PHASES.includes(phase)) {
+    // A standalone phase without an earlier run works on the current branch.
+    if (['simplify', 'ship'].includes(phase)) {
+      if (!facts.clean) throw dirty(facts)
+      if (!facts.branch || facts.branch === facts.defaultBranch) throw new UserError(`Switch to a feature branch first: areteloop does not commit on ${facts.branch || 'a detached HEAD'}.`)
+    }
+    runBranch = facts.branch
+    baseSha = resolveBase(root, input.base, facts)
+  }
+
+  const run = {
+    runId,
+    pluginVersion: PLUGIN_VERSION,
+    createdAt: new Date().toISOString(),
+    mode,
+    requirement: redact(requirement),
+    clarifications: input.clarifications ? redact(String(input.clarifications)) : '',
+    limits: config.limits,
+    models: config.models,
+    repo: { root, baseSha, baseBranch, runBranch },
+    status: 'running',
+    history: [{ phase, startedAt: new Date().toISOString() }],
+  }
+  writeJSON(join(runDir(root, runId), 'run.json'), run)
+  setCurrent(root, runId)
+  return workflowArgs(run, phase, facts, {})
+}
+
+function attachableRun(root, facts, phase, wanted) {
+  const ids = wanted ? [wanted] : listRuns(root)
+  for (const id of ids) {
+    const run = readJSON(join(runDir(root, id), 'run.json'))
+    if (!run) continue
+    if (run.repo.runBranch && run.repo.runBranch === facts.branch) return run
+    if (phase === 'build' && !run.repo.runBranch && latestOutput(root, id, 'planner')) return run
+    if (wanted) throw new UserError(`Run ${id} belongs to branch ${run.repo.runBranch || '(none)'}; switch to it first.`)
+  }
+  return null
+}
+
+function attach(run, phase, input, facts, config) {
+  const root = facts.root
+  if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
+  if (phase === 'build' && !run.repo.runBranch) {
+    run.repo.runBranch = `areteloop/${run.runId}`
+    run.repo.baseSha = facts.headSha
+    run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
+    git(['switch', '-c', run.repo.runBranch], root)
+  }
+  run.mode = (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode)
+  if (run.mode === 'plan') run.mode = 'local'
+  Object.assign(run.limits, config.limits)
+  Object.assign(run.models, config.models)
+  run.status = 'running'
+  run.history.push({ phase, startedAt: new Date().toISOString() })
+  writeJSON(join(runDir(root, run.runId), 'run.json'), run)
+  setCurrent(root, run.runId)
+  const extra = {}
+  const spec = latestOutput(root, run.runId, 'definer')
+  const plan = latestOutput(root, run.runId, 'planner')
+  if (spec) extra.spec = spec
+  if (plan) extra.plan = plan
+  if (phase === 'build') extra.completedTaskIds = completedTasks(root, run.runId)
+  return workflowArgs(run, phase, inspect(root), extra)
+}
+
+function resumeRun(input, facts, config) {
+  const root = facts.root
+  const id = input.runId || readCurrent(root) || listRuns(root)[0]
+  if (!id) throw new UserError('There is no areteloop run to resume in this repository.')
+  const run = readJSON(join(runDir(root, id), 'run.json'))
+  if (!run) throw new UserError(`Run ${id} was not found.`)
+  if (['ready', 'shipped'].includes(run.status)) throw new UserError(`Run ${id} already finished with status ${run.status}.`)
+
+  if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
+    if (!facts.clean) throw dirty(facts)
+    git(['switch', run.repo.runBranch], root)
+  }
+  if (input.clarifications) {
+    run.clarifications = [run.clarifications, redact(String(input.clarifications))].filter(Boolean).join('\n')
+  }
+  if (input.flags && input.flags.mode) run.mode = input.flags.mode
+  Object.assign(run.limits, config.limits)
+  Object.assign(run.models, config.models)
+  run.status = 'running'
+  run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
+  writeJSON(join(runDir(root, id), 'run.json'), run)
+  setCurrent(root, id)
+
+  const extra = {}
+  const spec = latestOutput(root, id, 'definer')
+  if (spec && !spec.blockingQuestions.length) extra.spec = spec
+  const plan = extra.spec && latestOutput(root, id, 'planner')
+  if (plan) extra.plan = plan
+  const baseline = plan && latestOutput(root, id, 'tester', e => e.phase === 'baseline')
+  if (baseline) extra.baseline = baseline
+  if (plan) extra.completedTaskIds = completedTasks(root, id)
+  const used = events(root, id).filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
+  if (plan && used) extra.iterationsUsed = used
+  return workflowArgs(run, 'all', inspect(root), extra)
+}
+
+function workflowArgs(run, phase, facts, extra) {
+  const mode = run.mode
+  return {
+    runId: run.runId,
+    requirement: run.requirement,
+    clarifications: run.clarifications || undefined,
+    mode,
+    phase: phase === 'resume' ? 'all' : phase,
+    limits: run.limits,
+    models: run.models,
+    repo: {
+      root: run.repo.root,
+      baseSha: run.repo.baseSha,
+      headSha: facts.headSha,
+      baseBranch: run.repo.baseBranch,
+      runBranch: run.repo.runBranch || undefined,
+      clean: facts.clean,
+      hasRemote: facts.hasRemote,
+      ghAuth: mode === 'pr' ? ghAuthOk(run.repo.root) : false,
+    },
+    ...extra,
+  }
+}
+
+function resolveBase(root, base, facts) {
+  if (base) {
+    const sha = git(['rev-parse', '--verify', '-q', `${base}^{commit}`], root, { allowFail: true })
+    if (!sha) throw new UserError(`Unknown base "${base}".`)
+    return sha
+  }
+  const def = facts.defaultBranch
+  if (def && def !== facts.branch) {
+    const mb = git(['merge-base', 'HEAD', def], root, { allowFail: true })
+    if (mb) return mb
+  }
+  return git(['rev-parse', '--verify', '-q', 'HEAD~1'], root, { allowFail: true }) || facts.headSha
+}
+
+function dirty(facts) {
+  return new UserError(`The working tree has uncommitted changes, and areteloop never overwrites them:\n${facts.dirtyFiles.map(f => `  ${f}`).join('\n')}\nCommit or stash them yourself, then start again.`)
+}
+
+function setCurrent(root, runId) {
+  writeFileSync(join(root, STATE_DIR, 'current'), runId + '\n')
+}
+
+// ---------------------------------------------------------------------------
+// Events (written by hooks/hook.mjs) and derived facts
+// ---------------------------------------------------------------------------
+
+export function events(root, runId) {
+  return readJSONL(join(runDir(root, runId), 'events.jsonl'))
+}
+
+function latestOutput(root, runId, role, where = () => true) {
+  const list = events(root, runId).filter(e => e.role === role && where(e))
+  return list.length ? list[list.length - 1].output : null
+}
+
+// Tasks finished in the main tree. Worktree results are excluded: they may not have been merged.
+function completedTasks(root, runId) {
+  const done = new Set()
+  for (const e of events(root, runId)) {
+    if (e.role !== 'builder' || e.phase !== 'build' || !e.output.completedTaskIds) continue
+    if (e.output.status === 'failed' || String(e.output.worktreePath || '').includes('/.claude/worktrees/')) continue
+    for (const id of e.output.completedTaskIds) done.add(id)
+  }
+  return [...done]
+}
+
+// ---------------------------------------------------------------------------
+// finish / note / status
+// ---------------------------------------------------------------------------
+
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'ship', 'simplify', 'trace']
+
+export function finish(runId, result, cwd) {
+  const root = mainRoot(cwd)
+  const dir = runDir(root, runId)
+  const run = readJSON(join(dir, 'run.json'))
+  if (!run) throw new UserError(`Run ${runId} was not found.`)
+  if (!result || typeof result !== 'object' || typeof result.status !== 'string' || typeof result.terminationReason !== 'string') {
+    throw new UserError('finish expects the workflow result JSON with at least "status" and "terminationReason".')
+  }
+  const kept = {}
+  for (const k of RESULT_KEYS) if (result[k] !== undefined) kept[k] = result[k]
+  const endedAt = new Date().toISOString()
+  const last = run.history[run.history.length - 1]
+  last.endedAt = endedAt
+  last.durationMs = Date.parse(endedAt) - Date.parse(last.startedAt)
+  last.status = kept.status
+  last.terminationReason = kept.terminationReason
+  const clean = redact(kept)
+  appendJSONL(join(dir, 'results.jsonl'), { at: endedAt, ...clean })
+  writeJSON(join(dir, 'result.json'), clean)
+  run.status = kept.status === 'done' ? 'idle' : kept.status
+  run.terminationReason = kept.terminationReason
+  writeJSON(join(dir, 'run.json'), run)
+  if (readCurrent(root) === runId) rmSync(join(root, STATE_DIR, 'current'), { force: true })
+  return status(runId, cwd)
+}
+
+export function note(runId, pair, cwd) {
+  const root = mainRoot(cwd)
+  const m = /^(workflowRunId)=([A-Za-z0-9_-]{1,80})$/.exec(pair || '')
+  if (!m) throw new UserError('note accepts workflowRunId=<id>.')
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  if (!run) throw new UserError(`Run ${runId} was not found.`)
+  run.history[run.history.length - 1][m[1]] = m[2]
+  writeJSON(path, run)
+  return `noted ${m[1]} for ${runId}`
+}
+
+export function statusData(runId, cwd) {
+  const root = mainRoot(cwd)
+  if (!root) throw new UserError('Not inside a git repository.')
+  const id = runId || readCurrent(root) || listRuns(root)[0]
+  if (!id) return null
+  const dir = runDir(root, id)
+  const run = readJSON(join(dir, 'run.json'))
+  if (!run) throw new UserError(`Run ${id} was not found.`)
+  const ev = events(root, id)
+  const result = readJSON(join(dir, 'result.json'))
+  const byRole = {}
+  for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
+  const lastEvent = ev[ev.length - 1] || null
+  const lastTest = [...ev].reverse().find(e => e.role === 'tester')
+  const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, verdict: e.output.verdict, rootCause: e.output.rootCause }))
+  const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
+  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, verdicts, result, durationMs }
+}
+
+export function status(runId, cwd, { asJson = false } = {}) {
+  const d = statusData(runId, cwd)
+  if (!d) return 'No areteloop runs in this repository yet.'
+  if (asJson) return JSON.stringify(d, null, 2)
+  const { run, result } = d
+  const lines = []
+  lines.push(`areteloop run ${run.runId} (plugin ${run.pluginVersion})`)
+  lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
+  lines.push(`Mode: ${run.mode}`)
+  if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
+  lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
+  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}`)
+  lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
+  if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
+  if (d.lastTest) {
+    lines.push('Latest verification:')
+    for (const c of d.lastTest.checks) lines.push(`  ${c.status.padEnd(6)} exit ${String(c.exitCode).padEnd(3)} ${c.name}: ${c.command}`)
+  }
+  if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `#${v.iteration} ${v.verdict}`).join(', ')}`)
+  if (result) {
+    if (result.ship && result.ship.prUrl) lines.push(`Pull request: ${result.ship.prUrl}`)
+    if (result.modelFallbacks && result.modelFallbacks.length) lines.push(`Model fallbacks: ${result.modelFallbacks.map(f => `${f.role} ${f.from} -> ${f.to}`).join(', ')}`)
+    if (result.detail) lines.push(`Detail: ${result.detail}`)
+    if (result.preexistingFailures && result.preexistingFailures.length) {
+      lines.push('Pre-existing failures (also failing before the run, not blocking):')
+      for (const p of result.preexistingFailures) lines.push(`  - ${p.name}: ${p.failures.join(', ')}`)
+    }
+    if (result.unresolved && result.unresolved.length) {
+      lines.push('Unresolved:')
+      for (const u of result.unresolved) lines.push(`  - ${u}`)
+    }
+    if (result.nextSteps && result.nextSteps.length) {
+      lines.push('Next steps:')
+      for (const s of result.nextSteps) lines.push(`  - ${s}`)
+    }
+  }
+  lines.push(`Evidence: ${d.dir}`)
+  return lines.join('\n')
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+function readStdin() {
+  try {
+    return readFileSync(0, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+function parseJSON(text, what) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new UserError(`${what} must be JSON.`)
+  }
+}
+
+function main(argv) {
+  const [cmd, ...rest] = argv
+  const cwd = process.cwd()
+  switch (cmd) {
+    case 'preflight':
+      return JSON.stringify(inspect(cwd), null, 2)
+    case 'prepare':
+      return JSON.stringify(prepare(parseJSON(readStdin(), 'prepare input'), cwd), null, 2)
+    case 'note':
+      return note(rest[0], rest[1], cwd)
+    case 'finish':
+      return finish(rest[0], parseJSON(readStdin(), 'The workflow result'), cwd)
+    case 'status': {
+      const asJson = rest.includes('--json')
+      const id = rest.find(a => !a.startsWith('--'))
+      return status(id, cwd, { asJson })
+    }
+    default:
+      throw new UserError('usage: state.mjs preflight | prepare | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    process.stdout.write(main(process.argv.slice(2)) + '\n')
+  } catch (e) {
+    if (process.argv[2] === 'preflight') {
+      process.stdout.write(JSON.stringify({ error: e.message }) + '\n')
+      process.exit(0)
+    }
+    process.stderr.write(`areteloop: ${e.message}\n`)
+    process.exit(e instanceof UserError ? 2 : 1)
+  }
+}

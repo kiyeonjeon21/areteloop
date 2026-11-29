@@ -1,0 +1,172 @@
+// Runs workflows/loop.js outside Claude Code with mocked runtime globals.
+// Mock agent outputs are validated against the schema the script passes,
+// the same way the real runtime validates StructuredOutput.
+
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const SCRIPT_PATH = fileURLToPath(new URL('../workflows/loop.js', import.meta.url))
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+
+export function loadScript(path = SCRIPT_PATH) {
+  const source = readFileSync(path, 'utf8')
+  if (!source.startsWith('export const meta = {')) throw new Error('meta must be the first statement')
+  return new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', 'workflow',
+    source.replace(/^export const meta/, 'const meta'))
+}
+
+export function validate(schema, value, path = '$') {
+  const errors = []
+  const check = (s, v, p) => {
+    if (s.const !== undefined && v !== s.const) errors.push(`${p}: expected const ${JSON.stringify(s.const)}`)
+    if (s.enum && !s.enum.includes(v)) errors.push(`${p}: ${JSON.stringify(v)} not in enum`)
+    switch (s.type) {
+      case 'object':
+        if (!v || typeof v !== 'object' || Array.isArray(v)) { errors.push(`${p}: expected object`); return }
+        for (const k of s.required || []) if (!(k in v)) errors.push(`${p}.${k}: required`)
+        for (const [k, sub] of Object.entries(s.properties || {})) if (k in v) check(sub, v[k], `${p}.${k}`)
+        break
+      case 'array':
+        if (!Array.isArray(v)) { errors.push(`${p}: expected array`); return }
+        v.forEach((x, i) => check(s.items || {}, x, `${p}[${i}]`))
+        break
+      case 'string': if (typeof v !== 'string') errors.push(`${p}: expected string`); break
+      case 'boolean': if (typeof v !== 'boolean') errors.push(`${p}: expected boolean`); break
+      case 'integer': if (!Number.isInteger(v)) errors.push(`${p}: expected integer`); break
+      case 'number': if (typeof v !== 'number') errors.push(`${p}: expected number`); break
+    }
+  }
+  check(schema, value, path)
+  return errors
+}
+
+// responders: { role: fn(ctx) | value | [values...] }, where ctx = { prompt, opts, call, roleCall, calls }
+export async function runLoop(args, responders, { budget = { total: null, spent: () => 0, remaining: () => Infinity } } = {}) {
+  const calls = []
+  const logs = []
+  const roleCounts = {}
+  const agent = async (prompt, opts = {}) => {
+    const role = (opts.agentType || '').replace(/^areteloop:/, '')
+    roleCounts[role] = (roleCounts[role] || 0) + 1
+    const ctx = { prompt, opts, role, call: calls.length, roleCall: roleCounts[role] - 1, calls }
+    const entry = { role, label: opts.label, phase: opts.phase, model: opts.model, isolation: opts.isolation, prompt }
+    calls.push(entry)
+    let r = responders[role]
+    if (r === undefined) throw new Error(`no mock for role ${role}`)
+    if (Array.isArray(r)) r = r[Math.min(ctx.roleCall, r.length - 1)]
+    if (typeof r === 'function') r = await r(ctx)
+    if (r === null || r === undefined) { entry.result = null; return null }
+    if (r instanceof Error) throw r
+    const run = {}
+    for (const [k, s] of Object.entries(opts.schema.properties.run.properties)) run[k] = s.const
+    const value = { run, ...r }
+    const errors = validate(opts.schema, value)
+    if (errors.length) throw new Error(`mock for ${role} does not match schema: ${errors.join('; ')}`)
+    entry.result = value
+    return value
+  }
+  const parallel = async thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(() => null)))
+  const pipeline = async () => { throw new Error('pipeline is not used by loop.js') }
+  const workflow = async () => { throw new Error('workflow is not used by loop.js') }
+  const fn = loadScript()
+  const result = await fn(agent, parallel, pipeline, () => {}, m => logs.push(m), args, budget, workflow)
+  return { result, calls, logs, roles: calls.map(c => c.role) }
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+export const BASE = 'a'.repeat(40)
+export const sha = n => String(n).padStart(40, '0')
+
+export function baseArgs(over = {}) {
+  return {
+    runId: '20261129-120000-ab12',
+    requirement: 'Add a sum function with tests',
+    mode: 'local',
+    repo: { root: '/tmp/repo', baseSha: BASE, baseBranch: 'main', runBranch: 'areteloop/20261129-120000-ab12', clean: true, hasRemote: true, ghAuth: true },
+    ...over,
+  }
+}
+
+export const spec = (over = {}) => ({
+  summary: 'Add sum()',
+  projectContext: 'Node project, node --test',
+  functional: ['sum adds numbers'],
+  nonFunctional: [],
+  acceptanceCriteria: [
+    { id: 'AC-1', description: 'sum(1,2) returns 3', verification: 'npm test', required: true },
+    { id: 'AC-2', description: 'documented in README', verification: 'read README', required: false },
+  ],
+  scope: ['src/sum.js'],
+  nonGoals: [],
+  assumptions: [],
+  constraints: [],
+  risks: [],
+  blockingQuestions: [],
+  ...over,
+})
+
+export const task = (id, files = [], dependsOn = []) => ({ id, title: `task ${id}`, description: 'do it', files, dependsOn, acceptanceCriteria: ['AC-1'] })
+
+export const plan = (over = {}) => ({
+  approach: 'small module',
+  tasks: [task('T1', ['src/sum.js', 'test/sum.test.js'])],
+  checks: [
+    { name: 'test', command: 'npm test', kind: 'test', required: true },
+    { name: 'lint', command: 'npm run lint', kind: 'lint', required: false },
+  ],
+  testStrategy: 'unit tests',
+  risks: [],
+  ...over,
+})
+
+export const check = (name, status = 'passed', failures = [], exitCode) => ({
+  name,
+  command: name === 'test' ? 'npm test' : `npm run ${name}`,
+  exitCode: exitCode !== undefined ? exitCode : status === 'passed' ? 0 : 1,
+  status,
+  failures,
+  outputExcerpt: '',
+})
+
+export const testOut = (checks, over = {}) => ({ headSha: sha(9), checks, workingTreeClean: true, notes: '', ...over })
+export const green = () => testOut([check('test'), check('lint')])
+export const red = (ids = ['sum adds']) => testOut([check('test', 'failed', ids.map(id => ({ id, message: 'boom' }))), check('lint')])
+
+export const built = (ids, head = sha(1), over = {}) => ({ status: 'done', completedTaskIds: ids, headSha: head, commits: [head], filesChanged: ['src/sum.js'], branch: 'areteloop/20261129-120000-ab12', worktreePath: '/tmp/repo', notes: '', blockers: [], ...over })
+
+export const finding = (id, over = {}) => ({ id, severity: 'high', category: 'correctness', blocking: true, file: 'src/sum.js', line: 3, evidence: 'returns a - b', recommendation: 'use a + b', ...over })
+export const reviewOut = (findings = []) => ({ summary: 'ok', findings })
+
+export const noSimplify = { changed: false, commitSha: '', filesChanged: [], rationale: 'already simple' }
+
+export const verdict = (v = 'PASS', over = {}) => ({
+  verdict: v,
+  criteria: [{ id: 'AC-1', status: v === 'PASS' ? 'met' : 'unmet', evidence: 'npm test exit 0' }, { id: 'AC-2', status: 'unknown', evidence: '' }],
+  unrelatedChanges: [],
+  unjustifiedComplexity: [],
+  requiredFixes: v === 'PASS' ? [] : [{ title: 'fix sum', details: 'wrong operator', files: ['src/sum.js'] }],
+  rootCause: v === 'PASS' ? 'none' : 'implementation',
+  rationale: 'evidence reviewed',
+  confidence: 0.9,
+  ...over,
+})
+
+export const shipped = (over = {}) => ({ status: 'prepared', branch: 'areteloop/20261129-120000-ab12', headSha: sha(1), commits: [sha(1)], prUrl: '', title: 'feat: add sum', body: 'Adds sum', notes: '', ...over })
+
+// A full set of responders for a run that passes on the first iteration.
+export function happy(over = {}) {
+  return {
+    definer: spec(),
+    planner: plan(),
+    tester: green(),
+    builder: built(['T1']),
+    reviewer: reviewOut(),
+    simplifier: noSimplify,
+    judge: verdict('PASS'),
+    shipper: shipped(),
+    ...over,
+  }
+}

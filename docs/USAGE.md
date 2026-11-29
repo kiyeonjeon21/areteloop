@@ -1,0 +1,161 @@
+# Usage
+
+## Requirements
+
+- Claude Code 2.1.323 or newer with dynamic workflows enabled.
+  Workflows are on by default on paid plans except Pro; on Pro, turn on "Dynamic workflows" in `/config`.
+- Node.js 20 or newer and git on `PATH`.
+- For `--mode pr`: an `origin` remote and an authenticated GitHub CLI (`gh auth login`).
+
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add kiyeonjeon21/areteloop
+/plugin install areteloop@areteloop
+```
+
+From a shell:
+
+```sh
+claude plugin marketplace add kiyeonjeon21/areteloop
+claude plugin install areteloop@areteloop
+```
+
+Then run `/reload-plugins`, or start a new session.
+
+Update, disable and remove:
+
+```sh
+claude plugin marketplace update areteloop
+claude plugin update areteloop@areteloop
+claude plugin disable areteloop@areteloop
+claude plugin uninstall areteloop@areteloop
+claude plugin marketplace remove areteloop
+```
+
+Auto-update is off by default for third-party marketplaces; enable it in the `/plugin` Marketplaces tab if you want it.
+
+## Commands
+
+| Command | What it does | Changes code |
+|---|---|---|
+| `/areteloop:run "<requirement>"` | The full loop: define, plan, baseline, build, test, review, simplify, judge, ship | yes, on `areteloop/<run id>` |
+| `/areteloop:define "<requirement>"` | Specification only | no |
+| `/areteloop:plan "<requirement>"` | Specification and plan | no |
+| `/areteloop:build` | Implement the latest plan on its run branch | yes |
+| `/areteloop:test` | Run the verification commands and report exit codes | no |
+| `/areteloop:review` | Independent review of the branch's changes | no |
+| `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
+| `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
+| `/areteloop:status` | Report of the active or latest run | no |
+| `/areteloop:resume [answers]` | Continue a stopped run from its recorded evidence | depends on the run |
+
+### Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--mode plan\|local\|pr` | `local` | `plan` stops after planning. `local` commits on a local run branch and never pushes. `pr` also pushes the run branch and opens a draft pull request after PASS. |
+| `--max-iterations N` | 5 | Build-test-review-judge iterations before stopping (1-20). |
+| `--max-stalled N` | 2 | Consecutive iterations without fewer gate failures before stopping (1-10). |
+| `--max-agents N` | 60 | Agent invocations per run (5-500). |
+| `--max-parallel N` | 3 | Parallel builder worktrees (1-8). |
+| `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
+| `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
+| `--run ID` | active or latest run | Which run to resume or attach to. |
+
+## Examples
+
+```
+/areteloop:run "Add a --json flag to the export command that prints the report as JSON"
+/areteloop:run "Add rate limiting to the login endpoint" --mode plan
+/areteloop:run "Fix the off-by-one in pagination" --max-iterations 3 --model builder=sonnet
+/areteloop:run "Add a health check endpoint" --mode pr
+/areteloop:review --base main
+/areteloop:status
+```
+
+## What a run does to your repository
+
+- It refuses to start a code-changing phase on a dirty working tree. Commit or stash your changes first; areteloop never does either for you.
+- It creates `areteloop/<run id>` from your current HEAD and switches to it. Your original branch is untouched.
+- It keeps run state in `.areteloop/` and agent worktrees in `.claude/worktrees/`, and adds both to `.git/info/exclude`. Your `.gitignore` is not changed.
+- When the run ends you stay on the run branch. Return with `git switch <your branch>`.
+- It never merges, force-pushes, tags, releases or deploys.
+
+## Permissions
+
+areteloop does not bypass Claude Code permissions.
+Its agents use your permission mode and rules, so in the default mode you may be asked to approve their edits and commands.
+For fewer prompts, run in `acceptEdits` or auto mode, or allow your project's test commands, for example in `.claude/settings.json`:
+
+```json
+{ "permissions": { "allow": ["Bash(npm test:*)", "Bash(npm run lint:*)"] } }
+```
+
+The plugin's guard denies destructive commands for its own agents regardless of your rules.
+
+## Configuration
+
+All configuration is optional.
+Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<repo>/.claude/areteloop.json`, then command-line flags.
+
+```json
+{
+  "mode": "local",
+  "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
+  "models": { "builder": "opus", "judge": "fable" }
+}
+```
+
+Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for tester and shipper.
+Values can be aliases (`fable`, `opus`, `sonnet`, `haiku`, `inherit`) or full model ids.
+If a model returns nothing, the call is retried on the agent's default and then on your session model, and the report lists the fallback.
+Claude Code's own model settings also apply, for example `ANTHROPIC_DEFAULT_OPUS_MODEL`, `availableModels`, or `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` to force one model for every workflow agent.
+
+## Headless use
+
+```sh
+CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=3600000 \
+claude -p --permission-mode acceptEdits --allowedTools "Bash(npm test:*)" \
+  '/areteloop:run "Add a slugify helper with tests"'
+```
+
+`claude -p` waits for idle background work for 10 minutes by default; raise `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` for long runs.
+The skill grants itself its own state script and the `areteloop:loop` workflow; your agents still need permission for the commands they run.
+
+## Reading results
+
+`/areteloop:status` prints the run's status, termination reason, latest verification commands with exit codes, judge verdicts, unresolved issues and next steps.
+`/areteloop:status --json` prints everything as JSON.
+The raw evidence is in `.areteloop/runs/<run id>/`:
+
+- `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
+- `events.jsonl`: every agent's validated output (specification, plan, test results with exit codes, review findings, judge verdicts), recorded by the plugin hook.
+- `result.json`: the final workflow result.
+
+Termination reasons:
+
+| Reason | Meaning |
+|---|---|
+| `quality_gate_passed` | Every gate condition held; the branch is ready or the draft PR is open. |
+| `plan_only` | Plan mode finished. |
+| `needs_clarification` | The requirement is ambiguous in a way that matters; answer with `/areteloop:resume <answers>`. |
+| `max_iterations`, `no_progress`, `repeated_failure` | The loop stopped without passing. |
+| `judge_blocked` | The judge found a blocker code cannot fix, such as missing credentials. |
+| `no_verification_command` | No way to verify the work was found or set up. |
+| `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
+| `max_agents`, `budget_exhausted` | A resource limit was reached. |
+| `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
+
+## Local development
+
+```sh
+git clone https://github.com/kiyeonjeon21/areteloop && cd areteloop
+npm test                                  # deterministic tests, no Claude calls
+claude plugin validate --strict .
+claude --plugin-dir .                     # load the working copy in a session
+```
+
+In a session started with `--plugin-dir`, run `/reload-plugins` after editing.

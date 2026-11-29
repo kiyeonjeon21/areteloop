@@ -1,0 +1,199 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { prepare, finish, statusData, inspect } from '../scripts/state.mjs'
+import { tempRepo, sh } from './helpers.mjs'
+
+const STATE = fileURLToPath(new URL('../scripts/state.mjs', import.meta.url))
+const env = { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent-areteloop-test' }
+process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
+
+function addEvent(root, runId, e) {
+  appendFileSync(join(root, '.areteloop', 'runs', runId, 'events.jsonl'), JSON.stringify(e) + '\n')
+}
+
+test('preflight reports facts and never fails outside a repository', () => {
+  const out = execFileSync('node', [STATE, 'preflight'], { cwd: '/', encoding: 'utf8', env })
+  assert.equal(JSON.parse(out).inGitRepo, false)
+})
+
+test('a new run creates its own branch and excludes its state from git status', () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add sum' }, r.dir)
+    assert.equal(args.mode, 'local')
+    assert.equal(args.phase, 'all')
+    assert.match(args.repo.runBranch, /^areteloop\/\d{8}-\d{6}-[0-9a-f]{4}$/)
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), args.repo.runBranch)
+    assert.equal(args.repo.baseBranch, 'main')
+    assert.equal(args.repo.clean, true)
+    assert.equal(sh(r.dir, 'git', ['status', '--porcelain']), '')
+    assert.ok(existsSync(join(r.dir, '.areteloop', 'runs', args.runId, 'run.json')))
+    assert.match(readFileSync(join(r.dir, '.git', 'info', 'exclude'), 'utf8'), /^\.areteloop\/$/m)
+  } finally { r.cleanup() }
+})
+
+test('a dirty working tree is refused and left untouched', () => {
+  const r = tempRepo()
+  try {
+    writeFileSync(join(r.dir, 'README.md'), 'user edit\n')
+    writeFileSync(join(r.dir, 'notes.txt'), 'untracked\n')
+    assert.throws(() => prepare({ phase: 'all', requirement: 'x' }, r.dir), /uncommitted changes[\s\S]*README.md[\s\S]*notes.txt/)
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), 'main')
+    assert.equal(readFileSync(join(r.dir, 'README.md'), 'utf8'), 'user edit\n')
+    // Plan mode does not change files, so it is allowed.
+    const args = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+    assert.equal(args.mode, 'plan')
+    assert.equal(args.repo.clean, false)
+    assert.equal(args.repo.runBranch, undefined)
+  } finally { r.cleanup() }
+})
+
+test('a repository without commits is refused', () => {
+  const r = tempRepo()
+  try {
+    const empty = join(r.dir, 'empty')
+    mkdirSync(empty)
+    sh(empty, 'git', ['init', '-q'])
+    assert.throws(() => prepare({ phase: 'all', requirement: 'x' }, empty), /no commits/)
+  } finally { r.cleanup() }
+})
+
+test('configuration merges user, project and flags, and rejects invalid values', () => {
+  const r = tempRepo()
+  try {
+    mkdirSync(join(r.dir, '.claude'))
+    writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ limits: { maxIterations: 3 }, models: { judge: 'opus' } }))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'config'])
+    const args = prepare({ phase: 'plan', requirement: 'x', flags: { models: { builder: 'sonnet' } } }, r.dir)
+    assert.deepEqual(args.limits, { maxIterations: 3 })
+    assert.deepEqual(args.models, { judge: 'opus', builder: 'sonnet' })
+    assert.throws(() => prepare({ phase: 'plan', requirement: 'x', flags: { limits: { maxIterations: 0 } } }, r.dir), /maxIterations/)
+    assert.throws(() => prepare({ phase: 'plan', requirement: 'x', flags: { models: { judge: 'x; rm -rf /' } } }, r.dir), /valid model/)
+    assert.throws(() => prepare({ phase: 'plan', requirement: 'x', flags: { models: { boss: 'opus' } } }, r.dir), /unknown role/)
+  } finally { r.cleanup() }
+})
+
+test('pr mode reports GitHub auth and remote facts for the workflow to enforce', () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'x', flags: { mode: 'pr' } }, r.dir)
+    assert.equal(args.mode, 'pr')
+    assert.equal(args.repo.hasRemote, false)
+    assert.equal(typeof args.repo.ghAuth, 'boolean')
+  } finally { r.cleanup() }
+})
+
+test('build attaches to the latest planned run and creates its branch then', () => {
+  const r = tempRepo()
+  try {
+    const planned = prepare({ phase: 'plan', requirement: 'Add sum' }, r.dir)
+    addEvent(r.dir, planned.runId, { role: 'definer', phase: 'define', iteration: 0, output: { summary: 's', blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, planned.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [] } })
+    finish(planned.runId, { status: 'planned', terminationReason: 'plan_only' }, r.dir)
+    const args = prepare({ phase: 'build' }, r.dir)
+    assert.equal(args.runId, planned.runId)
+    assert.equal(args.phase, 'build')
+    assert.equal(args.mode, 'local')
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), `areteloop/${planned.runId}`)
+    assert.deepEqual(args.plan.tasks, [{ id: 'T1' }])
+    assert.deepEqual(args.completedTaskIds, [])
+  } finally { r.cleanup() }
+})
+
+test('build without a plan is refused', () => {
+  const r = tempRepo()
+  try {
+    assert.throws(() => prepare({ phase: 'build' }, r.dir), /plan first/)
+  } finally { r.cleanup() }
+})
+
+test('standalone review on a feature branch diffs against the merge base', () => {
+  const r = tempRepo()
+  try {
+    const base = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    sh(r.dir, 'git', ['switch', '-qc', 'feature'])
+    writeFileSync(join(r.dir, 'a.txt'), 'a\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'a'])
+    const args = prepare({ phase: 'review' }, r.dir)
+    assert.equal(args.repo.baseSha, base)
+    assert.equal(args.repo.runBranch, 'feature')
+  } finally { r.cleanup() }
+})
+
+test('standalone simplify refuses to work on the default branch', () => {
+  const r = tempRepo()
+  try {
+    assert.throws(() => prepare({ phase: 'simplify' }, r.dir), /feature branch/)
+  } finally { r.cleanup() }
+})
+
+test('resume rebuilds args from recorded evidence and returns to the run branch', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Add sum' }, r.dir)
+    const spec = { summary: 's', blockingQuestions: [], acceptanceCriteria: [{ id: 'AC-1' }] }
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: spec })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }, { id: 'T2' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'baseline', iteration: 0, output: { checks: [], headSha: 'x' } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'done', completedTaskIds: ['T2'], worktreePath: `${r.dir}/.claude/worktrees/w` } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, output: { checks: [] } })
+    sh(r.dir, 'git', ['switch', '-q', 'main'])
+    const res = prepare({ phase: 'resume', clarifications: 'use integers' }, r.dir)
+    assert.equal(res.runId, a.runId)
+    assert.equal(res.phase, 'all')
+    assert.deepEqual(res.spec, spec)
+    assert.deepEqual(res.completedTaskIds, ['T1'])
+    assert.equal(res.iterationsUsed, 1)
+    assert.ok(res.baseline)
+    assert.match(res.clarifications, /use integers/)
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), a.repo.runBranch)
+  } finally { r.cleanup() }
+})
+
+test('resume after clarification questions re-runs Define', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Add a cache' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: ['Which store?'] } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'needs_clarification' }, r.dir)
+    const res = prepare({ phase: 'resume', clarifications: 'Redis' }, r.dir)
+    assert.equal(res.spec, undefined)
+    assert.equal(res.clarifications, 'Redis')
+  } finally { r.cleanup() }
+})
+
+test('finish stores a redacted result, clears the active run and reports', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'judge', phase: 'judge', iteration: 1, output: { verdict: 'FAIL', rootCause: 'implementation' } })
+    const text = finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations', detail: 'token=ghp_abcdefghijklmnopqrstuvwxyz0123', unresolved: ['check test failed: t1'], nextSteps: ['fix it'], spec: { big: true } }, r.dir)
+    assert.match(text, /Status: stopped \(max_iterations\)/)
+    assert.match(text, /Judge verdicts: #1 FAIL/)
+    assert.match(text, /check test failed: t1/)
+    assert.doesNotMatch(text, /ghp_/)
+    const d = statusData(a.runId, r.dir)
+    assert.equal(d.result.spec, undefined)
+    assert.ok(d.run.history[0].durationMs >= 0)
+    assert.equal(inspect(r.dir).activeRun, null)
+    assert.throws(() => finish(a.runId, { nope: 1 }, r.dir), /status/)
+  } finally { r.cleanup() }
+})
+
+test('the CLI exits 2 with a message on user errors', () => {
+  const r = tempRepo()
+  try {
+    writeFileSync(join(r.dir, 'x.txt'), 'dirty')
+    let err
+    try { execFileSync('node', [STATE, 'prepare'], { cwd: r.dir, input: JSON.stringify({ requirement: 'x' }), encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.equal(err.status, 2)
+    assert.match(err.stderr, /uncommitted changes/)
+  } finally { r.cleanup() }
+})
