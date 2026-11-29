@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mainRoot, runDir, appendJSONL, redact, SAFE_ID } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
+import { finalizeRun } from './state.mjs'
 
 export { decide }
 
@@ -35,6 +36,9 @@ export function record(input) {
     toolUseId: input.tool_use_id || null,
     output: redact(output),
   })
+  // The workflow's final report: store the run's result now, so the main session needs no
+  // later command (whose permission the skill no longer grants) to finish the run.
+  if (agentType === 'areteloop:recorder' && stamp.phase === 'report' && output.report) finalizeRun(root, stamp.runId, output.report)
   return true
 }
 

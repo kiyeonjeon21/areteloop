@@ -229,7 +229,7 @@ try {
     ? report('stopped', e.halt.reason, e.halt.detail)
     : report('stopped', 'unrecoverable_error', String((e && e.message) || e))
 }
-await recordReport(RESULT)
+RESULT.recorded = await recordReport(RESULT)
 return RESULT
 
 // ---------------------------------------------------------------------------
@@ -245,16 +245,16 @@ async function main() {
     if (!REPO.ghAuth) throw halt('missing_github_auth', 'Pull request mode needs an authenticated GitHub CLI: run `gh auth login`, or use --mode local.')
   }
 
-  if (ONLY === 'test') return single('test', await runTests('Test', 0))
-  if (ONLY === 'review') return single('review', await review(0))
-  if (ONLY === 'simplify') return single('simplify', await simplifyAndVerify(0))
+  if (ONLY === 'test') { await runTests('Test', 0); return single('test') }
+  if (ONLY === 'review') { await review(0); return single('review') }
+  if (ONLY === 'simplify') { await simplifyAndVerify(0); return single('simplify') }
   if (ONLY === 'ship') return shipOnly()
 
   if (!S.spec) S.spec = await define()
   if (S.spec.blockingQuestions.length) {
     throw halt('needs_clarification', S.spec.blockingQuestions.join('\n'))
   }
-  if (ONLY === 'define') return single('define', S.spec)
+  if (ONLY === 'define') return single('define')
 
   if (!S.plan) S.plan = await makePlan()
   if (ONLY === 'plan' || MODE === 'plan') return report('planned', 'plan_only', 'Plan-only mode: no files were changed.')
@@ -865,7 +865,7 @@ function testSummary(t) {
 // report a constant, so the recorder can only return it unchanged. This never blocks the run.
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
-  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'trace']
+  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'trace']
   const compact = {}
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
@@ -875,12 +875,13 @@ async function recordReport(result) {
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'record report', phase: 'Report', schema, model, effort: 'low' })
-      if (r) return
+      if (r) return true
     } catch (e) {
       if (/budget/i.test(String((e && e.message) || e))) break
     }
   }
   log('the final report could not be recorded; pass the workflow result to `state.mjs finish` instead')
+  return false
 }
 
 function single(phaseName, output) {
@@ -903,18 +904,29 @@ function report(status, reason, detail, output) {
     modelFallbacks: S.modelFallbacks,
     head: S.head,
     completedTaskIds: S.completedTaskIds,
-    spec: S.spec,
-    plan: S.plan,
-    lastTest: testSummary(S.lastTest),
-    lastReview: S.lastReview,
-    lastJudge: S.lastJudge,
+    // Compact on purpose: the main session reads this, and full artifacts are in the evidence log.
+    summary: summarize(),
     simplify: S.simplify,
-    ship: S.ship,
+    ship: S.ship ? { status: S.ship.status, branch: S.ship.branch, prUrl: S.ship.prUrl, title: S.ship.title } : null,
     unresolved,
     preexistingFailures: S.preexisting,
     trace: S.trace,
     output: output === undefined ? null : output,
+    recorded: false,
     nextSteps: nextSteps(status, reason),
+  }
+}
+
+function summarize() {
+  const t = S.lastTest
+  return {
+    acceptanceCriteria: S.spec ? S.spec.acceptanceCriteria.map(c => `${c.id}${c.required ? '' : ' (optional)'}: ${c.description}`) : [],
+    questions: S.spec ? S.spec.blockingQuestions : [],
+    tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
+    checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
+    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}`) : [],
+    findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],
+    verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${S.lastJudge.rationale.slice(0, 600)}` : '',
   }
 }
 

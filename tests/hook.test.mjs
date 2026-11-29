@@ -234,3 +234,21 @@ test('review bypasses: ignored files and other worktrees are protected', () => {
 test('the guard denies commands it cannot parse', () => {
   assert.ok(denied(bash('builder', 'echo "unterminated')))
 })
+
+test('recording the workflow report finalizes the run without any later command', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    const input = { hook_event_name: 'PostToolUse', tool_name: 'StructuredOutput', cwd: r.dir, agent_type: 'areteloop:recorder',
+      tool_input: { run: { runId: r.runId, phase: 'report', iteration: 1 }, report: { status: 'ready', terminationReason: 'quality_gate_passed', nextSteps: ['merge'] } } }
+    const run0 = JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json'), 'utf8'))
+    run0.history = [{ phase: 'all', startedAt: new Date().toISOString() }]
+    writeFileSync(join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json'), JSON.stringify(run0))
+    assert.equal(record(input), true)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', r.runId)
+    assert.equal(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).terminationReason, 'quality_gate_passed')
+    assert.equal(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')).status, 'ready')
+    assert.ok(!existsSync(join(r.dir, '.git', 'areteloop', 'current')), 'the active run is cleared')
+    record(input)
+    assert.equal(readFileSync(join(dir, 'results.jsonl'), 'utf8').trim().split('\n').length, 1, 'finalizing twice changes nothing')
+  } finally { r.cleanup() }
+})

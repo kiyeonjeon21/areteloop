@@ -518,3 +518,14 @@ test('invalid args are not recorded because there is no run', async () => {
   const { recorded } = await runLoop({ mode: 'local' }, happy())
   assert.equal(recorded.length, 0)
 })
+
+test('the returned result is compact and says whether it was recorded', async () => {
+  const { result } = await runLoop(baseArgs({ mode: 'plan' }), happy())
+  assert.equal(result.recorded, true)
+  assert.equal(result.spec, undefined)
+  assert.equal(result.plan, undefined)
+  assert.deepEqual(result.summary.tasks, ['T1: task T1 [src/sum.js, test/sum.test.js]'])
+  assert.deepEqual(result.summary.acceptanceCriteria, ['AC-1: sum(1,2) returns 3', 'AC-2 (optional): documented in README'])
+  const failed = await runLoop(baseArgs({ mode: 'plan' }), happy({ recorder: null }))
+  assert.equal(failed.result.recorded, false)
+})

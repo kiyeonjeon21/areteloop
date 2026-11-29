@@ -43,23 +43,22 @@ After the workflow starts, record its run id:
 node <STATE> note <runId> workflowRunId=<the Workflow run id>
 ```
 
-Tell the user in one line that the run started, its run id and branch, and that `/workflows` shows live progress.
+Tell the user in one line that the run started, with its run id, its run branch if the args have one (plan-only runs have none), and that `/workflows` shows live progress.
 
 ## 5. Finish
 
-When the workflow completes, run:
+When the workflow completes, the plugin has already stored its result.
+Report it to the user from the returned value, without running any command:
 
-```
-node <STATE> finish <runId>
-```
+- the status and termination reason, and the detail if there is one;
+- for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
+- otherwise: `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
+- `unresolved`, `preexistingFailures` and `nextSteps`;
+- where the evidence is: `/areteloop:status` prints it.
 
-The workflow records its own final report, so do not pass anything.
-Only if the command says no report was recorded, run it again with the workflow's returned JSON on stdin in a quoted heredoc.
-
-Show the user the report it prints.
-For a single phase, also summarize the result's `output` field in a few lines (for define and plan: the acceptance criteria or the task list).
+Only if `recorded` is false, run `node <STATE> finish <runId>` with the returned JSON on stdin in a quoted heredoc, so the result is stored.
 
 If `terminationReason` is `needs_clarification`, ask the user the questions in the detail (use AskUserQuestion when it fits), then tell them to run `/areteloop:resume <their answers>`.
 
-Never claim more than the report shows.
+Never claim more than the result shows.
 If the run stopped without passing the quality gate, say so plainly: nothing was shipped.

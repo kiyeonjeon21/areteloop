@@ -373,7 +373,7 @@ function completedTasks(root, runId) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace']
 
 // The report the workflow's recorder step returned, as recorded by the hook, if it is newer
 // than the start of the current phase invocation.
@@ -391,13 +391,28 @@ export function finish(runId, fallback, cwd) {
   if (!run) throw new UserError(`Run ${runId} was not found.`)
   const startedAt = run.history[run.history.length - 1].startedAt
   const result = recordedReport(root, runId, startedAt) || (typeof fallback === 'function' ? fallback() : fallback)
-  if (!result || typeof result !== 'object' || typeof result.status !== 'string' || typeof result.terminationReason !== 'string') {
+  if (!validResult(result)) {
     throw new UserError('No final report was recorded for this run. Pass the workflow result JSON on stdin, with at least "status" and "terminationReason".')
   }
+  finalizeRun(root, runId, result)
+  return status(runId, cwd)
+}
+
+function validResult(r) {
+  return !!r && typeof r === 'object' && typeof r.status === 'string' && typeof r.terminationReason === 'string'
+}
+
+// Stores a run's final result. Called by the hook when the workflow's report is recorded, and by
+// finish as a fallback. Idempotent: storing the same outcome twice changes nothing.
+export function finalizeRun(root, runId, result) {
+  const dir = runDir(root, runId)
+  const run = readJSON(join(dir, 'run.json'))
+  if (!run || !validResult(result)) return false
+  const last = run.history[run.history.length - 1]
+  if (last.endedAt && last.status === result.status && last.terminationReason === result.terminationReason) return false
   const kept = {}
   for (const k of RESULT_KEYS) if (result[k] !== undefined) kept[k] = result[k]
   const endedAt = new Date().toISOString()
-  const last = run.history[run.history.length - 1]
   last.endedAt = endedAt
   last.durationMs = Date.parse(endedAt) - Date.parse(last.startedAt)
   last.status = kept.status
@@ -409,7 +424,7 @@ export function finish(runId, fallback, cwd) {
   run.terminationReason = kept.terminationReason
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
-  return status(runId, cwd)
+  return true
 }
 
 export function note(runId, pair, cwd) {
@@ -467,6 +482,16 @@ export function status(runId, cwd, { asJson = false } = {}) {
     if (prUrl) lines.push(`Pull request: ${prUrl}`)
     if (result.modelFallbacks && result.modelFallbacks.length) lines.push(`Model fallbacks: ${result.modelFallbacks.map(f => `${f.role} ${f.from} -> ${f.to}`).join(', ')}`)
     if (result.detail) lines.push(`Detail: ${result.detail}`)
+    const sum = result.summary || {}
+    const list = (title, items) => { if (items && items.length) { lines.push(title); for (const x of items) lines.push(`  - ${x}`) } }
+    if (run.status === 'planned' || result.phase === 'define' || result.phase === 'plan') {
+      list('Acceptance criteria:', sum.acceptanceCriteria)
+      list('Tasks:', sum.tasks)
+      list('Required checks:', sum.checks)
+    }
+    list('Questions:', sum.questions)
+    list('Review findings:', sum.findings)
+    if (sum.verdict) lines.push(`Judge: ${sum.verdict.split('\n')[0].slice(0, 300)}`)
     if (result.preexistingFailures && result.preexistingFailures.length) {
       lines.push('Pre-existing failures (also failing before the run, not blocking):')
       for (const p of result.preexistingFailures) lines.push(`  - ${p.name}: ${p.failures.join(', ')}`)
