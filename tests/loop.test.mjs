@@ -492,3 +492,29 @@ test('property: the shipper is called only after a PASS verdict in the same run'
     assert.equal(judges.at(-1).result.verdict, 'PASS')
   }
 })
+
+test('the final report is handed to the recorder as a schema constant', async () => {
+  const { result, recorded } = await runLoop(baseArgs(), happy())
+  assert.equal(recorded.length, 1)
+  const report = recorded[0].result.report
+  assert.equal(report.status, result.status)
+  assert.equal(report.terminationReason, 'quality_gate_passed')
+  assert.deepEqual(report.nextSteps, result.nextSteps)
+  assert.equal(recorded[0].model, 'haiku')
+  assert.equal(recorded[0].result.run.phase, 'report')
+})
+
+test('halted runs are recorded too, and a recorder failure never changes the result', async () => {
+  const args = baseArgs()
+  args.repo.clean = false
+  const { result, recorded } = await runLoop(args, happy({ recorder: null }))
+  assert.equal(result.terminationReason, 'dirty_worktree')
+  assert.deepEqual(recorded.map(c => c.model), ['haiku', 'inherit'], 'retried once on the session model')
+  const thrown = await runLoop(baseArgs(), happy({ recorder: new Error('validation failed') }))
+  assert.equal(thrown.result.status, 'ready')
+})
+
+test('invalid args are not recorded because there is no run', async () => {
+  const { recorded } = await runLoop({ mode: 'local' }, happy())
+  assert.equal(recorded.length, 0)
+})

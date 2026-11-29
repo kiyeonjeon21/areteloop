@@ -4,7 +4,7 @@ import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, rea
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, statusData, inspect } from '../plugin/scripts/state.mjs'
+import { prepare, finish, statusData, inspect, parseUserArgs, splitArgs } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -193,7 +193,7 @@ test('the CLI exits 2 with a message on user errors', () => {
   try {
     writeFileSync(join(r.dir, 'x.txt'), 'dirty')
     let err
-    try { execFileSync('node', [STATE, 'prepare'], { cwd: r.dir, input: JSON.stringify({ requirement: 'x' }), encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+    try { execFileSync('node', [STATE, 'prepare', 'all'], { cwd: r.dir, input: '"Add x"', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
     assert.equal(err.status, 2)
     assert.match(err.stderr, /uncommitted changes/)
   } finally { r.cleanup() }
@@ -286,4 +286,57 @@ test('every skill that injects the procedure does it through the state script, n
     for (const m of text.matchAll(/!`([^`]+)`/g)) assert.match(m[1], /^node \$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/state\.mjs /, `${name}: ${m[1]}`)
     if (/state\.mjs procedure/.test(text)) assert.match(text, /allowed-tools: Bash\(node \$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/state\.mjs \*\)/, name)
   }
+})
+
+test('raw arguments are parsed into requirement and flags by the script', () => {
+  assert.deepEqual(parseUserArgs('all', '"Add a --json flag to export" --mode plan --max-iterations 3 --model builder=sonnet --model judge=opus'), {
+    phase: 'all', requirement: 'Add a --json flag to export', flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
+  })
+  assert.equal(parseUserArgs('all', "Don't break the API, add caching").requirement, "Don't break the API, add caching")
+  assert.equal(parseUserArgs('all', 'Add x --max-parallel=2').flags.limits.maxParallel, 2)
+  assert.equal(parseUserArgs('review', '--base main').base, 'main')
+  const r = parseUserArgs('resume', '--run 20261129-000000-abcd use Redis, not Memcached')
+  assert.equal(r.runId, '20261129-000000-abcd')
+  assert.equal(r.clarifications, 'use Redis, not Memcached')
+  assert.throws(() => parseUserArgs('all', 'x --max-iterations three'), /whole number/)
+  assert.throws(() => parseUserArgs('all', 'x --force'), /Unknown option --force/)
+  assert.throws(() => parseUserArgs('all', 'x --model sonnet'), /ROLE=MODEL/)
+  assert.throws(() => parseUserArgs('resume', '--run ../../x'), /Unknown run id/)
+  assert.deepEqual(splitArgs(`'single quoted' "double" plain`), ['single quoted', 'double', 'plain'])
+})
+
+test('the prepare CLI takes the phase and raw arguments, with no JSON from the model', () => {
+  const r = tempRepo()
+  try {
+    const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '"Add sum" --max-iterations 2\n', encoding: 'utf8', env }))
+    assert.equal(out.requirement, 'Add sum')
+    assert.equal(out.mode, 'plan')
+    assert.deepEqual(out.limits, { maxIterations: 2 })
+    let err
+    try { execFileSync('node', [STATE, 'prepare'], { cwd: r.dir, input: 'x', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.equal(err.status, 2)
+  } finally { r.cleanup() }
+})
+
+test('finish stores the report the workflow recorded, without input from the model', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { at: new Date().toISOString(), role: 'recorder', phase: 'report', iteration: 1, output: { report: { status: 'ready', terminationReason: 'quality_gate_passed', detail: '', nextSteps: ['merge it'], prUrl: '' } } })
+    const out = execFileSync('node', [STATE, 'finish', a.runId], { cwd: r.dir, input: '', encoding: 'utf8', env })
+    assert.match(out, /Status: ready \(quality_gate_passed\)/)
+    assert.match(out, /merge it/)
+  } finally { r.cleanup() }
+})
+
+test('finish ignores a report recorded before the current phase started', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { at: '2000-01-01T00:00:00.000Z', role: 'recorder', phase: 'report', iteration: 1, output: { report: { status: 'ready', terminationReason: 'quality_gate_passed' } } })
+    let err
+    try { execFileSync('node', [STATE, 'finish', a.runId], { cwd: r.dir, input: '', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
+    assert.equal(err.status, 2)
+    assert.match(err.stderr, /No final report was recorded/)
+  } finally { r.cleanup() }
 })

@@ -12,6 +12,7 @@ export const meta = {
     { title: 'Simplify', detail: 'remove unjustified complexity, then re-test' },
     { title: 'Judge', detail: 'independent verdict against evidence' },
     { title: 'Ship', detail: 'only after the quality gate passes' },
+    { title: 'Report', detail: 'record the final report as evidence' },
   ],
 }
 
@@ -220,12 +221,16 @@ const S = {
   completedTaskIds: Array.isArray(A.completedTaskIds) ? A.completedTaskIds.slice() : [],
 }
 
+let RESULT
 try {
-  return await main()
+  RESULT = await main()
 } catch (e) {
-  if (e && e.halt) return report('stopped', e.halt.reason, e.halt.detail)
-  return report('stopped', 'unrecoverable_error', String((e && e.message) || e))
+  RESULT = e && e.halt
+    ? report('stopped', e.halt.reason, e.halt.detail)
+    : report('stopped', 'unrecoverable_error', String((e && e.message) || e))
 }
+await recordReport(RESULT)
+return RESULT
 
 // ---------------------------------------------------------------------------
 // Orchestration
@@ -854,6 +859,29 @@ function testSummary(t) {
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
+
+// The workflow cannot write files, so the final report reaches disk the same way all evidence
+// does: as a schema-validated agent output that the plugin hook records. The schema makes the
+// report a constant, so the recorder can only return it unchanged. This never blocks the run.
+async function recordReport(result) {
+  // Declared here, not at top level: the script body runs before later top-level consts exist.
+  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'trace']
+  const compact = {}
+  for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
+  compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
+  compact.simplifyOutcome = result.simplify ? result.simplify.outcome : ''
+  const schema = stamp({ type: 'object', properties: { report: { type: 'object', const: compact } }, required: ['report'] }, 'Report', S.iteration)
+  const prompt = withContext('Return the report given here as "report", unchanged.\n' + json(compact), 'Report', S.iteration)
+  for (const model of ['haiku', 'inherit']) {
+    try {
+      const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'record report', phase: 'Report', schema, model, effort: 'low' })
+      if (r) return
+    } catch (e) {
+      if (/budget/i.test(String((e && e.message) || e))) break
+    }
+  }
+  log('the final report could not be recorded; pass the workflow result to `state.mjs finish` instead')
+}
 
 function single(phaseName, output) {
   return report('done', `${phaseName}_completed`, '', output)

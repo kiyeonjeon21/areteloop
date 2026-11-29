@@ -5,19 +5,11 @@ The skill above gives you the PHASE, the STATE script path and the ARGUMENTS.
 Do not do any phase's work yourself: the workflow and its agents do it.
 Do not edit, stash, reset or commit anything yourself.
 
-## 1. Read the arguments
+## 1. Arguments
 
-Split ARGUMENTS into the requirement text and flags.
-Supported flags, all optional:
-
-- `--mode plan|local|pr` becomes `flags.mode`.
-- `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N` become `flags.limits.maxIterations`, `maxStalled`, `maxAgents`, `maxParallel` (integers).
-- `--model ROLE=MODEL` (repeatable) becomes `flags.models.ROLE`. Roles: definer, planner, builder, tester, reviewer, simplifier, judge, shipper.
-- `--base REF` becomes `base` (standalone test, review, simplify and ship only).
-- `--run ID` becomes `runId` (resume and attaching phases only).
-- For resume, any remaining text is the user's answers to earlier questions and becomes `clarifications`.
-
-Do not invent flags or values the user did not give.
+Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
+Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
+For resume, text after the flags is the user's answers to earlier questions.
 
 ## 2. Check the preflight facts
 
@@ -28,16 +20,13 @@ Look at the preflight JSON shown above.
 
 ## 3. Prepare the run
 
-Run the STATE script with a quoted heredoc, so no shell expansion touches the user's text:
+Pass ARGUMENTS to the STATE script exactly as given, inside a quoted heredoc so no shell expansion touches the user's text:
 
 ```
-node <STATE> prepare <<'ARETELOOP_INPUT'
-{"phase": "<PHASE>", "requirement": "<requirement>", "flags": { ... }}
-ARETELOOP_INPUT
+node <STATE> prepare <PHASE> <<'ARETELOOP_ARGS'
+<ARGUMENTS, copied verbatim>
+ARETELOOP_ARGS
 ```
-
-Use valid JSON: escape quotes and backslashes in the requirement.
-Leave out keys you have no value for.
 
 If the command exits with an error, show its message to the user and stop.
 Otherwise its output is the workflow args JSON.
@@ -58,19 +47,19 @@ Tell the user in one line that the run started, its run id and branch, and that 
 
 ## 5. Finish
 
-When the workflow completes, pass its result to the STATE script, keeping only these fields of the returned object:
-`status`, `terminationReason`, `detail`, `shipped`, `gatePassed`, `phase`, `iterations`, `agentCalls`, `modelFallbacks`, `head`, `completedTaskIds`, `unresolved`, `preexistingFailures`, `nextSteps`, `ship`, `simplify`, `trace`.
+When the workflow completes, run:
 
 ```
-node <STATE> finish <runId> <<'ARETELOOP_RESULT'
-{ ...those fields... }
-ARETELOOP_RESULT
+node <STATE> finish <runId>
 ```
+
+The workflow records its own final report, so do not pass anything.
+Only if the command says no report was recorded, run it again with the workflow's returned JSON on stdin in a quoted heredoc.
 
 Show the user the report it prints.
-For a single phase, also summarize the phase output in the result's `output` field in a few lines (for define and plan: the acceptance criteria or the task list).
+For a single phase, also summarize the result's `output` field in a few lines (for define and plan: the acceptance criteria or the task list).
 
-If `terminationReason` is `needs_clarification`, ask the user the questions in `detail` (use AskUserQuestion when it fits), then tell them to run `/areteloop:resume <their answers>`.
+If `terminationReason` is `needs_clarification`, ask the user the questions in the detail (use AskUserQuestion when it fits), then tell them to run `/areteloop:resume <their answers>`.
 
 Never claim more than the report shows.
 If the run stopped without passing the quality gate, say so plainly: nothing was shipped.

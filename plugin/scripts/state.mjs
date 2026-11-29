@@ -3,9 +3,11 @@
 //
 //   state.mjs preflight                 inspect the repository (JSON, always exits 0)
 //   state.mjs procedure                 print the shared skill procedure (references/procedure.md)
-//   state.mjs prepare  < input.json     create or attach a run, print Workflow args (JSON)
+//   state.mjs prepare <phase> < args    create or attach a run from the user's raw arguments,
+//                                       print Workflow args (JSON)
 //   state.mjs note <runId> <key=value>  store a small fact, e.g. workflowRunId
-//   state.mjs finish <runId> < result   store the workflow result, print the report
+//   state.mjs finish <runId>            store the recorded final report, print the report
+//                                       (reads the result JSON on stdin only if none was recorded)
 //   state.mjs status [runId] [--json]   print a run report
 
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -14,7 +16,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume']
@@ -64,6 +66,67 @@ function defaultBranch(root) {
 function newRunId() {
   const d = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
   return `${d}-${randomBytes(2).toString('hex')}`
+}
+
+// ---------------------------------------------------------------------------
+// The user's raw command arguments
+// ---------------------------------------------------------------------------
+
+const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel' }
+
+// Splits like a shell, but leniently: a quote opens a quoted token only at the start of a
+// token and closes only before whitespace or the end, so text such as don't stays literal.
+export function splitArgs(text) {
+  const tokens = []
+  const s = String(text || '').trim()
+  let i = 0
+  while (i < s.length) {
+    while (/\s/.test(s[i] || '')) i++
+    if (i >= s.length) break
+    const q = s[i]
+    if (q === '"' || q === "'") {
+      let j = i + 1
+      while (j < s.length && !(s[j] === q && (j + 1 === s.length || /\s/.test(s[j + 1])))) j++
+      if (j < s.length) { tokens.push(s.slice(i + 1, j)); i = j + 1; continue }
+    }
+    let j = i
+    while (j < s.length && !/\s/.test(s[j])) j++
+    tokens.push(s.slice(i, j))
+    i = j
+  }
+  return tokens
+}
+
+export function parseUserArgs(phase, text) {
+  const tokens = splitArgs(text)
+  const input = { phase, flags: { limits: {}, models: {} } }
+  const words = []
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k]
+    if (!/^--[a-z-]+(=|$)/.test(t)) { words.push(t); continue }
+    const eq = t.indexOf('=')
+    const name = eq < 0 ? t : t.slice(0, eq)
+    if (!['--mode', '--model', '--base', '--run'].includes(name) && !LIMIT_FLAGS[name]) {
+      throw new UserError(`Unknown option ${name}. Options: --mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --model, --base, --run.`)
+    }
+    const value = eq < 0 ? tokens[++k] : t.slice(eq + 1)
+    if (value === undefined) throw new UserError(`${name} needs a value.`)
+    if (name === '--mode') input.flags.mode = value
+    else if (LIMIT_FLAGS[name]) {
+      if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
+      input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
+    } else if (name === '--model') {
+      const m = /^([a-z]+)=(.+)$/.exec(value)
+      if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
+      input.flags.models[m[1]] = m[2]
+    } else if (name === '--base') input.base = value
+    else input.runId = value
+  }
+  const text2 = words.join(' ').trim()
+  if (phase === 'resume') input.clarifications = text2
+  else input.requirement = text2
+  if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
+  return input
 }
 
 // ---------------------------------------------------------------------------
@@ -310,15 +373,26 @@ function completedTasks(root, runId) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'ship', 'simplify', 'trace']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace']
 
-export function finish(runId, result, cwd) {
+// The report the workflow's recorder step returned, as recorded by the hook, if it is newer
+// than the start of the current phase invocation.
+export function recordedReport(root, runId, since) {
+  const list = events(root, runId).filter(e => e.role === 'recorder' && e.output && e.output.report && (!since || e.at >= since))
+  return list.length ? list[list.length - 1].output.report : null
+}
+
+export function finish(runId, fallback, cwd) {
   const root = mainRoot(cwd)
+  if (!root) throw new UserError('Not inside a git repository.')
+  if (!SAFE_ID.test(String(runId))) throw new UserError(`Unknown run id "${runId}".`)
   const dir = runDir(root, runId)
   const run = readJSON(join(dir, 'run.json'))
   if (!run) throw new UserError(`Run ${runId} was not found.`)
+  const startedAt = run.history[run.history.length - 1].startedAt
+  const result = recordedReport(root, runId, startedAt) || (typeof fallback === 'function' ? fallback() : fallback)
   if (!result || typeof result !== 'object' || typeof result.status !== 'string' || typeof result.terminationReason !== 'string') {
-    throw new UserError('finish expects the workflow result JSON with at least "status" and "terminationReason".')
+    throw new UserError('No final report was recorded for this run. Pass the workflow result JSON on stdin, with at least "status" and "terminationReason".')
   }
   const kept = {}
   for (const k of RESULT_KEYS) if (result[k] !== undefined) kept[k] = result[k]
@@ -389,7 +463,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   }
   if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `#${v.iteration} ${v.verdict}`).join(', ')}`)
   if (result) {
-    if (result.ship && result.ship.prUrl) lines.push(`Pull request: ${result.ship.prUrl}`)
+    const prUrl = result.prUrl || (result.ship && result.ship.prUrl)
+    if (prUrl) lines.push(`Pull request: ${prUrl}`)
     if (result.modelFallbacks && result.modelFallbacks.length) lines.push(`Model fallbacks: ${result.modelFallbacks.map(f => `${f.role} ${f.from} -> ${f.to}`).join(', ')}`)
     if (result.detail) lines.push(`Detail: ${result.detail}`)
     if (result.preexistingFailures && result.preexistingFailures.length) {
@@ -440,11 +515,12 @@ function main(argv) {
       // `cat` of a plugin file is blocked in manual mode because the plugin is outside the project.
       return readFileSync(fileURLToPath(new URL('../references/procedure.md', import.meta.url)), 'utf8').trimEnd()
     case 'prepare':
-      return JSON.stringify(prepare(parseJSON(readStdin(), 'prepare input'), cwd), null, 2)
+      if (!PHASES.includes(rest[0])) throw new UserError(`prepare needs a phase: ${PHASES.join(', ')}.`)
+      return JSON.stringify(prepare(parseUserArgs(rest[0], readStdin()), cwd), null, 2)
     case 'note':
       return note(rest[0], rest[1], cwd)
     case 'finish':
-      return finish(rest[0], parseJSON(readStdin(), 'The workflow result'), cwd)
+      return finish(rest[0], () => { const t = readStdin().trim(); return t ? parseJSON(t, 'The workflow result') : null }, cwd)
     case 'status': {
       const asJson = rest.includes('--json')
       const id = rest.find(a => !a.startsWith('--'))

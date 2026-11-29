@@ -70,7 +70,10 @@ export async function runLoop(args, responders, { budget = { total: null, spent:
   const workflow = async () => { throw new Error('workflow is not used by loop.js') }
   const fn = loadScript()
   const result = await fn(agent, parallel, pipeline, () => {}, m => logs.push(m), args, budget, workflow)
-  return { result, calls, logs, roles: calls.map(c => c.role) }
+  // The recorder is bookkeeping, not work: keep it out of the call list that scenarios assert on.
+  const recorded = calls.filter(c => c.role === 'recorder')
+  const work = calls.filter(c => c.role !== 'recorder')
+  return { result, calls: work, recorded, logs, roles: work.map(c => c.role) }
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +170,7 @@ export function happy(over = {}) {
     simplifier: noSimplify,
     judge: verdict('PASS'),
     shipper: shipped(),
+    recorder: ({ opts }) => ({ report: opts.schema.properties.report.const }),
     ...over,
   }
 }
