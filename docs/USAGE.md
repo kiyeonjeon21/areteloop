@@ -154,8 +154,8 @@ Termination reasons:
 ```sh
 git clone https://github.com/kiyeonjeon21/areteloop && cd areteloop
 npm test                                  # deterministic tests, no Claude calls
-claude plugin validate --strict .
-claude --plugin-dir .                     # load the working copy in a session
+npm run check                             # also validates the plugin and marketplace
+claude --plugin-dir plugin                # load the working copy in a session
 ```
 
 In a session started with `--plugin-dir`, run `/reload-plugins` after editing.

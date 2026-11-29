@@ -35,8 +35,9 @@ The spike scripts are not part of this repository; their results are recorded be
 ## Plugins and distribution
 
 - **docs** A plugin is a directory with optional `.claude-plugin/plugin.json`; `name` is the only required key. Components are discovered from `skills/`, `agents/`, `hooks/hooks.json`, `workflows/` and others at the plugin root.
-- **docs** One repository can be both a marketplace and a plugin: `.claude-plugin/marketplace.json` with one entry whose `source` is `"./"`.
-- **verified** `claude plugin validate --strict .` accepts this repository and lists every skill, agent, hook and the workflow.
+- **docs** One repository can be both a marketplace and a plugin: `.claude-plugin/marketplace.json` with one entry whose `source` is `"./"`, or a relative subdirectory such as `"./plugin"`.
+- **verified** `claude plugin validate --strict plugin` accepts the plugin and lists every skill, agent, hook and the workflow.
+- **verified** Strict validation fails on a `CLAUDE.md` at the plugin root (it is not loaded as context). areteloop keeps the plugin in `plugin/`, listed by the root marketplace as `./plugin`, so the repository's own CLAUDE.md, docs and tests are not installed.
 - **docs** Install commands: `/plugin marketplace add owner/repo` then `/plugin install name@marketplace`; CLI forms are `claude plugin marketplace add` and `claude plugin install`.
 - **docs** Plugin updates have no in-session command; use `claude plugin update name@marketplace` or the `/plugin` Installed tab. `/reload-plugins` applies changes in a running session.
 - **docs** Version resolution: the manifest `version` wins; without one, the git commit SHA is the version. A pinned `version` keeps users on the cached copy until the string changes.

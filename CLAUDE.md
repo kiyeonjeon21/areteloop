@@ -5,19 +5,22 @@ Read `docs/ARCHITECTURE.md` for how the parts fit and `docs/DESIGN.md` for why.
 
 ## Engineering principles
 
-- Orchestration belongs in `workflows/loop.js`, as code. Never move a transition, gate or limit into a prompt.
+- Orchestration belongs in `plugin/workflows/loop.js`, as code. Never move a transition, gate or limit into a prompt.
 - Evidence over claims. The gate trusts exit codes and recorded outputs, never an agent's description of its own work. A subjective score must never override an objective failure.
-- Ship stays unreachable without a passing gate, in the workflow and in the guard. Any change near `ship()`, `gateOf()` or `publishBlocker()` needs a test proving that.
+- Ship stays unreachable without a passing gate, in the workflow and in the guard. Any change near `ship()`, `gateOf()` or the guard's `publishBlocker()` needs a test proving that.
 - Fail safely. When in doubt, stop with a clear termination reason instead of guessing.
 - Simplicity first. No runtime dependencies: scripts use Node.js built-ins and git only. No servers, databases or telemetry.
 - Use only Claude Code features confirmed in official docs or by a recorded experiment in `docs/RESEARCH.md`. Never guess a manifest field, frontmatter key, model id or workflow API.
 
 ## Layout
 
-- `workflows/loop.js`: the workflow. Plain JavaScript; the runtime forbids imports, filesystem access, `Date.now()`, `Math.random()` and argument-less `new Date()`.
-- `agents/*.md`: one role per file. Read-only roles must not get Edit or Write tools.
-- `skills/*/SKILL.md`: entry points. They share `references/procedure.md`, which is injected with `cat`; `${CLAUDE_PLUGIN_ROOT}` is not substituted inside it.
-- `scripts/state.mjs`: the only writer of run state. `scripts/hook.mjs`: guard and evidence recorder. `scripts/lib.mjs`: shared helpers.
+The installable plugin is `plugin/`; the marketplace at the repository root lists it as `./plugin`.
+Everything else (docs, tests, tooling) stays out of what users install.
+
+- `plugin/workflows/loop.js`: the workflow. Plain JavaScript; the runtime forbids imports, filesystem access, `Date.now()`, `Math.random()` and argument-less `new Date()`.
+- `plugin/agents/*.md`: one role per file. Read-only roles must not get Edit or Write tools.
+- `plugin/skills/*/SKILL.md`: entry points. They share `plugin/references/procedure.md`, which is injected with `cat`; `${CLAUDE_PLUGIN_ROOT}` is not substituted inside it.
+- `plugin/scripts/state.mjs`: the only writer of run state. `plugin/scripts/hook.mjs`: hook entry and evidence recorder. `plugin/scripts/guard.mjs`: the permission guard. `plugin/scripts/lib.mjs`: shared helpers.
 
 ## Development rules
 
@@ -25,7 +28,7 @@ Read `docs/ARCHITECTURE.md` for how the parts fit and `docs/DESIGN.md` for why.
 - User input reaches scripts only through quoted heredocs and is validated in code.
 - Never write run state anywhere but the target repository's `.areteloop/`, and never touch the user's `.gitignore`.
 - Commits use Conventional Commits. `CHANGELOG.md` is generated with `git cliff --tag vX.Y.Z -o CHANGELOG.md`; never edit it by hand.
-- Bump `version` in `.claude-plugin/plugin.json` and `package.json` together; installed users only receive an update when it changes.
+- Bump `version` in `plugin/.claude-plugin/plugin.json` and `package.json` together; installed users only receive an update when it changes.
 
 ## Testing requirements
 
@@ -35,7 +38,7 @@ Run before every commit:
 npm run check
 ```
 
-It syntax-checks the scripts, runs all tests, and runs `claude plugin validate --strict .`.
+It syntax-checks the scripts, runs all tests, and validates the plugin (`--strict`) and the marketplace.
 
 - `tests/loop.test.mjs`: workflow scenarios with mocked agents. Every new branch in `loop.js` gets a scenario.
 - `tests/hook.test.mjs`, `tests/state.test.mjs`: guard, recorder, redaction and state, against throwaway git repositories.

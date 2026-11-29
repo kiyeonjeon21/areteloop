@@ -4,10 +4,10 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 
 | Part | Files | Job |
 |---|---|---|
-| Skills | `skills/*/SKILL.md`, `references/procedure.md` | Entry points. Parse arguments, prepare the run, start the workflow, store the result. |
-| Workflow | `workflows/loop.js` | All orchestration: phase order, iteration, branching, quality gate, termination. |
-| Agents | `agents/*.md` | One role each, with its own tools and model, returning schema-validated output. |
-| Scripts and hook | `scripts/state.mjs`, `scripts/hook.mjs`, `scripts/lib.mjs`, `hooks/hooks.json` | Deterministic run state, evidence capture, and a permission guard. |
+| Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Parse arguments, prepare the run, start the workflow, store the result. |
+| Workflow | `plugin/workflows/loop.js` | All orchestration: phase order, iteration, branching, quality gate, termination. |
+| Agents | `plugin/agents/*.md` | One role each, with its own tools and model, returning schema-validated output. |
+| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence capture, and a permission guard. |
 
 There is no server, database, package dependency or network service.
 The scripts need Node.js 20 or newer and git.
@@ -84,7 +84,7 @@ Evidence never depends on an agent writing a file: the `PostToolUse` hook on `St
 
 ## Guard
 
-`scripts/guard.mjs`, run by `hook.mjs`, acts only on tool calls whose `agent_type` starts with `areteloop:`.
+`plugin/scripts/guard.mjs`, run by `hook.mjs`, acts only on tool calls whose `agent_type` starts with `areteloop:`.
 The main session and other plugins are never affected.
 It only denies; it never returns `allow`, so the user's permission rules and mode stay in charge.
 

@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "areteloop",
-      "source": "./",
+      "source": "./plugin",
       "description": "Autonomous software engineering loop with an independent quality gate.",
       "category": "development"
     }

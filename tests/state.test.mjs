@@ -4,10 +4,10 @@ import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, statusData, inspect } from '../scripts/state.mjs'
+import { prepare, finish, statusData, inspect } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
-const STATE = fileURLToPath(new URL('../scripts/state.mjs', import.meta.url))
+const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
 const env = { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent-areteloop-test' }
 process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
 

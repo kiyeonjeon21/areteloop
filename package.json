@@ -7,6 +7,6 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test 'tests/*.test.mjs'",
-    "check": "node --check scripts/lib.mjs && node --check scripts/state.mjs && node --check scripts/hook.mjs && node --test 'tests/*.test.mjs' && claude plugin validate --strict ."
+    "check": "for f in plugin/scripts/*.mjs; do node --check $f || exit 1; done && node --test 'tests/*.test.mjs' && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"
   }
 }

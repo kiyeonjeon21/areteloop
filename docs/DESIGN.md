@@ -4,7 +4,7 @@ Each decision lists the choice, the reason, and what was rejected.
 
 ## Orchestration lives in one native workflow
 
-**Choice.** `workflows/loop.js` owns every transition, counter, gate and termination rule.
+**Choice.** `plugin/workflows/loop.js` owns every transition, counter, gate and termination rule.
 Skills only prepare inputs and store outputs.
 
 **Why.** Claude Code workflows run plain JavaScript deterministically and can ship in a plugin.

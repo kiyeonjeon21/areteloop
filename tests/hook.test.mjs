@@ -4,11 +4,11 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record } from '../scripts/hook.mjs'
-import { redact } from '../scripts/lib.mjs'
+import { decide, record } from '../plugin/scripts/hook.mjs'
+import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
-const HOOK = fileURLToPath(new URL('../scripts/hook.mjs', import.meta.url))
+const HOOK = fileURLToPath(new URL('../plugin/scripts/hook.mjs', import.meta.url))
 const bash = (role, command, cwd = '/tmp') => decide({ agent_type: `areteloop:${role}`, tool_name: 'Bash', tool_input: { command }, cwd })
 const denied = d => d && d.hookSpecificOutput.permissionDecision === 'deny'
 

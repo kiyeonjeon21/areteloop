@@ -20,7 +20,7 @@ It works end to end on small Node.js projects in our tests; see [What has been v
 Most agent workflows describe the loop to the model in prose and trust the model to follow it and to say when it is done.
 areteloop puts the loop in code:
 
-- **The loop is a native Claude Code workflow.** Phase order, iterations, branching, limits and termination are JavaScript in `workflows/loop.js`, not instructions.
+- **The loop is a native Claude Code workflow.** Phase order, iterations, branching, limits and termination are JavaScript in [`plugin/workflows/loop.js`](plugin/workflows/loop.js), not instructions.
 - **The gate is computed from evidence.** Required checks must pass by exit code, blocking review findings must be resolved, every required acceptance criterion must be met, and the judge must say PASS. A judge's PASS cannot override a failing test, and a tester's "passed" with a non-zero exit code counts as failed.
 - **Ship is locked twice.** The workflow reaches Ship only through the passing branch, and a hook denies `git push` and `gh pr create` unless the latest recorded verdict is PASS.
 - **Evidence is recorded by a hook, not by the agents.** Every agent output is schema-validated and appended to the run's log by a plugin hook.
@@ -86,7 +86,7 @@ A model that returns nothing is retried on the agent default, then on your sessi
 With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 - Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
-- `claude plugin validate --strict .` passes.
+- `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
 - Installed from a local marketplace at local scope (not `--plugin-dir`), `/areteloop:plan` ran its workflow and agents, and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
 - Real end-to-end runs on small Node.js sample projects:
@@ -113,8 +113,8 @@ Each run cost about $0.6 to $2.1 as reported by `claude -p`.
 
 ```sh
 npm test                    # deterministic tests, no model calls
-npm run check               # syntax check, tests, strict plugin validation
-claude --plugin-dir .       # use the working copy
+npm run check               # syntax check, tests, strict plugin and marketplace validation
+claude --plugin-dir plugin  # use the working copy
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the development rules.
