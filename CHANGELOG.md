@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.2.1] - 2026-11-29
+
+### Features
+
+- Start areteloop from conversation when the user asks for it by name
+
+### Documentation
+
+- Document asking for areteloop in your own words, and set version 0.2.1
+
 ## [0.2.0] - 2026-11-29
 
 ### Features
