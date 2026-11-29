@@ -1,8 +1,7 @@
 ---
 name: status
-description: "Show the state, evidence and result of the active or latest areteloop run in this repository. Use only when the user invokes /areteloop:status."
+description: "Show the state, evidence and result of the active or latest areteloop run in this repository. Use when the user invokes /areteloop:status, or asks about the state, progress or result of an areteloop run."
 argument-hint: "[run id] [--json]"
-disable-model-invocation: true
 allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *)
 ---
 

@@ -509,3 +509,18 @@ test('resume args stay small: baselines carry no output excerpts and the JSON is
     assert.equal(out.trim().split('\n').length, 1, 'one line of JSON')
   } finally { r.cleanup() }
 })
+
+test('only run, roadmap, resume and status can be started from conversation, and only for areteloop', () => {
+  const dir = fileURLToPath(new URL('../plugin/skills/', import.meta.url))
+  const open = []
+  for (const name of readdirSync(dir)) {
+    const text = readFileSync(join(dir, name, 'SKILL.md'), 'utf8')
+    const front = text.split('---')[1]
+    if (/^disable-model-invocation: true$/m.test(front)) continue
+    open.push(name)
+    const description = JSON.parse(/^description: (.*)$/m.exec(front)[1])
+    assert.match(description, /areteloop/, name)
+    if (name !== 'status') assert.match(description, /Never use it for a request that does not mention areteloop/, name)
+  }
+  assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status'])
+})

@@ -1,8 +1,7 @@
 ---
 name: resume
-description: "Resume a stopped or interrupted areteloop run from its recorded evidence, optionally with answers to its questions. Use only when the user invokes /areteloop:resume."
+description: "Resume a stopped, interrupted or plan-only areteloop run from its recorded evidence, optionally with the user's answers to its questions. Use when the user invokes /areteloop:resume, or explicitly asks areteloop to continue, retry, build the plan it made, or carry on with their answers. Never use it for a request that does not mention areteloop. Arguments: the user's answers to the run's questions, if any."
 argument-hint: "[--run ID] [answers to the run's questions]"
-disable-model-invocation: true
 allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), Workflow(areteloop:milestones), AskUserQuestion
 ---
 

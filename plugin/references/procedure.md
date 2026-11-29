@@ -5,6 +5,15 @@ The skill above gives you the PHASE, the STATE script path and the ARGUMENTS.
 Do not do any phase's work yourself: the workflow and its agents do it.
 Do not edit, stash, reset or commit anything yourself.
 
+## 0. Started from conversation
+
+When the user typed the slash command, ARGUMENTS are theirs: skip this step.
+When you started this skill yourself because the user asked for areteloop in their own words:
+
+- Build ARGUMENTS from what the user said and what was settled earlier in this conversation. Do not add features they did not ask for.
+- Add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, and `--auto` (roadmap) only when they asked you to carry on to the end without stopping.
+- Before preparing the run, tell the user in one line which command you are starting (`/areteloop:run` or `/areteloop:roadmap`), with which requirement and mode. Do not ask for confirmation: they already asked for areteloop. Every confirmation the steps below require still applies.
+
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.

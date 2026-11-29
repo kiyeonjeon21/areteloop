@@ -1,8 +1,7 @@
 ---
 name: run
-description: "Run the full areteloop loop for a requirement: define, plan, build, test, review, simplify, an independent judge, and ship only when the quality gate passes. Use only when the user invokes /areteloop:run."
+description: "Run the areteloop engineering loop for one requirement in an existing codebase: define, plan, build, test, review, simplify, an independent judge, and ship only when the quality gate passes. Use when the user invokes /areteloop:run, or explicitly asks in their own words to use areteloop for a feature, a fix or a refactor (for example \"use areteloop to add a --json flag\"). If unsure between this and roadmap, use this. Never use it for a request that does not mention areteloop. Arguments: the requirement in the user's words, plus only these flags when the user asked for them: --mode plan (a plan only, no code changes), --mode pr (open a draft pull request)."
 argument-hint: "\"<requirement>\" [--mode plan|local|pr] [--max-iterations N] [--model ROLE=MODEL]"
-disable-model-invocation: true
 allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), AskUserQuestion
 ---
 
