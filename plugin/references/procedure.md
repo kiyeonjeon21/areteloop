@@ -60,5 +60,7 @@ Only if `recorded` is false, run `node <STATE> finish <runId>` with the returned
 
 If `terminationReason` is `needs_clarification`, ask the user the questions in the detail (use AskUserQuestion when it fits), then tell them to run `/areteloop:resume <their answers>`.
 
+The completion notice may show characters such as `>` and `&` as HTML entities (`&gt;`, `&amp;`). That is only how the notice is displayed: the commands the agents run and the stored evidence are unchanged, so show them with the real characters.
+
 Never claim more than the result shows.
 If the run stopped without passing the quality gate, say so plainly: nothing was shipped.

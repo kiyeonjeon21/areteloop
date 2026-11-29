@@ -102,15 +102,16 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 | 6 | Final run after the guard rewrite: installed copy, two independent helpers, `pr` mode, local bare `origin` | Parallel worktree lanes were merged. The simplifier made a real change, verification re-ran, and the judge said PASS. The guard allowed only the exact run-branch push and denied no legitimate command. Ended `ready (pr_not_created)` because the remote is not GitHub. No commit carried a co-author trailer. |
 
 | 7 | Interactive session (tmux) in auto mode, `/areteloop:plan` | The skill, the background workflow with its progress bar, and the final report worked. Claude Code's changed-files view showed every write to `.areteloop/`, which led to moving run state into `.git/areteloop/`. |
+| 8 | Interactive sessions (tmux) in the default permission mode: a full run, then plan runs | The full run passed the gate after its agents' commands were approved one by one. These runs found three problems, all fixed and verified in the last plan run: the skill's `cat` injection was blocked, the JSON heredocs were flagged as possible obfuscation, and the finish step asked for permission in a later turn. The last run asked only for its two agents' read commands. |
 
-Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 and 7 used the hardened guard.
+Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 8 used the hardened guard.
 Each run cost about $0.6 to $2.1, as reported by `claude -p`.
 
 ## Limitations
 
 - Installing from GitHub (`kiyeonjeon21/areteloop`) has not been tested before the first push; the same files were installed from a local clone.
 - A real GitHub draft pull request has not been opened yet: `pr` mode was tested up to the push, against a local remote.
-- The interactive run used auto mode; the default mode, where each agent command asks for approval, has not been exercised end to end.
+- In the default permission mode, every command an agent runs asks for your approval (a plan run asked twice, a full run about twenty times). The prompts come from the workflow and are labelled so; areteloop's own steps do not ask.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.
 - Agents follow your permission mode, so in the default mode you approve their edits and commands. Use `acceptEdits` or auto mode, or allow your test commands, for an unattended run.
 - No wall-clock timeout inside the workflow (the runtime offers none); limits are iterations, agent invocations and the token budget. Use an outer timeout for headless runs.
