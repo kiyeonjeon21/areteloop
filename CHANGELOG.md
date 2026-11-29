@@ -20,6 +20,7 @@ All notable changes to this project are listed here.
 - Inject the skill procedure through the state script
 - Remove model transcription from run preparation and finish
 - Finish runs from the hook and return a compact result
+- Shorten the judge verdict summary at a sentence boundary
 
 ### Refactoring
 
@@ -36,4 +37,5 @@ All notable changes to this project are listed here.
 ### Maintenance
 
 - Generate changelog for v0.1.0
+- Regenerate changelog for v0.1.0
 
