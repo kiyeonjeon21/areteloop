@@ -1,4 +1,4 @@
-// Runs workflows/loop.js outside Claude Code with mocked runtime globals.
+// Runs the areteloop workflows outside Claude Code with mocked runtime globals.
 // Mock agent outputs are validated against the schema the script passes,
 // the same way the real runtime validates StructuredOutput.
 
@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT_PATH = fileURLToPath(new URL('../plugin/workflows/loop.js', import.meta.url))
+const ROADMAP_PATH = fileURLToPath(new URL('../plugin/workflows/roadmap.js', import.meta.url))
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 
 export function loadScript(path = SCRIPT_PATH) {
@@ -41,10 +42,11 @@ export function validate(schema, value, path = '$') {
 }
 
 // responders: { role: fn(ctx) | value | [values...] }, where ctx = { prompt, opts, call, roleCall, calls }
-export async function runLoop(args, responders, { budget = { total: null, spent: () => 0, remaining: () => Infinity } } = {}) {
+function makeRuntime(responders, budget) {
   const calls = []
   const logs = []
   const roleCounts = {}
+  const workflows = []
   const agent = async (prompt, opts = {}) => {
     const role = (opts.agentType || '').replace(/^areteloop:/, '')
     roleCounts[role] = (roleCounts[role] || 0) + 1
@@ -66,14 +68,36 @@ export async function runLoop(args, responders, { budget = { total: null, spent:
     return value
   }
   const parallel = async thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(() => null)))
-  const pipeline = async () => { throw new Error('pipeline is not used by loop.js') }
-  const workflow = async () => { throw new Error('workflow is not used by loop.js') }
-  const fn = loadScript()
-  const result = await fn(agent, parallel, pipeline, () => {}, m => logs.push(m), args, budget, workflow)
+  const pipeline = async () => { throw new Error('pipeline is not used by areteloop') }
+  // Child workflows run the real script with the same agent mocks, like the runtime does.
+  const workflow = async (name, childArgs) => {
+    if (name !== 'areteloop:loop') throw new Error(`workflow('${name}'): no workflow with that name`)
+    workflows.push({ name, args: childArgs })
+    const child = loadScript(SCRIPT_PATH)
+    return child(agent, parallel, pipeline, () => {}, m => logs.push(m), childArgs, budget, nested)
+  }
+  const nested = async () => { throw new Error('nesting is one level only') }
+  return { agent, parallel, pipeline, workflow, calls, logs, workflows }
+}
+
+async function execute(path, args, responders, budget) {
+  const rt = makeRuntime(responders, budget)
+  const fn = loadScript(path)
+  const result = await fn(rt.agent, rt.parallel, rt.pipeline, () => {}, m => rt.logs.push(m), args, budget, rt.workflow)
   // The recorder is bookkeeping, not work: keep it out of the call list that scenarios assert on.
-  const recorded = calls.filter(c => c.role === 'recorder')
-  const work = calls.filter(c => c.role !== 'recorder')
-  return { result, calls: work, recorded, logs, roles: work.map(c => c.role) }
+  const recorded = rt.calls.filter(c => c.role === 'recorder')
+  const work = rt.calls.filter(c => c.role !== 'recorder')
+  return { result, calls: work, recorded, logs: rt.logs, roles: work.map(c => c.role), workflows: rt.workflows }
+}
+
+const DEFAULT_BUDGET = { total: null, spent: () => 0, remaining: () => Infinity }
+
+export async function runLoop(args, responders, { budget = DEFAULT_BUDGET } = {}) {
+  return execute(SCRIPT_PATH, args, responders, budget)
+}
+
+export async function runRoadmap(args, responders, { budget = DEFAULT_BUDGET } = {}) {
+  return execute(ROADMAP_PATH, args, responders, budget)
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +194,8 @@ export function happy(over = {}) {
     simplifier: noSimplify,
     judge: verdict('PASS'),
     shipper: shipped(),
-    recorder: ({ opts }) => ({ report: opts.schema.properties.report.const }),
+    // The recorder returns the schema's constants, as the real one is forced to.
+    recorder: ({ opts }) => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const])),
     ...over,
   }
 }

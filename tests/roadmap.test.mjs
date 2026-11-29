@@ -1,0 +1,196 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipped, sha } from './harness.mjs'
+
+const never = role => () => { throw new Error(`${role} must not be called`) }
+
+const milestone = (id, dependsOn = []) => ({
+  id, title: `title ${id}`, goal: `goal ${id}`, scope: [`scope ${id}`], acceptanceOutline: [`done ${id}`], dependsOn,
+})
+const roadmapOut = (ids = ['M1', 'M2', 'M3'], over = {}) => ({
+  summary: 'three steps',
+  milestones: ids.map((id, i) => milestone(id, i ? [ids[i - 1]] : [])),
+  questions: [],
+  ...over,
+})
+
+function roadmapArgs(over = {}) {
+  const a = baseArgs({ specPath: 'docs/SPEC.md', auto: true, ...over })
+  delete a.requirement
+  return a
+}
+
+// Each milestone plans its own check, so carried checks can be observed.
+function milestoneResponders(over = {}) {
+  return happy({
+    roadmapper: roadmapOut(),
+    planner: ({ prompt }) => {
+      const id = /milestone (M\d)/.exec(prompt)[1]
+      return plan({ tasks: [task('T1', [`src/${id}.js`])], checks: [{ name: `test-${id}`, command: `npm test -- ${id}`, kind: 'test', required: true }] })
+    },
+    tester: ({ prompt }) => {
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      return testOut(names.map(n => check(n)))
+    },
+    ...over,
+  })
+}
+
+test('every milestone passes its own gate, and only the last one ships', async () => {
+  const { result, calls, workflows, recorded } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  assert.equal(result.status, 'ready')
+  assert.equal(result.terminationReason, 'quality_gate_passed')
+  assert.equal(result.gatePassed, true)
+  assert.deepEqual(result.milestones, ['M1 passed: title M1', 'M2 passed: title M2', 'M3 passed: title M3'])
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1', 'M2', 'M3'])
+  assert.deepEqual(workflows.map(w => w.args.milestone.last), [false, false, true])
+  assert.equal(calls.filter(c => c.role === 'shipper').length, 1)
+  assert.equal(calls.filter(c => c.role === 'judge').length, 3)
+  // Each milestone result is recorded, then one final report.
+  assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+})
+
+test('without --auto the roadmap stops after splitting', async () => {
+  const { result, roles } = await runRoadmap(roadmapArgs({ auto: false }), milestoneResponders({ definer: never('definer') }))
+  assert.equal(result.status, 'planned')
+  assert.equal(result.terminationReason, 'roadmap_only')
+  assert.deepEqual(roles, ['roadmapper'])
+  assert.deepEqual(result.summary.milestoneGoals, ['M1: goal M1', 'M2: goal M2', 'M3: goal M3'])
+})
+
+test('a failed milestone stops the roadmap: later milestones never run and nothing ships', async () => {
+  let judged = 0
+  const { result, workflows, roles } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    judge: () => (++judged === 2 ? verdict('BLOCKED', { rationale: 'needs a database' }) : verdict('PASS')),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.status, 'stopped')
+  assert.equal(result.terminationReason, 'milestone_failed')
+  assert.match(result.detail, /Milestone M2 .*judge_blocked/)
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1', 'M2'])
+  assert.deepEqual(result.milestones, ['M1 passed: title M1', 'M2 failed: title M2', 'M3 pending: title M3'])
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('earlier milestones\' required checks stay required in later milestones', async () => {
+  const { workflows, calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  assert.deepEqual(workflows[0].args.carriedChecks, [])
+  assert.deepEqual(workflows[1].args.carriedChecks.map(c => c.name), ['test-M1'])
+  assert.deepEqual(workflows[2].args.carriedChecks.map(c => c.name), ['test-M1', 'test-M2'])
+  const lastTest = calls.filter(c => c.role === 'tester').at(-1)
+  for (const name of ['test-M1', 'test-M2', 'test-M3']) assert.match(lastTest.prompt, new RegExp(`"name": "${name}"`))
+})
+
+test('a later milestone that breaks an earlier one fails its gate', async () => {
+  const { result } = await runRoadmap(roadmapArgs({ limits: { maxIterations: 1 } }), milestoneResponders({
+    tester: ({ prompt }) => {
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      const inM2 = /milestone M2/.test(prompt) && !/Baseline|baseline/.test(prompt)
+      return testOut(names.map(n => (inM2 && n === 'test-M1' ? check(n, 'failed', [{ id: 'm1 broke', message: 'x' }]) : check(n))))
+    },
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'milestone_failed')
+  assert.match(result.detail, /M2/)
+  assert.ok(result.unresolved.some(u => /test-M1/.test(u)))
+})
+
+test('invalid roadmaps are rejected before any milestone runs', async () => {
+  const cases = [
+    roadmapOut([]),
+    roadmapOut(['M1', 'M1']),
+    { summary: 's', milestones: [milestone('M1', ['M2']), milestone('M2')], questions: [] },
+    roadmapOut(['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9']),
+    roadmapOut(['../x']),
+  ]
+  for (const r of cases) {
+    const { result, workflows } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: r }))
+    assert.equal(result.terminationReason, 'invalid_roadmap', JSON.stringify(r.milestones.map(m => m.id)))
+    assert.equal(workflows.length, 0)
+  }
+})
+
+test('the milestone limit is configurable', async () => {
+  const { result } = await runRoadmap(roadmapArgs({ auto: false, limits: { maxMilestones: 2 } }), milestoneResponders())
+  assert.equal(result.terminationReason, 'invalid_roadmap')
+  assert.match(result.detail, /limit is 2/)
+})
+
+test('roadmap questions stop for clarification', async () => {
+  const { result, workflows } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: roadmapOut(['M1'], { questions: ['Which database?'] }) }))
+  assert.equal(result.terminationReason, 'needs_clarification')
+  assert.equal(workflows.length, 0)
+})
+
+test('resume skips passed milestones and continues the interrupted one from its evidence', async () => {
+  const args = roadmapArgs({
+    roadmap: roadmapOut(),
+    passedMilestones: [{ id: 'M1', head: sha(4) }],
+    carriedChecks: [{ name: 'test-M1', command: 'npm test -- M1', kind: 'test', required: true }],
+    resumeMilestone: { id: 'M2', plan: plan({ tasks: [task('T1', ['src/M2.js'])], checks: [{ name: 'test-M2', command: 'npm test -- M2', kind: 'test', required: true }] }), completedTaskIds: ['T1'], iterationsUsed: 1 },
+  })
+  const { result, workflows, roles } = await runRoadmap(args, milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M2', 'M3'])
+  assert.deepEqual(workflows[0].args.completedTaskIds, ['T1'])
+  assert.ok(!roles.includes('roadmapper'))
+})
+
+test('every agent output inside a milestone is stamped with its milestone', async () => {
+  const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  for (const c of calls.filter(c => c.role !== 'roadmapper')) assert.match(c.result.run.milestone, /^M[123]$/, c.label)
+})
+
+test('the shipper sees the whole roadmap and pr mode opens one draft pull request', async () => {
+  const { result, calls } = await runRoadmap(roadmapArgs({ mode: 'pr' }), milestoneResponders({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/9' }) }))
+  assert.equal(result.status, 'shipped')
+  const ship = calls.filter(c => c.role === 'shipper')
+  assert.equal(ship.length, 1)
+  assert.match(ship[0].prompt, /earlier milestones/)
+  assert.match(ship[0].prompt, /title M1[\s\S]*title M2/)
+})
+
+test('a milestone without a run branch or on a dirty tree never starts', async () => {
+  const a = roadmapArgs()
+  a.repo.clean = false
+  const { result, workflows } = await runRoadmap(a, milestoneResponders())
+  assert.equal(result.terminationReason, 'dirty_worktree')
+  assert.equal(workflows.length, 0)
+})
+
+test('invalid roadmap args dispatch nothing', async () => {
+  for (const bad of [undefined, { mode: 'local' }, roadmapArgs({ specPath: '../outside.md' }), roadmapArgs({ specPath: '/etc/passwd' }), roadmapArgs({ limits: { maxMilestones: 50 } })]) {
+    const { result, calls } = await runRoadmap(bad, milestoneResponders())
+    assert.equal(result.terminationReason, 'invalid_args')
+    assert.equal(calls.length, 0)
+  }
+})
+
+// Invariant: the shipper runs only after the last milestone's PASS.
+test('property: shipping happens only after every milestone passed', async () => {
+  for (const failAt of [1, 2, 3, 0]) {
+    let judged = 0
+    const { calls } = await runRoadmap(roadmapArgs({ limits: { maxIterations: 1 } }), milestoneResponders({
+      judge: () => (++judged === failAt ? verdict('FAIL') : verdict('PASS')),
+    }))
+    const shipAt = calls.findIndex(c => c.role === 'shipper')
+    if (failAt) assert.equal(shipAt, -1, `failAt ${failAt}`)
+    else {
+      const judges = calls.slice(0, shipAt).filter(c => c.role === 'judge')
+      assert.equal(judges.length, 3)
+      assert.ok(judges.every(j => j.result.verdict === 'PASS'))
+    }
+  }
+})
+
+test('red baseline checks of later milestones are not mistaken for regressions', async () => {
+  // The baseline of a new milestone fails its new checks; that must not count as pre-existing.
+  const { result } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    tester: ({ prompt }) => {
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      const baseline = /baseline/i.test(prompt.split('\n')[0]) || /record the baseline/.test(prompt)
+      return testOut(names.map(n => (baseline && /M[23]/.test(n) ? check(n, 'failed', [], 1) : check(n))))
+    },
+  }))
+  assert.equal(result.status, 'ready')
+})
