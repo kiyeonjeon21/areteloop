@@ -144,6 +144,13 @@ areteloop's differentiators:
 - **verified** The Bash tool result seen by `PostToolUse` hooks has `stdout`, `stderr` and `interrupted`, but no exit code, so a hook cannot cross-check reported exit codes.
 - **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Resume args are now compact.
 
+## Learned while building v0.2.1
+
+- **verified** A plugin skill without `disable-model-invocation` is chosen by Claude from its description: a Korean request mentioning areteloop started `areteloop:run`, and one without it did not.
+- **verified** When Claude starts a skill itself, the skill's `` !`command` `` injection and `allowed-tools` still apply: the Workflow call ran without its own allow rule.
+- **verified** Claude writes the skill's `args` before the skill's body is loaded, so guidance about arguments must be in the description.
+- **verified** In `claude -p`, starting a skill needs `Skill(<plugin>:<skill>)` in the allow rules; in the default interactive mode, Claude asks "Use skill ...?" with the skill's description.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

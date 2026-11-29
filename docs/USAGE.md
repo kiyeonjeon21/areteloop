@@ -68,6 +68,25 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 
+## Asking in your own words
+
+`run`, `roadmap`, `resume` and `status` can be started by Claude when you ask for areteloop by name, in any language:
+
+| You say | Claude starts |
+|---|---|
+| "areteloop로 truncate 함수 추가해줘" | `/areteloop:run` |
+| "use areteloop to plan a caching layer, plan only" | `/areteloop:run ... --mode plan` |
+| "build a todo CLI with areteloop" | `/areteloop:roadmap` |
+| "areteloop, carry on" or answers to its questions | `/areteloop:resume` |
+| "what is areteloop doing?" | `/areteloop:status` |
+
+Claude announces the command it starts in one line and adds a flag only when your words ask for it: a plan only (`--mode plan`), a pull request (`--mode pr`), or building without stopping (`--auto`).
+Requests that do not mention areteloop never start it.
+The step-by-step commands (`define`, `plan`, `build`, `test`, `review`, `simplify`, `ship`) still need the slash command.
+
+In the default permission mode, Claude first asks "Use skill areteloop:run?"; choose "don't ask again" to skip that next time.
+Headless runs need the skill in their allow rules, for example `--allowedTools "Skill(areteloop:run)"`.
+
 ## Examples
 
 ```
@@ -144,6 +163,7 @@ claude -p --permission-mode acceptEdits --allowedTools "Bash(npm test:*)" \
 
 `claude -p` waits for idle background work for 10 minutes by default; raise `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` for long runs.
 The skill grants itself its own state script and the `areteloop:loop` workflow; your agents still need permission for the commands they run.
+To start areteloop from a plain request in `-p`, also allow the skill, for example `Skill(areteloop:run)`.
 
 ## Reading results
 

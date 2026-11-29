@@ -149,6 +149,14 @@ Tasks finished only in a worktree are rebuilt, because their merge may not have 
 
 **Why.** A plugin workflow and a skill with the same name share the slash command, and the workflow then starts without the skill's preparation. This happened in a real session before the rename.
 
+## Starting from conversation, only by name
+
+**Choice.** `run`, `roadmap`, `resume` and `status` can be started by Claude, but their descriptions limit this to requests that mention areteloop, and say which flags to pass only when asked for. The step-by-step skills, including `ship`, keep `disable-model-invocation`.
+
+**Why.** Users want to say "areteloop로 만들어줘" without learning syntax, but an autonomous run that creates branches and commits must never start from an ordinary request.
+Claude writes a skill's arguments before it reads the skill, so the flag guidance has to be in the description: in testing, Claude invented a `--plan-only` flag until the description listed the real ones.
+The existing confirmations stay: the default permission mode asks before using the skill, and the first-commit and dirty-tree checks are unchanged.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

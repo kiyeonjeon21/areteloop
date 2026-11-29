@@ -12,7 +12,7 @@ Define → Plan → Build → Test → Review → Simplify → Judge ─ PASS �
                   └──────── targeted fixes ◄── FAIL ──┘
 ```
 
-Status: v0.2.0, early.
+Status: v0.2.1, early.
 It works end to end on small Node.js projects in our tests; see [What has been verified](#what-has-been-verified).
 
 ## Why another workflow plugin
@@ -55,6 +55,17 @@ No files are copied into your projects and no setup is needed.
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression. |
 | `/areteloop:ship` | Test, review and judge, then prepare or open a draft PR only on PASS. |
 | `/areteloop:status`, `/areteloop:resume` | Run report; continue a stopped run from its evidence. |
+
+You can also just ask in your own words, as long as you mention areteloop:
+
+```
+areteloop로 export 명령에 --json 플래그 추가해줘
+use areteloop to build a small todo CLI
+areteloop 상태 보여줘
+```
+
+Claude then starts `run`, `roadmap`, `resume` or `status` by itself, says in one line what it starts, and passes only the flags your words call for (a plan only, a pull request, or `--auto`).
+Requests that do not mention areteloop never start it, and the step-by-step commands (`define` to `ship`) still need the slash command.
 
 The default mode, `local`, commits on a new branch `areteloop/<run id>` and pushes nothing.
 Run state and evidence are kept in your repository's git directory (`.git/areteloop/`), so they never appear as changes in your working tree.
@@ -126,6 +137,8 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 | 10 | `pr` mode against a private GitHub repository | Passed the gate in one iteration for $1.59. The shipper pushed the run branch and opened a real draft pull request against `main`, whose body lists every acceptance criterion with its command and exit code. The single commit had no co-author trailer. |
 
 | 11 | v0.2 roadmap on an empty directory with only `docs/SPEC.md`, interactive, auto mode | areteloop offered and created the initial commit, split the spec into three milestones, and stopped. `/areteloop:resume` built them. Two retries were needed, each exposing a design flaw that is now fixed: a first-milestone check that asserted a later feature was absent was carried forward, and the guard blocked `tee /dev/stderr`, after which testers substituted variants. The third resume passed all three milestones; the resulting CLI meets its specification and has 41 passing tests. |
+
+| 12 | v0.2.1 conversational requests | Headless: a Korean request mentioning areteloop started `run` with `--mode plan`; a request without areteloop did not start it; status, roadmap (on an empty directory) and resume requests chose the right command. Interactive, default mode: Claude asked "Use skill areteloop:run?" first, and declining left nothing behind. Interactive, auto mode: one sentence ran the whole loop to a passing gate in about three minutes. |
 
 Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 10 used the hardened guard, and runs 9 and 10 used the final code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.

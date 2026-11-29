@@ -1,6 +1,6 @@
 {
   "name": "areteloop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Autonomous software engineering loop for Claude Code: define, plan, build, test, review, simplify and ship, orchestrated by a native workflow with an independent quality gate.",
   "author": {
     "name": "Kiyeon Jeon",
