@@ -2,6 +2,7 @@
 // areteloop run state. The only writer of <git dir>/areteloop/runs/<id>/run.json and result files.
 //
 //   state.mjs preflight                 inspect the repository (JSON, always exits 0)
+//   state.mjs procedure                 print the shared skill procedure (references/procedure.md)
 //   state.mjs prepare  < input.json     create or attach a run, print Workflow args (JSON)
 //   state.mjs note <runId> <key=value>  store a small fact, e.g. workflowRunId
 //   state.mjs finish <runId> < result   store the workflow result, print the report
@@ -434,6 +435,10 @@ function main(argv) {
   switch (cmd) {
     case 'preflight':
       return JSON.stringify(inspect(cwd), null, 2)
+    case 'procedure':
+      // Skills inject this through the state script, which their allowed-tools permit;
+      // `cat` of a plugin file is blocked in manual mode because the plugin is outside the project.
+      return readFileSync(fileURLToPath(new URL('../references/procedure.md', import.meta.url)), 'utf8').trimEnd()
     case 'prepare':
       return JSON.stringify(prepare(parseJSON(readStdin(), 'prepare input'), cwd), null, 2)
     case 'note':
@@ -446,7 +451,7 @@ function main(argv) {
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | prepare | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
+      throw new UserError('usage: state.mjs preflight | procedure | prepare | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
   }
 }
 

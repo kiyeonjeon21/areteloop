@@ -19,7 +19,7 @@ Everything else (docs, tests, tooling) stays out of what users install.
 
 - `plugin/workflows/loop.js`: the workflow. Plain JavaScript; the runtime forbids imports, filesystem access, `Date.now()`, `Math.random()` and argument-less `new Date()`.
 - `plugin/agents/*.md`: one role per file. Read-only roles must not get Edit or Write tools.
-- `plugin/skills/*/SKILL.md`: entry points. They share `plugin/references/procedure.md`, which is injected with `cat`; `${CLAUDE_PLUGIN_ROOT}` is not substituted inside it.
+- `plugin/skills/*/SKILL.md`: entry points. They share `plugin/references/procedure.md`, which `state.mjs procedure` prints into the skill; `${CLAUDE_PLUGIN_ROOT}` is not substituted inside it. Never inject plugin files with `cat`: manual mode blocks reading files outside the project.
 - `plugin/scripts/state.mjs`: the only writer of run state. `plugin/scripts/hook.mjs`: hook entry and evidence recorder. `plugin/scripts/guard.mjs`: the permission guard. `plugin/scripts/lib.mjs`: shared helpers.
 
 ## Development rules

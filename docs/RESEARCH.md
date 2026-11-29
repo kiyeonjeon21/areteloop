@@ -127,6 +127,7 @@ areteloop's differentiators:
 - **verified** An isolated `CLAUDE_CONFIG_DIR` can install and remove plugins but is not logged in, so it cannot run models.
 
 - **verified** In an interactive session, Claude Code shows a diff of every working-tree file a Bash command changed, including excluded ones such as `.areteloop/`, but not files inside `.git/`. areteloop first kept state in `.areteloop/`, which flooded the conversation with its own state diffs, so state moved to `.git/areteloop/`.
+- **verified** In the default (manual) permission mode, a skill's `` !`cat <plugin file>` `` injection is blocked, because `cat` may only read files in the session's working directories, even when `allowed-tools` lists it. A `node <plugin script>` injection allowed by `allowed-tools` works. Auto mode allowed both, so this only showed up in a manual-mode session.
 - **verified** The interactive flow works: the skill prepares the run, the workflow runs in the background with a footer progress bar, and the main session stores the result when the notification arrives.
 
 ## Unverified

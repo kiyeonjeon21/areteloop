@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -270,4 +270,20 @@ test('resume of a plan-only run refuses a dirty tree', () => {
     assert.throws(() => prepare({ phase: 'resume' }, r.dir), /uncommitted/)
     assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), 'main')
   } finally { r.cleanup() }
+})
+
+test('the procedure subcommand prints the shared skill procedure', () => {
+  const out = execFileSync('node', [STATE, 'procedure'], { cwd: '/', encoding: 'utf8', env })
+  assert.match(out, /^# areteloop procedure/)
+  assert.match(out, /Workflow tool with `name: "areteloop:loop"`/)
+})
+
+test('every skill that injects the procedure does it through the state script, never cat', () => {
+  const dir = fileURLToPath(new URL('../plugin/skills/', import.meta.url))
+  for (const name of readdirSync(dir)) {
+    const text = readFileSync(join(dir, name, 'SKILL.md'), 'utf8')
+    assert.doesNotMatch(text, /!`cat /, name)
+    for (const m of text.matchAll(/!`([^`]+)`/g)) assert.match(m[1], /^node \$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/state\.mjs /, `${name}: ${m[1]}`)
+    if (/state\.mjs procedure/.test(text)) assert.match(text, /allowed-tools: Bash\(node \$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/state\.mjs \*\)/, name)
+  }
 })

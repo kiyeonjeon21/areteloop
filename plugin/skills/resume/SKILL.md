@@ -3,7 +3,7 @@ name: resume
 description: "Resume a stopped or interrupted areteloop run from its recorded evidence, optionally with answers to its questions. Use only when the user invokes /areteloop:resume."
 argument-hint: "[--run ID] [answers to the run's questions]"
 disable-model-invocation: true
-allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Bash(cat ${CLAUDE_PLUGIN_ROOT}/references/*), Workflow(areteloop:loop), AskUserQuestion
+allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), AskUserQuestion
 ---
 
 Resume the active or latest areteloop run (or `--run ID`).
@@ -18,4 +18,4 @@ Preflight facts:
 
 !`node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs preflight`
 
-!`cat ${CLAUDE_PLUGIN_ROOT}/references/procedure.md`
+!`node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs procedure`
