@@ -118,9 +118,20 @@ areteloop's differentiators:
 - Evidence is captured by a hook from schema-validated outputs, not reported by the agents who did the work.
 - Every phase is usable on its own and shares the same agents, schemas and gate.
 
+## Learned from end-to-end runs
+
+- **verified** Builder subagents add a `Co-Authored-By` trailer from Claude Code's attribution defaults even when the user's CLAUDE.md forbids it. The builder prompt now says CLAUDE.md commit rules win, and the judge treats commit-message wording as non-blocking, because history is never rewritten in a run.
+- **verified** A plugin-installed copy (local marketplace, local scope) runs the workflow and agents the same way as `--plugin-dir`.
+- **verified** `claude plugin uninstall` leaves the plugin's directory under `~/.claude/plugins/cache/` in place; Claude Code cleans it up later.
+- **verified** A `file://` git URL is not accepted as a marketplace source (`owner/repo`, `https://...` or a path are).
+- **verified** An isolated `CLAUDE_CONFIG_DIR` can install and remove plugins but is not logged in, so it cannot run models.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
 - Plugin workflows on the Pro plan with workflows disabled. We rely on the documented error and tell the user how to enable them.
 - `resumeFromRunId` with a plugin workflow name. areteloop's resume does not depend on it.
-- Windows. Scripts use Node.js and git only, but no Windows run was done.
+- Windows and Linux. Scripts use Node.js and git only, but only macOS was tested.
+- Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`) before the repository is pushed.
+- Opening a real draft pull request on GitHub: the `pr` mode runs pushed to a local bare `origin`, where `gh pr create` cannot work.
+- Interactive (non-headless) sessions: all end-to-end runs used `claude -p`.

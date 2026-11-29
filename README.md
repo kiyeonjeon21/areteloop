@@ -88,7 +88,7 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 - Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
-- Installed from a local marketplace at local scope (not `--plugin-dir`), `/areteloop:plan` ran its workflow and agents, and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
+- Installed from a local clone's root marketplace at local scope (not `--plugin-dir`), the plugin ran its workflow and agents and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
 - Real end-to-end runs on small Node.js sample projects:
 
 | Run | Scenario | Outcome |
@@ -97,12 +97,17 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 | 2 | Two independent helpers, `pr` mode, local bare `origin` | Two builders ran in parallel worktrees and were merged one at a time. All checks passed and the judge said PASS. The guard allowed the shipper to push the run branch. `gh pr create` failed because the remote is not GitHub. This exposed a status bug, now fixed (`pr_not_created`). |
 | 3 | Requirement that needs an unreachable host | The definer detected it and stopped with `needs_clarification` before any change. |
 | 4 | `/areteloop:resume` of run 3 in a new session, with answers | The spec was rebuilt from evidence with the answers, then planned, built and tested. The required live check failed with exit 1, and the builder could not fix it. Stopped with `build_failed`, nothing shipped. |
+| 5 | `/areteloop:plan` from an installed copy | Define and plan ran from the installed plugin; no files changed. |
+| 6 | Final run after the guard rewrite: installed copy, two independent helpers, `pr` mode, local bare `origin` | Parallel worktree lanes were merged. The simplifier made a real change, verification re-ran, and the judge said PASS. The guard allowed only the exact run-branch push and denied no legitimate command. Ended `ready (pr_not_created)` because the remote is not GitHub. No commit carried a co-author trailer. |
 
-Each run cost about $0.6 to $2.1 as reported by `claude -p`.
+Runs 1 to 4 used the plugin before the guard was hardened after an independent review; run 6 used the final code.
+Each run cost about $0.6 to $2.1, as reported by `claude -p`.
 
 ## Limitations
 
 - Installing from GitHub (`kiyeonjeon21/areteloop`) has not been tested before the first push; the same files were installed from a local clone.
+- A real GitHub draft pull request has not been opened yet: `pr` mode was tested up to the push, against a local remote.
+- All end-to-end runs were headless (`claude -p`); interactive sessions were not exercised.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.
 - Agents follow your permission mode, so in the default mode you approve their edits and commands. Use `acceptEdits` or auto mode, or allow your test commands, for an unattended run.
 - No wall-clock timeout inside the workflow (the runtime offers none); limits are iterations, agent invocations and the token budget. Use an outer timeout for headless runs.
