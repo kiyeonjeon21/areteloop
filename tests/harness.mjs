@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT_PATH = fileURLToPath(new URL('../plugin/workflows/loop.js', import.meta.url))
-const ROADMAP_PATH = fileURLToPath(new URL('../plugin/workflows/roadmap.js', import.meta.url))
+const ROADMAP_PATH = fileURLToPath(new URL('../plugin/workflows/milestones.js', import.meta.url))
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 
 export function loadScript(path = SCRIPT_PATH) {

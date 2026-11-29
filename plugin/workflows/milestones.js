@@ -1,7 +1,7 @@
 export const meta = {
-  name: 'roadmap',
+  name: 'milestones',
   description: 'areteloop roadmap: split a specification into milestones, then run the full loop for each one, in order, behind its quality gate',
-  whenToUse: 'Started by /areteloop:roadmap and /areteloop:resume, which pass the run context as args. If a user typed the bare slash command without args, do not call Workflow: tell them to use /areteloop:roadmap <spec file or requirement>.',
+  whenToUse: 'Started by the /areteloop:roadmap and /areteloop:resume skills, which pass the run context as args. If a user typed /areteloop:milestones directly, do not call Workflow: tell them to use /areteloop:roadmap <spec file or requirement>.',
   phases: [
     { title: 'Roadmap', detail: 'split the specification into milestones' },
     { title: 'Milestones', detail: 'one full loop per milestone, in order' },

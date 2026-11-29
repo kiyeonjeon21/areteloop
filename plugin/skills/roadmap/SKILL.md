@@ -3,7 +3,7 @@ name: roadmap
 description: "Split a specification into milestones and build them one at a time on one branch, each behind its own independent quality gate. Use only when the user invokes /areteloop:roadmap."
 argument-hint: "<spec file | requirement> [--auto] [--mode local|pr] [--max-milestones N]"
 disable-model-invocation: true
-allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), Workflow(areteloop:roadmap), AskUserQuestion
+allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), Workflow(areteloop:milestones), AskUserQuestion
 ---
 
 Split a larger piece of work into milestones and build them in order.

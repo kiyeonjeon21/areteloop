@@ -38,9 +38,9 @@ Otherwise its output is the workflow args JSON.
 
 ## 4. Start the workflow
 
-Call the Workflow tool with `name` set to the `workflow` value in the args JSON (`areteloop:loop` or `areteloop:roadmap`) and `args` set to the args JSON object, unchanged.
+Call the Workflow tool with `name` set to the `workflow` value in the args JSON (`areteloop:loop` or `areteloop:milestones`) and `args` set to the args JSON object, unchanged.
 
-If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` (and `Workflow(areteloop:roadmap)` for roadmaps) in their allowed tools. Then stop. Do not run the phases by hand.
+If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` (and `Workflow(areteloop:milestones)` for roadmaps) in their allowed tools. Then stop. Do not run the phases by hand.
 
 After the workflow starts, record its run id:
 

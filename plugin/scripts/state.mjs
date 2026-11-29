@@ -436,7 +436,7 @@ function roadmapResume(run, evs) {
 function workflowArgs(run, phase, facts, extra) {
   return {
     // Which workflow the skill calls with these args.
-    workflow: run.kind === 'roadmap' ? 'areteloop:roadmap' : 'areteloop:loop',
+    workflow: run.kind === 'roadmap' ? 'areteloop:milestones' : 'areteloop:loop',
     runId: run.runId,
     requirement: run.requirement,
     clarifications: run.clarifications || undefined,

@@ -359,7 +359,7 @@ test('roadmap prepare detects a spec file inside the repository and names the ro
     process.chdir(r.dir)
     try {
       const a = prepare(parseUserArgs('roadmap', 'docs/SPEC.md start with the CLI'), r.dir)
-      assert.equal(a.workflow, 'areteloop:roadmap')
+      assert.equal(a.workflow, 'areteloop:milestones')
       assert.equal(a.specPath, 'docs/SPEC.md')
       assert.equal(a.requirement, 'start with the CLI')
       assert.equal(a.auto, false)
@@ -395,7 +395,7 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M2', gatePassed: false, terminationReason: 'max_iterations' } } })
     finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
     const res = prepare({ phase: 'resume' }, r.dir)
-    assert.equal(res.workflow, 'areteloop:roadmap')
+    assert.equal(res.workflow, 'areteloop:milestones')
     assert.equal(res.auto, true)
     assert.deepEqual(res.passedMilestones, [{ id: 'M1' }])
     assert.deepEqual(res.carriedChecks.map(c => c.name), ['test-M1'])
@@ -469,4 +469,15 @@ test('bootstrap is never offered or run in the home directory or the filesystem 
   let err
   try { execFileSync('node', [STATE, 'bootstrap'], { cwd: '/', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
   assert.match(err.stderr, /home directory or the filesystem root/)
+})
+
+test('no workflow shares its slash command with a skill', () => {
+  // A plugin workflow and a skill with the same name both register /areteloop:<name>,
+  // and typing it then starts the workflow without the skill's preparation.
+  const root = fileURLToPath(new URL('../plugin/', import.meta.url))
+  const skills = new Set(readdirSync(join(root, 'skills')))
+  for (const f of readdirSync(join(root, 'workflows'))) {
+    const name = /name: '([^']+)'/.exec(readFileSync(join(root, 'workflows', f), 'utf8'))[1]
+    assert.ok(!skills.has(name), `workflow ${name} collides with the skill of the same name`)
+  }
 })
