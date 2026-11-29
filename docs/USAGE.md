@@ -50,7 +50,8 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
 | `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
 | `/areteloop:status` | Report of the active or latest run | no |
-| `/areteloop:resume [answers]` | Continue a stopped run from its recorded evidence | depends on the run |
+| `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones; stops after the list unless `--auto` | not until resumed or `--auto` |
+| `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its recorded evidence | depends on the run |
 
 ### Flags
 
@@ -64,6 +65,8 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |
+| `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
+| `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 
 ## Examples
 
@@ -73,8 +76,24 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 /areteloop:run "Fix the off-by-one in pagination" --max-iterations 3 --model builder=sonnet
 /areteloop:run "Add a health check endpoint" --mode pr
 /areteloop:review --base main
+/areteloop:roadmap docs/SPEC.md
+/areteloop:roadmap "A todo CLI with add, list and done" --auto --max-milestones 4
 /areteloop:status
 ```
+
+## Roadmaps
+
+`/areteloop:roadmap` takes a specification file inside the repository (Markdown or text), or a requirement typed directly.
+A read-only roadmapper splits it into ordered milestones, each a complete, verifiable step; the first one sets up the project skeleton and a test command.
+Without `--auto` the run stops there, so you can review the list; `/areteloop:resume` then builds it.
+
+Each milestone runs the whole loop (define, plan, baseline, build, test, review, simplify, judge) on the same branch, and must pass its own quality gate.
+Project-wide checks of earlier milestones (kinds `test`, `lint`, `typecheck`, `build`) stay required in later ones; a milestone's own acceptance probes do not carry over.
+The first milestone that does not pass stops the roadmap with `milestone_failed`. `/areteloop:resume` retries that milestone with a full iteration budget and never rebuilds a passed one.
+Only the last milestone ships, so `--mode pr` opens a single draft pull request describing the whole roadmap.
+
+In a directory without commits, `run` and `roadmap` offer to create the initial commit (and `git init` if needed) after you confirm.
+They list the files first, and refuse when secrets (`.env`, keys, credentials) or dependency folders such as `node_modules/` would be committed, or when the directory is your home directory or the filesystem root.
 
 ## What a run does to your repository
 
@@ -142,6 +161,9 @@ Termination reasons:
 |---|---|
 | `quality_gate_passed` | Every gate condition held; the branch is ready or the draft PR is open. |
 | `plan_only` | Plan mode finished. |
+| `roadmap_only` | The milestones are listed; run `/areteloop:resume` to build them. |
+| `milestone_failed` | A milestone did not pass its gate; later milestones did not run. |
+| `invalid_roadmap` | The roadmap had no milestones, too many, duplicate ids or forward dependencies. |
 | `needs_clarification` | The requirement is ambiguous in a way that matters; answer with `/areteloop:resume <answers>`. |
 | `max_iterations`, `no_progress`, `repeated_failure` | The loop stopped without passing. |
 | `judge_blocked` | The judge found a blocker code cannot fix, such as missing credentials. |

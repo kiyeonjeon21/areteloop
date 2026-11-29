@@ -12,7 +12,7 @@ Define → Plan → Build → Test → Review → Simplify → Judge ─ PASS �
                   └──────── targeted fixes ◄── FAIL ──┘
 ```
 
-Status: v0.1.0, early.
+Status: v0.2.0, early.
 It works end to end on small Node.js projects in our tests; see [What has been verified](#what-has-been-verified).
 
 ## Why another workflow plugin
@@ -48,6 +48,7 @@ No files are copied into your projects and no setup is needed.
 | Command | Purpose |
 |---|---|
 | `/areteloop:run "<requirement>"` | Full loop. `--mode plan` stops after planning; `--mode pr` opens a draft pull request after PASS. |
+| `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones and build them in order, each behind its own gate. |
 | `/areteloop:define`, `/areteloop:plan` | Specification, or specification and plan, without changing code. |
 | `/areteloop:build` | Implement the latest plan. |
 | `/areteloop:test`, `/areteloop:review` | Verification report, or independent review, of the current branch. |
@@ -59,6 +60,21 @@ The default mode, `local`, commits on a new branch `areteloop/<run id>` and push
 Run state and evidence are kept in your repository's git directory (`.git/areteloop/`), so they never appear as changes in your working tree.
 
 See [docs/USAGE.md](docs/USAGE.md) for flags, configuration, permissions, headless use and termination reasons.
+
+### New projects and larger work
+
+Write what you want in a specification file, then let areteloop split it into milestones:
+
+```
+mkdir wordstat && cd wordstat            # with docs/SPEC.md written
+/areteloop:roadmap docs/SPEC.md          # offers the first commit, then lists milestones and stops
+/areteloop:resume                        # builds M1, M2, ... in order
+```
+
+- In a directory without commits, areteloop offers to run `git init` and create the initial commit, after you confirm. It refuses if secrets or dependency folders would be committed.
+- Every milestone runs the full loop and must pass its own quality gate before the next one starts. The first milestone that does not pass stops the roadmap; `/areteloop:resume` retries it.
+- Project-wide checks (tests, lint, type checks, build) from earlier milestones stay required, so a later milestone cannot break an earlier one.
+- All milestones share one branch. `--auto` builds without stopping after the list, and `--mode pr` opens one draft pull request after the last milestone.
 
 ## Configuration
 
@@ -86,7 +102,7 @@ A model that returns nothing is retried on the agent default, then on your sessi
 With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 - Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
-- The same tests pass on Linux (Debian, aarch64) with Node.js 20.20.2 and git 2.39.5, the oldest supported Node.js.
+- The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
 - Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`, then `/plugin install areteloop@areteloop`): the installed copy holds only the plugin, pinned to the pushed commit. That copy ran `/areteloop:plan` and stored its result, and uninstalling left the user configuration as it was.
@@ -109,10 +125,15 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 | 10 | `pr` mode against a private GitHub repository | Passed the gate in one iteration for $1.59. The shipper pushed the run branch and opened a real draft pull request against `main`, whose body lists every acceptance criterion with its command and exit code. The single commit had no co-author trailer. |
 
+| 11 | v0.2 roadmap on an empty directory with only `docs/SPEC.md`, interactive, auto mode | areteloop offered and created the initial commit, split the spec into three milestones, and stopped. `/areteloop:resume` built them. Two retries were needed, each exposing a design flaw that is now fixed: a first-milestone check that asserted a later feature was absent was carried forward, and the guard blocked `tee /dev/stderr`, after which testers substituted variants. The third resume passed all three milestones; the resulting CLI meets its specification and has 41 passing tests. |
+
 Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 10 used the hardened guard, and runs 9 and 10 used the final code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
 ## Limitations
+
+- A roadmap stops at the first milestone that fails its gate; it does not re-plan the remaining milestones. Fix the cause or the specification, then resume.
+- The tester reports exit codes in its structured output. The plugin hook cannot cross-check them, because Claude Code's Bash tool result carries no exit code. The judge re-runs checks itself, and the tester must report a check it cannot run exactly as an error.
 
 - In the default permission mode, every command an agent runs asks for your approval (a plan run asked twice, a full run about twenty times). The prompts come from the workflow and are labelled so; areteloop's own steps do not ask.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.

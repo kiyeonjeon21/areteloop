@@ -136,6 +136,14 @@ areteloop's differentiators:
 - **verified** In `pr` mode against a private GitHub repository, the guard allowed the shipper's exact run-branch push and `gh pr create --draft`, and a real draft pull request was opened.
 - **verified** The interactive flow works: the skill prepares the run, the workflow runs in the background with a footer progress bar, and the main session stores the result when the notification arrives.
 
+## Learned while building v0.2
+
+- **verified** A plugin workflow can run another plugin workflow with `workflow('<plugin>:<name>', args)`, sequentially and more than once; the bare name is not found. Arguments and return values pass through, the plugin hook records the child's agents, and only the parent needs a permission rule.
+- **verified** A plugin workflow and a skill with the same name share one slash command, and typing it starts the workflow directly, without the skill.
+- **verified** When the guard blocked a planned check, testers sometimes ran an equivalent variant and reported it under the check's name. The tester now has to report such a check as an error.
+- **verified** The Bash tool result seen by `PostToolUse` hooks has `stdout`, `stderr` and `interrupted`, but no exit code, so a hook cannot cross-check reported exit codes.
+- **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Resume args are now compact.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

@@ -5,8 +5,8 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 | Part | Files | Job |
 |---|---|---|
 | Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
-| Workflow | `plugin/workflows/loop.js` | All orchestration: phase order, iteration, branching, quality gate, termination. |
-| Agents | `plugin/agents/*.md` | Eight roles, each with its own tools and model, returning schema-validated output, plus a recorder that returns the final report unchanged. |
+| Workflows | `plugin/workflows/loop.js`, `plugin/workflows/milestones.js` | All orchestration. `loop` runs one requirement through every phase and the gate; `milestones` splits a specification and runs `loop` once per milestone. |
+| Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns reports unchanged. |
 | Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence capture, and a permission guard. |
 
 There is no server, database, package dependency or network service.
@@ -41,6 +41,22 @@ The scripts need Node.js 20 or newer and git.
 
 Every arrow is a branch in `loop.js`.
 No step depends on a model deciding what to do next.
+
+## Roadmaps
+
+```
+/areteloop:roadmap docs/SPEC.md          (bootstrap first if the directory has no commits)
+  └─ Workflow areteloop:milestones
+        Roadmap: roadmapper ─► milestones M1..Mn (validated in code)   [stop here without --auto]
+        for each milestone, in order:
+          workflow('areteloop:loop', { milestone, carriedChecks, ... })  ─► the full loop and gate
+          record the milestone result ─► hook
+          gate not passed ─► stop: milestone_failed
+        Report ─► hook finalizes the run
+```
+
+All milestones share one run id and one run branch, so the guard's rules apply unchanged.
+Every agent output inside a milestone is stamped with the milestone id, which resume uses to continue the interrupted milestone.
 
 ## Data flow and context isolation
 

@@ -1,10 +1,12 @@
 {
   "name": "areteloop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Development scripts for the areteloop Claude Code plugin. The plugin has no runtime dependencies.",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node --test",
     "check": "for f in plugin/scripts/*.mjs; do node --check $f || exit 1; done && node --test && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"

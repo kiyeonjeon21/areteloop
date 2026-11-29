@@ -117,6 +117,38 @@ Plugin `userConfig` was not used: its values are not visible to the skill's scri
 Evidence-based resume works across sessions and machines' restarts, and never repeats a recorded build.
 Tasks finished only in a worktree are rebuilt, because their merge may not have happened.
 
+## Roadmaps reuse the loop instead of extending it
+
+**Choice.** `milestones.js` only orders milestones and decides when to stop; each milestone runs the unchanged `loop` workflow as a child workflow, and the loop only learns to skip shipping for all but the last milestone.
+
+**Why.** The gate, remediation and termination logic exists once. A milestone cannot pass any other way than a normal run does.
+
+**Rejected.** Branch and pull request per milestone: stacked branches need rebasing when an earlier one changes, and the guard and resume would have to track several branches.
+
+## Only project-wide checks carry between milestones
+
+**Choice.** Checks of kind `test`, `lint`, `typecheck` and `build` stay required in later milestones; `e2e` and `other` probes stay with their milestone.
+
+**Why.** A real roadmap run showed the first milestone's planner adding a probe that a later option was absent. Carrying every check made the next milestone impossible, and the builder correctly refused to game it. Regression protection comes from the project's test suite, which every milestone extends.
+
+## A roadmap stops at the first failed milestone
+
+**Choice.** No automatic re-planning of the remaining milestones.
+
+**Why.** Later milestones build on earlier ones; continuing past a failure would build on code that did not pass its gate. Resume retries the failed milestone with a full iteration budget and never rebuilds a passed one.
+
+## New projects start with a confirmed first commit
+
+**Choice.** The skills offer `git init` and an initial commit only after the user confirms, show the files first, and refuse secrets, dependency folders, the home directory and the filesystem root.
+
+**Why.** Every run needs a base commit, and creating one is a change to the user's directory that only the user should approve.
+
+## Workflows never share a name with a skill
+
+**Choice.** The roadmap workflow is `milestones`, not `roadmap`, and a test fails if any workflow takes a skill's name.
+
+**Why.** A plugin workflow and a skill with the same name share the slash command, and the workflow then starts without the skill's preparation. This happened in a real session before the rename.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
