@@ -6,7 +6,7 @@
   "license": "MIT",
   "engines": { "node": ">=20" },
   "scripts": {
-    "test": "node --test 'tests/*.test.mjs'",
-    "check": "for f in plugin/scripts/*.mjs; do node --check $f || exit 1; done && node --test 'tests/*.test.mjs' && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"
+    "test": "node --test",
+    "check": "for f in plugin/scripts/*.mjs; do node --check $f || exit 1; done && node --test && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"
   }
 }
