@@ -329,6 +329,7 @@ function attach(run, phase, input, facts, config) {
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   run.status = 'running'
+  delete run.terminationReason
   run.history.push({ phase, startedAt: new Date().toISOString() })
   writeJSON(join(runDir(root, run.runId), 'run.json'), run)
   setCurrent(root, run.runId)
@@ -372,6 +373,7 @@ function resumeRun(input, facts, config) {
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   run.status = 'running'
+  delete run.terminationReason
   run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
@@ -605,7 +607,8 @@ export function statusData(runId, cwd) {
   const byRole = {}
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
   const lastEvent = ev[ev.length - 1] || null
-  const lastTest = [...ev].reverse().find(e => e.role === 'tester')
+  const lastTestEvent = [...ev].reverse().find(e => e.role === 'tester')
+  const lastTest = lastTestEvent
   const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
   const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
   let milestones = null
@@ -619,7 +622,7 @@ export function statusData(runId, cwd) {
       return { id: m.id, title: m.title, state }
     }) : []
   }
-  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, verdicts, result, durationMs, milestones }
+  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result, durationMs, milestones }
 }
 
 export function status(runId, cwd, { asJson = false } = {}) {
@@ -642,7 +645,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
   if (d.lastTest) {
-    lines.push('Latest verification:')
+    const at = d.lastTestAt
+    lines.push(`Latest verification (${at.milestone ? `milestone ${at.milestone}, ` : ''}${at.phase === 'baseline' ? 'baseline before changes' : `${at.phase}, iteration ${at.iteration}`}):`)
     for (const c of d.lastTest.checks) lines.push(`  ${c.status.padEnd(6)} exit ${String(c.exitCode).padEnd(3)} ${c.name}: ${c.command}`)
   }
   if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `${v.milestone ? `${v.milestone} ` : ''}#${v.iteration} ${v.verdict}`).join(', ')}`)

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, statusData, inspect, parseUserArgs, splitArgs } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, splitArgs } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -480,4 +480,17 @@ test('no workflow shares its slash command with a skill', () => {
     const name = /name: '([^']+)'/.exec(readFileSync(join(root, 'workflows', f), 'utf8'))[1]
     assert.ok(!skills.has(name), `workflow ${name} collides with the skill of the same name`)
   }
+})
+
+test('status labels the latest verification and never shows a stale reason while running', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+    finish(a.runId, { status: 'planned', terminationReason: 'plan_only' }, r.dir)
+    prepare({ phase: 'resume' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'baseline', iteration: 0, milestone: 'M2', output: { checks: [{ name: 'c', command: 'npm test', status: 'failed', exitCode: 1 }] } })
+    const text = status(a.runId, r.dir)
+    assert.match(text, /^Status: running$/m)
+    assert.match(text, /Latest verification \(milestone M2, baseline before changes\):/)
+  } finally { r.cleanup() }
 })
