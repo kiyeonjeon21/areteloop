@@ -4,6 +4,32 @@
 
 All notable changes to this project are listed here.
 
+## [0.2.0] - 2026-11-29
+
+### Features
+
+- Add the roadmap workflow that builds milestones behind their own gates
+- Add the roadmap skill, roadmap resume and new-project bootstrap
+
+### Bug fixes
+
+- Drop the engines field from the plugin manifest
+- Rename the roadmap workflow so the roadmap skill is not shadowed
+- Name the run branch only when the run has one
+- Show where the latest verification ran and drop stale reasons
+- Carry only project-level checks between milestones
+- Keep resume args small enough to pass to the workflow directly
+- Let read-only roles write to terminal streams, and forbid substituted checks
+
+### Documentation
+
+- Record that the plugin directory requires a Verified organization for areteloop
+- Document roadmaps, bootstrap and v0.2 findings, and set version 0.2.0
+
+### Maintenance
+
+- Skip changelog regeneration commits in the changelog
+
 ## [0.1.0] - 2026-11-29
 
 ### Features
@@ -34,10 +60,4 @@ All notable changes to this project are listed here.
 - Record interactive-mode findings
 - Describe the recorder and hook-side finalization, and record the final run
 - Record the verified GitHub install path
-
-### Maintenance
-
-- Generate changelog for v0.1.0
-- Regenerate changelog for v0.1.0
-- Regenerate changelog for v0.1.0
 
