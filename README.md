@@ -89,6 +89,7 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20.20.2 and git 2.39.5, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
+- Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`, then `/plugin install areteloop@areteloop`): the installed copy holds only the plugin, pinned to the pushed commit. That copy ran `/areteloop:plan` and stored its result, and uninstalling left the user configuration as it was.
 - Installed from a local clone's root marketplace at local scope (not `--plugin-dir`), the plugin ran its workflow and agents and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
 - Real end-to-end runs on small Node.js sample projects:
 
@@ -113,7 +114,6 @@ Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
 ## Limitations
 
-- Installing from GitHub (`kiyeonjeon21/areteloop`) has not been tested before the first push; the same files were installed from a local clone.
 - In the default permission mode, every command an agent runs asks for your approval (a plan run asked twice, a full run about twenty times). The prompts come from the workflow and are labelled so; areteloop's own steps do not ask.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.
 - Agents follow your permission mode, so in the default mode you approve their edits and commands. Use `acceptEdits` or auto mode, or allow your test commands, for an unattended run.
