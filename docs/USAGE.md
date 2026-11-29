@@ -134,7 +134,7 @@ The raw evidence is in `.git/areteloop/runs/<run id>/` (the report prints the ex
 
 - `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
 - `events.jsonl`: every agent's validated output (specification, plan, test results with exit codes, review findings, judge verdicts), recorded by the plugin hook.
-- `result.json`: the final workflow result.
+- `result.json`: the final workflow result, written by the plugin hook when the workflow records its report.
 
 Termination reasons:
 

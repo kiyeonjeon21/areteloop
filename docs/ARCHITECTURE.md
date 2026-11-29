@@ -4,9 +4,9 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 
 | Part | Files | Job |
 |---|---|---|
-| Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Parse arguments, prepare the run, start the workflow, store the result. |
+| Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
 | Workflow | `plugin/workflows/loop.js` | All orchestration: phase order, iteration, branching, quality gate, termination. |
-| Agents | `plugin/agents/*.md` | One role each, with its own tools and model, returning schema-validated output. |
+| Agents | `plugin/agents/*.md` | Eight roles, each with its own tools and model, returning schema-validated output, plus a recorder that returns the final report unchanged. |
 | Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence capture, and a permission guard. |
 
 There is no server, database, package dependency or network service.
@@ -18,7 +18,7 @@ The scripts need Node.js 20 or newer and git.
 /areteloop:run "<requirement>"
   │
   ├─ preflight (state.mjs, injected into the skill)      repository facts
-  ├─ prepare   (state.mjs)                               run id, run branch, args
+  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, args
   ├─ Workflow areteloop:loop (args) ─────────────────────────────────────────────┐
   │     Define ─ Plan ─ Baseline ─┐                                               │
   │                               ▼                                               │
@@ -35,7 +35,8 @@ The scripts need Node.js 20 or newer and git.
   │     │     Ship                         gate failed: stop, or remediate ───────┘
   │     └──────────────────────────────── next iteration ◄┘
   │
-  └─ finish (state.mjs)                                  result, report
+  │     Report: the recorder returns the final report;   ─────► hook records it and finalizes the run
+  └─ the main session reports the compact result (no further command)
 ```
 
 Every arrow is a branch in `loop.js`.
@@ -70,11 +71,13 @@ Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignor
 |---|---|---|
 | `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-phase start, end and duration |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
-| `results.jsonl`, `result.json` | `state.mjs` | workflow results, latest last |
+| `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
 
 All written content passes through secret redaction (`lib.mjs`).
 Evidence never depends on an agent writing a file: the `PostToolUse` hook on `StructuredOutput` records it.
+The workflow cannot write files, so its final report reaches disk the same way: a `recorder` agent returns it through a schema whose only valid value is the report itself, and the hook records that output and finalizes the run.
+The main session therefore needs no command after the workflow ends. That matters because a skill's `allowed-tools` no longer apply in the later turn, so in the default permission mode such a command would ask for approval.
 
 ## Git model
 

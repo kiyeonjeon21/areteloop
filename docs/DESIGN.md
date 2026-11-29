@@ -101,6 +101,14 @@ Plugin `userConfig` was not used: its values are not visible to the skill's scri
 
 **Rejected.** `${CLAUDE_PLUGIN_DATA}`: it is not in the Bash tool's environment, it is deleted on uninstall, and it separates the evidence from the repository it belongs to.
 
+## The model never transcribes data
+
+**Choice.** `state.mjs prepare <phase>` receives the user's raw arguments as plain text and parses flags itself. The final report is recorded by the hook from a recorder agent whose schema is a constant, and the hook finalizes the run.
+
+**Why.** A model that converts arguments to JSON, or copies a result into a command, can mistype it. JSON in a heredoc is also flagged by Claude Code as possible obfuscation and asks for approval even when `allowed-tools` matches. Both steps are now deterministic.
+
+**Rejected.** Writing the report from the main session: it costs a later-turn command that asks for permission in the default mode, and it is lost if the session ends first.
+
 ## Resume uses recorded evidence
 
 **Choice.** `/areteloop:resume` rebuilds workflow args from `events.jsonl`: the specification (unless it still had open questions), the plan, the baseline, tasks finished in the main tree, and the number of iterations used.

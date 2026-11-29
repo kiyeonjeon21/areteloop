@@ -24,7 +24,7 @@ areteloop puts the loop in code:
 - **The gate is computed from evidence.** Required checks must pass by exit code, blocking review findings must be resolved, every required acceptance criterion must be met, and the judge must say PASS. A judge's PASS cannot override a failing test, and a tester's "passed" with a non-zero exit code counts as failed.
 - **Ship is locked twice.** The workflow reaches Ship only through the passing branch, and a hook denies `git push` and `gh pr create` unless the latest recorded verdict is PASS.
 - **Evidence is recorded by a hook, not by the agents.** Every agent output is schema-validated and appended to the run's log by a plugin hook.
-- **Roles are isolated.** Eight agents with one job each. The reviewer, judge and tester are read-only. No agent sees the conversation, only the artifacts its role needs.
+- **Roles are isolated.** Eight role agents with one job each, plus a recorder for the final report. The reviewer, judge and tester are read-only. No agent sees the conversation, only the artifacts its role needs.
 - **It is safe by default.** It refuses to start on uncommitted changes, works on its own branch, never pushes unless asked, and never merges, force-pushes, releases or deploys.
 
 ## Install
@@ -104,8 +104,10 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 | 7 | Interactive session (tmux) in auto mode, `/areteloop:plan` | The skill, the background workflow with its progress bar, and the final report worked. Claude Code's changed-files view showed every write to `.areteloop/`, which led to moving run state into `.git/areteloop/`. |
 | 8 | Interactive sessions (tmux) in the default permission mode: a full run, then plan runs | The full run passed the gate after its agents' commands were approved one by one. These runs found three problems, all fixed and verified in the last plan run: the skill's `cat` injection was blocked, the JSON heredocs were flagged as possible obfuscation, and the finish step asked for permission in a later turn. The last run asked only for its two agents' read commands. |
 
-Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 8 used the hardened guard.
-Each run cost about $0.6 to $2.1, as reported by `claude -p`.
+| 9 | Final headless run on the final code: `kebabCase` helper, local mode | Passed the gate in one iteration for $1.52. The recorder's report was recorded and the hook finalized the run with no command from the main session. The commit had no co-author trailer and nothing was written to the working tree outside the change. |
+
+Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 9 used the hardened guard, and run 9 used the final code.
+Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
 ## Limitations
 
