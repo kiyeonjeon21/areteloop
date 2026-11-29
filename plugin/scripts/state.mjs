@@ -417,7 +417,10 @@ function roadmapResume(run, evs) {
   const carried = []
   for (const m of passed) {
     const r = [...results].reverse().find(x => x.milestone === m.id && x.gatePassed === true)
-    for (const c of r.requiredChecks || []) if (!carried.some(x => x.name === c.name)) carried.push(Object.assign({}, c, { required: true }))
+    for (const c of r.requiredChecks || []) {
+      if (!['test', 'lint', 'typecheck', 'build'].includes(c.kind)) continue
+      if (!carried.some(x => x.name === c.name || x.command === c.command)) carried.push(Object.assign({}, c, { required: true }))
+    }
   }
   Object.assign(extra, {
     auto: true,

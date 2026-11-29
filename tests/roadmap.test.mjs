@@ -194,3 +194,24 @@ test('red baseline checks of later milestones are not mistaken for regressions',
   }))
   assert.equal(result.status, 'ready')
 })
+
+test('only project-level checks carry forward; a milestone\'s own probes do not', async () => {
+  // Found in a real run: M1 added a probe asserting that M2's option was absent, and carrying it blocked M2.
+  const { workflows, result } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    planner: ({ prompt }) => {
+      const id = /milestone (M\d)/.exec(prompt)[1]
+      return plan({
+        tasks: [task('T1', [`src/${id}.js`])],
+        checks: [
+          { name: 'suite', command: 'npm test', kind: 'test', required: true },
+          { name: `probe-${id}`, command: `node probe-${id}.js`, kind: 'e2e', required: true },
+          { name: `scope-${id}`, command: `! grep -r -- --later src`, kind: 'other', required: true },
+        ],
+      })
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(workflows[1].args.carriedChecks.map(c => c.name), ['suite'])
+  assert.deepEqual(workflows[2].args.carriedChecks.map(c => c.name), ['suite'])
+  assert.match(workflows[1].args.requirement, /Do not add checks that assert later milestones/)
+})

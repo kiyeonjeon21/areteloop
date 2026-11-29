@@ -387,7 +387,7 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
     const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }, { id: 'M3', title: 'three' }] }
     addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
-    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }] } } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }, { name: 'scope-M1', command: '! grep -- --top src', kind: 'other', required: true }] } } })
     addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M2', output: { blockingQuestions: [], acceptanceCriteria: [] } })
     addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M2', output: { tasks: [{ id: 'T1' }], checks: [] } })
     addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, milestone: 'M2', output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })

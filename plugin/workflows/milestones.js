@@ -17,6 +17,9 @@ const MODES = ['plan', 'local', 'pr']
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 const SHA = /^[0-9a-f]{7,40}$/
 const DEFAULT_MAX_MILESTONES = 8
+// Only project-level verification carries into later milestones. A milestone's own acceptance
+// probes (kinds e2e and other) can legitimately stop holding once later milestones build on it.
+const CARRIED_KINDS = ['test', 'lint', 'typecheck', 'build']
 
 const str = { type: 'string' }
 const strs = { type: 'array', items: str }
@@ -174,6 +177,7 @@ function milestoneRequirement(m) {
     m.acceptanceOutline.length ? `It is done when:\n${m.acceptanceOutline.map(s => `- ${s}`).join('\n')}` : '',
     done.length ? `Already built on this branch, and must keep working:\n${done.map(x => `- ${x.id}: ${x.title}`).join('\n')}` : '',
     A.specPath ? `The full specification is in ${A.specPath}; build only this milestone, not later ones.` : '',
+    'Later milestones build on this one. Do not add checks that assert later milestones\' features are absent: staying in scope is judged from the diff, and such checks would block the next milestone.',
     A.requirement ? `The original request:\n${A.requirement}` : '',
   ].filter(Boolean).join('\n\n')
 }
@@ -326,7 +330,9 @@ function roadmapIssue(r) {
 
 function mergeChecks(carried, checks) {
   const names = new Set(carried.map(c => c.name))
-  return carried.concat(checks.filter(c => c && !names.has(c.name)).map(c => ({ name: c.name, command: c.command, kind: c.kind || 'test', required: true })))
+  const commands = new Set(carried.map(c => c.command))
+  const next = checks.filter(c => c && CARRIED_KINDS.includes(c.kind) && !names.has(c.name) && !commands.has(c.command))
+  return carried.concat(next.map(c => ({ name: c.name, command: c.command, kind: c.kind, required: true })))
 }
 
 function halt(reason, detail) {
