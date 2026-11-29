@@ -9,11 +9,17 @@ All notable changes to this project are listed here.
 ### Features
 
 - Add areteloop plugin with workflow-driven engineering loop
+- Add plugin icon for the plugin directory
 
 ### Bug fixes
 
 - Report pr mode as shipped only when a pull request was created
 - Harden the guard and gate after an independent review
+- Let npm test discover tests on Node 20
+- Keep run state in the git directory and let resume implement planned runs
+- Inject the skill procedure through the state script
+- Remove model transcription from run preparation and finish
+- Finish runs from the hook and return a compact result
 
 ### Refactoring
 
@@ -24,4 +30,10 @@ All notable changes to this project are listed here.
 
 - Add README
 - Record end-to-end results and remaining unverified items
+- Record interactive-mode findings
+- Describe the recorder and hook-side finalization, and record the final run
+
+### Maintenance
+
+- Generate changelog for v0.1.0
 
