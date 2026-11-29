@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -142,8 +142,92 @@ test('the hook process prints a deny decision and exits 0', () => {
   assert.equal(none, '')
 })
 
+test('redaction covers JSON-quoted keys, provider tokens, Basic auth and truncated keys', () => {
+  const s = JSON.stringify(redact({
+    a: '{"api_key": "abcd1234efgh5678"}', b: '"password": "hunter2hunter2"', c: 'sk_live_abcdefghijklmnop1234', d: 'AIzaSyA1234567890abcdefghijklmnopqrstu',
+    e: 'glpat-abcdefghijklmnop1234', f: 'npm_abcdefghijklmnopqrstuvwxyz0123456789', g: 'Authorization: Basic dXNlcjpwYXNzd29yZA==',
+    h: '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n(truncated)',
+  }))
+  for (const leak of ['abcd1234efgh5678', 'hunter2hunter2', 'sk_live_abcdef', 'AIzaSyA123', 'glpat-abc', 'npm_abcdef', 'dXNlcjpw', 'MIIEowIBAAKCAQEA']) {
+    assert.ok(!s.includes(leak), leak)
+  }
+})
+
 test('redaction removes common secret shapes', () => {
   const s = redact({ a: 'key sk-ant-api03-abcdefghijklmnop', b: ['AKIAABCDEFGHIJKLMNOP', 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'], c: 'DB_PASSWORD=hunter2hunter2', d: 'https://user:pa55word@example.com/x', e: 'plain text stays' })
   assert.doesNotMatch(JSON.stringify(s), /sk-ant-api03|AKIAABCDEFGHIJKLMNOP|abcdefghijklmnopqrstuvwxyz|hunter2|pa55word/)
   assert.equal(s.e, 'plain text stays')
+})
+
+// Bypasses found by an independent review of the first guard. Each must be denied.
+test('review bypasses: push and publish forms are denied for non-shippers', () => {
+  const cases = [
+    'git -C . push --force origin +main', 'git -c x=y push origin main', '"git" push origin main', 'g\\it push origin main',
+    'p=push; git $p origin main', 'git send-pack origin main', 'gh -R o/r pr create --title x', 'gh pr new --title x',
+    'ls\ngit push origin main', 'echo $(git push origin main)', 'echo `git push origin main`', 'bash -c "git push origin main"',
+    'sh -c \'git push -f\'', 'eval git push origin main', 'env FOO=1 git push', 'command git push', '/usr/bin/git push',
+    'xargs git push < /dev/null', 'timeout 10 git push origin main', 'git --git-dir=.git push origin main',
+    'g=git; $g push origin main', '${GIT:-git} push origin main', '"$(which git)" push origin main',
+  ]
+  for (const c of cases) for (const role of ['builder', 'simplifier', 'tester']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+})
+
+test('review bypasses: read-only roles cannot write through shell tricks', () => {
+  const cases = [
+    'echo x > a.txt', 'echo x >> a.txt', 'printf x | tee a.txt', 'cat > a.txt <<EOF\nx\nEOF', 'dd of=a.txt', 'find . -delete',
+    'find . -name x -exec rm {} ;', 'git -C . add a.txt', 'git -c user.name=x commit -m x', 'ls\nrm a.txt', 'xargs rm < list',
+    '(rm a.txt)', 'ls $(rm a.txt)', 'sed -e s/a/b/ -i a.txt', 'perl -p -i -e s/a/b/ a.txt', 'git config alias.p push',
+    'git update-ref refs/heads/main HEAD~1', 'git fetch', 'npm ci', 'echo x &> a.txt', 'cp a b', 'touch a', 'git apply x.patch',
+    'git stash', 'git checkout main', 'git merge x', 'bash -c "echo x > a.txt"',
+  ]
+  for (const role of ['tester', 'judge', 'reviewer', 'shipper']) for (const c of cases) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+})
+
+test('read-only roles may still run real verification commands', () => {
+  const ok = [
+    'npm test', 'npm run lint 2>&1', 'node --test > /dev/null', 'node -e "import(\'./src/a.js\').then(m => process.exit(m.f() ? 0 : 1))"',
+    'pytest -q 2>&1 | tail -20', 'git diff abc...HEAD', 'git -C . log --oneline -5', 'git status --porcelain', 'git branch --show-current',
+    'test -z "$(git diff --name-only abc | grep -v -x -e src/a.js)"', 'grep -rn "x" src', 'cat <<EOF | node -\nconsole.log(1 > 0)\nEOF',
+    'git config --get user.name', 'git remote -v', 'git worktree list', 'gh pr view 1', 'gh auth status',
+  ]
+  for (const c of ok) assert.equal(bash('tester', c), null, c)
+})
+
+test('review bypasses: the shipper can only push the run branch by name', () => {
+  const ok = repoWithRun()
+  try {
+    for (const c of [`git push origin ${ok.runBranch}:main`, `git push origin ${ok.runBranch} main`, `git push --all origin # ${ok.runBranch}`,
+      `git push origin HEAD:refs/heads/main ${ok.runBranch}`, 'gh pr ready 1', 'gh pr edit 1 --base main', 'gh pr create --title x',
+      `gh pr create --draft --head main`, 'gh pr merge 1', 'gh api repos/o/r', 'gh release create v1', `git -C . push -u origin ${ok.runBranch}`]) {
+      assert.ok(denied(bash('shipper', c, ok.dir)), c)
+    }
+    assert.equal(bash('shipper', `git push --set-upstream origin ${ok.runBranch}`, ok.dir), null)
+    assert.equal(bash('shipper', `gh pr create --draft --base main --head ${ok.runBranch} --title x --body-file - <<'EOF'\nbody\nEOF`, ok.dir), null)
+  } finally { ok.cleanup() }
+})
+
+test('publishing is denied when code changed after the last PASS', () => {
+  const r = repoWithRun()
+  try {
+    appendFileSync(r.events, JSON.stringify({ role: 'builder', phase: 'build', iteration: 2, output: { status: 'done' } }) + '\n')
+    assert.ok(denied(bash('shipper', `git push -u origin ${r.runBranch}`, r.dir)))
+  } finally { r.cleanup() }
+})
+
+test('no agent may touch run state', () => {
+  for (const role of ['builder', 'simplifier']) {
+    assert.ok(denied(decide({ agent_type: `areteloop:${role}`, tool_name: 'Write', tool_input: { file_path: '/r/.areteloop/runs/x/events.jsonl' } })))
+    assert.ok(denied(bash(role, 'echo {} >> .areteloop/runs/x/events.jsonl')))
+    assert.ok(denied(bash(role, 'rm -rf .areteloop')))
+  }
+})
+
+test('review bypasses: ignored files and other worktrees are protected', () => {
+  for (const c of ['git clean --force -x', 'git clean -xdf', 'git worktree remove --force /x', 'git worktree remove -f /x', 'git branch -d main', 'git branch -d feature', 'git reset --soft HEAD~1', 'git switch main']) {
+    assert.ok(denied(bash('builder', c)), c)
+  }
+})
+
+test('the guard denies commands it cannot parse', () => {
+  assert.ok(denied(bash('builder', 'echo "unterminated')))
 })

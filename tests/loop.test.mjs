@@ -311,7 +311,7 @@ test('independent tasks build in parallel worktrees and integrate one by one', a
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: p,
     builder: ({ opts }) => {
-      if (opts.label.startsWith('integrate')) return { merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      if (opts.label.startsWith('integrate')) return { taskIds: opts.label.slice(10).split(','), merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
       const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
       return built(id, sha(3), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
     },
@@ -329,6 +329,70 @@ test('independent tasks build in parallel worktrees and integrate one by one', a
   assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
 })
 
+test('lane outputs that could inject into git instructions are rejected', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js'])] })
+  const evil = [
+    { branch: 'main', worktreePath: '/tmp/repo/.claude/worktrees/w1' },
+    { branch: 'worktree-w1', worktreePath: '/x; git push --force origin HEAD:main #' },
+    { branch: 'worktree-w1', worktreePath: '/tmp/repo/.claude/worktrees/../../etc' },
+    { branch: 'worktree-w1; rm -rf ~', worktreePath: '/tmp/repo/.claude/worktrees/w1' },
+  ]
+  for (const bad of evil) {
+    const { calls } = await runLoop(baseArgs(), happy({
+      planner: p,
+      builder: ({ opts }) => {
+        const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
+        return built(id, sha(3), opts.isolation ? bad : {})
+      },
+    }))
+    assert.ok(!calls.some(c => c.label && c.label.startsWith('integrate')), JSON.stringify(bad))
+    assert.deepEqual(calls.filter(c => c.role === 'builder' && !c.isolation).map(c => c.label), ['build T1', 'build T2'])
+  }
+})
+
+test('an unsafe head sha from an agent never reaches a later git instruction', async () => {
+  let result
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js'], ['T1']), task('T3', ['src/c.js'], ['T1'])] })
+  const out = await runLoop(baseArgs(), happy({
+    planner: p,
+    builder: ({ opts }) => {
+      if (opts.label.startsWith('integrate')) return { taskIds: opts.label.slice(10).split(','), merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
+      if (id[0] === 'T1') return built(id, 'HEAD; git push --force origin HEAD:main; #')
+      return built(id, sha(3), { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` })
+    },
+  }))
+  const calls = out.calls
+  result = out.result
+  assert.equal(result.terminationReason, 'invalid_agent_output')
+  assert.ok(!calls.some(c => c.isolation), 'no lane may start from an unverified head')
+  assert.ok(!calls.some(c => /push --force/.test(c.prompt)))
+})
+
+test('a verification report with no checks is not evidence of success', async () => {
+  const { result, roles } = await runLoop(baseArgs({ phase: 'ship' }), happy({ tester: testOut([]), shipper: never('shipper') }))
+  assert.equal(result.terminationReason, 'gate_failed')
+  assert.match(result.detail, /no required verification check passed/)
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('a re-plan without required checks stops the run', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    judge: verdict('FAIL', { rootCause: 'architecture' }),
+    planner: [plan(), plan({ checks: [{ name: 'lint', command: 'npm run lint', kind: 'lint', required: false }] })],
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'no_verification_command')
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('a simplification recorded before resume is not repeated', async () => {
+  const args = baseArgs({ spec: spec(), plan: plan(), baseline: green(), completedTaskIds: ['T1'], iterationsUsed: 1, simplifyDone: true })
+  const { result, roles } = await runLoop(args, happy({ simplifier: never('simplifier') }))
+  assert.equal(result.status, 'ready')
+  assert.ok(!roles.includes('simplifier'))
+})
+
 test('tasks sharing files are never parallelized', async () => {
   const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/a.js'])] })
   const { calls } = await runLoop(baseArgs(), happy({ planner: p, builder: built(['T1', 'T2']) }))
@@ -340,10 +404,10 @@ test('parallel worktree conflict re-runs the lane sequentially on integrated cod
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: p,
     builder: ({ opts }) => {
-      if (opts.label === 'integrate T1') return { merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
-      if (opts.label === 'integrate T2') return { merged: false, conflict: true, headSha: sha(7), conflictFiles: ['package.json'], notes: 'conflict' }
+      if (opts.label === 'integrate T1') return { taskIds: ['T1'], merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      if (opts.label === 'integrate T2') return { taskIds: ['T2'], merged: false, conflict: true, headSha: sha(7), conflictFiles: ['package.json'], notes: 'conflict' }
       const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
-      return built(id, sha(8), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/wt/${id[0]}` } : {})
+      return built(id, sha(8), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
     },
   }))
   assert.equal(result.status, 'ready')

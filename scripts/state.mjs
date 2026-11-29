@@ -190,10 +190,13 @@ function resumeRun(input, facts, config) {
   const run = readJSON(join(runDir(root, id), 'run.json'))
   if (!run) throw new UserError(`Run ${id} was not found.`)
   if (['ready', 'shipped'].includes(run.status)) throw new UserError(`Run ${id} already finished with status ${run.status}.`)
+  const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
+  if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
   if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
-    git(['switch', run.repo.runBranch], root)
+    // Never let the switch replace the user's ignored files.
+    git(['switch', '--no-overwrite-ignore', run.repo.runBranch], root)
   }
   if (input.clarifications) {
     run.clarifications = [run.clarifications, redact(String(input.clarifications))].filter(Boolean).join('\n')
@@ -214,6 +217,7 @@ function resumeRun(input, facts, config) {
   const baseline = plan && latestOutput(root, id, 'tester', e => e.phase === 'baseline')
   if (baseline) extra.baseline = baseline
   if (plan) extra.completedTaskIds = completedTasks(root, id)
+  if (plan && sinceLastPlan(root, id).some(e => e.role === 'simplifier')) extra.simplifyDone = true
   const used = events(root, id).filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
   if (plan && used) extra.iterationsUsed = used
   return workflowArgs(run, 'all', inspect(root), extra)
@@ -278,13 +282,28 @@ function latestOutput(root, runId, role, where = () => true) {
   return list.length ? list[list.length - 1].output : null
 }
 
-// Tasks finished in the main tree. Worktree results are excluded: they may not have been merged.
+// Events after the latest plan; task ids restart with every plan, so older ones do not count.
+function sinceLastPlan(root, runId) {
+  const all = events(root, runId)
+  let start = 0
+  all.forEach((e, idx) => { if (e.role === 'planner') start = idx + 1 })
+  return all.slice(start)
+}
+
+// Tasks finished in the main tree, plus worktree lanes that were merged into it.
+// An unmerged worktree result does not count: its work is not on the run branch.
 function completedTasks(root, runId) {
   const done = new Set()
-  for (const e of events(root, runId)) {
-    if (e.role !== 'builder' || e.phase !== 'build' || !e.output.completedTaskIds) continue
-    if (e.output.status === 'failed' || String(e.output.worktreePath || '').includes('/.claude/worktrees/')) continue
-    for (const id of e.output.completedTaskIds) done.add(id)
+  for (const e of sinceLastPlan(root, runId)) {
+    if (e.role !== 'builder' || e.phase !== 'build') continue
+    const o = e.output
+    if (Array.isArray(o.taskIds) && o.merged === true && o.conflict !== true) {
+      for (const id of o.taskIds) done.add(id)
+      continue
+    }
+    if (!Array.isArray(o.completedTaskIds) || o.status === 'failed') continue
+    if (String(o.worktreePath || '').includes('/.claude/worktrees/')) continue
+    for (const id of o.completedTaskIds) done.add(id)
   }
   return [...done]
 }

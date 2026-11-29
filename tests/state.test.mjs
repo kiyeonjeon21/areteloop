@@ -197,3 +197,49 @@ test('the CLI exits 2 with a message on user errors', () => {
     assert.match(err.stderr, /uncommitted changes/)
   } finally { r.cleanup() }
 })
+
+test('resume counts merged worktree lanes and ignores tasks from an older plan', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }, { id: 'T2' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'done', completedTaskIds: ['T2'], worktreePath: r.dir } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 1, output: { tasks: [{ id: 'T1' }, { id: 'T2' }, { id: 'T3' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 2, output: { status: 'done', completedTaskIds: ['T1'], worktreePath: `${r.dir}/.claude/worktrees/w1` } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 2, output: { taskIds: ['T1'], merged: true, conflict: false } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 2, output: { taskIds: ['T3'], merged: false, conflict: true } })
+    addEvent(r.dir, a.runId, { role: 'simplifier', phase: 'simplify', iteration: 2, output: { changed: false } })
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.deepEqual(res.completedTaskIds, ['T1'])
+    assert.equal(res.simplifyDone, true)
+  } finally { r.cleanup() }
+})
+
+test('a run that opened a pull request is never resumed', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'shipper', phase: 'ship', iteration: 1, output: { status: 'shipped', prUrl: 'https://github.com/o/r/pull/1' } })
+    assert.throws(() => prepare({ phase: 'resume' }, r.dir), /already opened a pull request.*pull\/1/)
+  } finally { r.cleanup() }
+})
+
+test('resume never overwrites the user\'s ignored files when switching branches', () => {
+  const r = tempRepo()
+  try {
+    writeFileSync(join(r.dir, '.gitignore'), 'config.local.json\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'ignore'])
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    writeFileSync(join(r.dir, 'config.local.json'), 'from the run\n')
+    sh(r.dir, 'git', ['add', '-f', 'config.local.json'])
+    sh(r.dir, 'git', ['commit', '-qm', 'track it'])
+    sh(r.dir, 'git', ['switch', '-q', 'main'])
+    writeFileSync(join(r.dir, 'config.local.json'), 'user secret\n')
+    assert.throws(() => prepare({ phase: 'resume' }, r.dir))
+    assert.equal(readFileSync(join(r.dir, 'config.local.json'), 'utf8'), 'user secret\n')
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), 'main')
+    assert.ok(a.runId)
+  } finally { r.cleanup() }
+})

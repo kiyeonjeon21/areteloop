@@ -31,6 +31,8 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,120}$/
 const SHA = /^[0-9a-f]{7,40}$/
+const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/
 
 // ---------------------------------------------------------------------------
 // Schemas. Every agent output is validated by the runtime against these.
@@ -122,6 +124,10 @@ const BUILD = obj({
 })
 
 const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: str, conflictFiles: strs, notes: str })
+const integrateSchema = taskIds => Object.assign({}, INTEGRATE, {
+  properties: Object.assign({ taskIds: { type: 'array', items: str, const: taskIds, description: 'exactly the task ids given in the prompt' } }, INTEGRATE.properties),
+  required: ['taskIds'].concat(INTEGRATE.required),
+})
 
 const REVERT = obj({ reverted: bool, headSha: str, notes: str })
 
@@ -208,7 +214,7 @@ const S = {
   lastReview: null,
   lastJudge: null,
   lastGate: null,
-  simplify: null,
+  simplify: A.simplifyDone ? { changed: null, commitSha: '', outcome: 'before resume', rationale: '' } : null,
   ship: null,
   preexisting: [],
   completedTaskIds: Array.isArray(A.completedTaskIds) ? A.completedTaskIds.slice() : [],
@@ -248,9 +254,7 @@ async function main() {
   if (!S.plan) S.plan = await makePlan()
   if (ONLY === 'plan' || MODE === 'plan') return report('planned', 'plan_only', 'Plan-only mode: no files were changed.')
 
-  if (!requiredChecks().length) {
-    throw halt('no_verification_command', 'The plan names no required verification command, so success could not be proven. Add a test command to the project or describe one in the requirement.')
-  }
+  requireChecks()
 
   if (ONLY === 'build') {
     await build(pendingTasks(S.plan.tasks), 1, true)
@@ -325,6 +329,7 @@ async function loop() {
       S.spec = await define(judge)
       if (S.spec.blockingQuestions.length) throw halt('needs_clarification', S.spec.blockingQuestions.join('\n'))
       S.plan = await makePlan(judge)
+      requireChecks()
       tasks = S.plan.tasks
       continue
     }
@@ -332,6 +337,7 @@ async function loop() {
       replanned = true
       log('judge found an architecture problem: returning to Plan once')
       S.plan = await makePlan(judge)
+      requireChecks()
       tasks = S.plan.tasks
       continue
     }
@@ -420,14 +426,14 @@ async function buildParallel(lanes, it) {
     for (let j = 0; j < group.length; j++) {
       const lane = group[j]
       const r = results[j]
-      if (!r || r.__error || r.status === 'failed' || !r.branch || !SAFE_REF.test(r.branch)) {
+      if (!r || r.__error || r.status === 'failed' || !validLane(r)) {
         log(`lane ${ids(lane)} did not produce a usable branch; rebuilding it in the main tree`)
         await buildSequential(lane, it)
         continue
       }
-      const merge = await call('builder', 'Build', it, integratePrompt(r), INTEGRATE, { label: `integrate ${ids(lane)}` })
+      const merge = await call('builder', 'Build', it, integratePrompt(r, lane), integrateSchema(lane.map(t => t.id)), { label: `integrate ${ids(lane)}` })
       if (merge.merged && !merge.conflict) {
-        S.head = merge.headSha || S.head
+        setHead(merge.headSha)
         markDone(r.completedTaskIds, lane)
       } else {
         log(`lane ${ids(lane)} conflicted on ${merge.conflictFiles.join(', ') || 'unknown files'}; rebuilding it sequentially on the integrated code`)
@@ -442,7 +448,9 @@ function acceptBuild(out, tasks) {
   if (out.status === 'failed') {
     throw halt('build_failed', out.blockers.join('\n') || out.notes)
   }
-  if (out.headSha) S.head = out.headSha
+  if (!setHead(out.headSha) && out.commits.length) {
+    throw halt('invalid_agent_output', 'The builder made commits but reported an invalid HEAD sha.')
+  }
   markDone(out.completedTaskIds, tasks)
 }
 
@@ -485,7 +493,7 @@ async function simplifyAndVerify(it) {
   S.simplify = { changed: s.changed, commitSha: s.commitSha, outcome: s.changed ? 'kept' : 'unchanged', rationale: s.rationale }
   if (!s.changed) return { s, ev: null }
 
-  if (s.commitSha) S.head = s.commitSha
+  setHead(s.commitSha)
   const after = await runTests('Test', it)
   const ev = evaluate(after)
   if (ev.pass) return { s, ev }
@@ -493,7 +501,7 @@ async function simplifyAndVerify(it) {
   log(`simplification broke ${ev.failing.length} check(s); reverting it`)
   const rv = await call('builder', 'Simplify', it, revertPrompt(s, before), REVERT, { label: `revert simplify #${it}` })
   if (!rv.reverted) throw halt('revert_failed', `Simplification caused a regression and could not be reverted: ${rv.notes}`)
-  S.head = rv.headSha || S.head
+  setHead(rv.headSha)
   S.simplify.outcome = 'reverted'
   S.trace.push({ iteration: it, event: 'simplify_regression_reverted', failing: ev.failing.map(f => f.name) })
   const again = await runTests('Test', it)
@@ -552,7 +560,10 @@ function evaluate(test) {
   }
   if (preexisting.length) S.preexisting = preexisting
   const dirty = test.workingTreeClean === false
-  return { pass: failing.length === 0 && !dirty, failing, dirty }
+  // Success needs positive evidence: at least one required check that passed, or that fails
+  // only on failures the baseline already had. An empty report proves nothing.
+  const evidence = test.checks.some(c => c.required && c.status === 'passed') || preexisting.length > 0
+  return { pass: failing.length === 0 && !dirty && evidence, failing, dirty, evidence }
 }
 
 function blockingFindings(r) {
@@ -570,6 +581,7 @@ function gateOf(ev, blocking, judge) {
     else reasons.push(`check ${c.name} ${c.status} (exit ${c.exitCode})`)
   }
   if (ev.dirty) reasons.push('uncommitted changes were left in the working tree')
+  if (!ev.evidence) reasons.push('no required verification check passed')
   for (const f of blocking) reasons.push(`blocking finding ${f.id} at ${f.file}:${f.line}`)
   if (ev.pass && !blocking.length) {
     if (!judge) {
@@ -606,6 +618,9 @@ function remediationTasks(ev, blocking, judge, it) {
       dependsOn: [],
       acceptanceCriteria: [],
     })
+  }
+  if (!ev.evidence && !ev.failing.length) {
+    tasks.push({ id: next(), title: 'Provide runnable verification', description: 'No required verification check passed or ran. Make the planned checks runnable; never fake their results.', files: [], dependsOn: [], acceptanceCriteria: [] })
   }
   if (ev.dirty) {
     tasks.push({ id: next(), title: 'Resolve uncommitted changes', description: 'Uncommitted changes were left in the working tree. Commit the ones that belong to the work and restore the rest.', files: [], dependsOn: [], acceptanceCriteria: [] })
@@ -710,9 +725,9 @@ function builderPrompt(tasks, worktreeBase) {
   ].join('\n')
 }
 
-function integratePrompt(r) {
+function integratePrompt(r, lane) {
   return [
-    `Integrate a finished worktree lane into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}. Run exactly these steps there:`,
+    `Integrate a finished worktree lane (tasks ${ids(lane)}; report taskIds exactly as ${JSON.stringify(lane.map(t => t.id))}) into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}. Run exactly these steps there:`,
     `1. Confirm \`git rev-parse --abbrev-ref HEAD\` prints ${REPO.runBranch} and \`git status --porcelain\` is empty; otherwise report merged=false and explain.`,
     `2. \`git merge --no-ff --no-edit ${r.branch}\``,
     '3. If the merge conflicts: `git merge --abort`, report conflict=true with the conflicting files, and stop. Do not resolve conflicts.',
@@ -791,8 +806,23 @@ function markDone(reported, tasks) {
   for (const id of reported) if (allowed.has(id) && !S.completedTaskIds.includes(id)) S.completedTaskIds.push(id)
 }
 
-function requiredChecks() {
-  return S.plan ? S.plan.checks.filter(c => c.required) : []
+function requireChecks() {
+  if (!S.plan.checks.some(c => c.required)) {
+    throw halt('no_verification_command', 'The plan names no required verification command, so success could not be proven. Add a test command to the project or describe one in the requirement.')
+  }
+}
+
+// Values reported by agents are validated before they reach any later git instruction.
+function setHead(sha) {
+  if (typeof sha !== 'string' || !SHA.test(sha)) return false
+  S.head = sha
+  return true
+}
+
+function validLane(r) {
+  const prefix = `${REPO.root}/.claude/worktrees/`
+  return typeof r.branch === 'string' && WORKTREE_BRANCH.test(r.branch) &&
+    typeof r.worktreePath === 'string' && r.worktreePath.startsWith(prefix) && SAFE_SEGMENT.test(r.worktreePath.slice(prefix.length))
 }
 
 // A tester's claim is not trusted over its own evidence.

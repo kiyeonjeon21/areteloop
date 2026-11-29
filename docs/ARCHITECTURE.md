@@ -84,15 +84,20 @@ Evidence never depends on an agent writing a file: the `PostToolUse` hook on `St
 
 ## Guard
 
-`hook.mjs` acts only on tool calls whose `agent_type` starts with `areteloop:`.
+`scripts/guard.mjs`, run by `hook.mjs`, acts only on tool calls whose `agent_type` starts with `areteloop:`.
 The main session and other plugins are never affected.
 It only denies; it never returns `allow`, so the user's permission rules and mode stay in charge.
 
-- Every role: no force push, `reset --hard`, `clean -f`, `branch -D`, bulk checkout or restore, `stash`, history rewriting, `--amend`, tags, merges or releases through `gh`, package publishing, deployment tools, deleting the repository or home, `--no-verify`, or permission bypass flags.
-- Read-only roles (definer, planner, tester, reviewer, judge): no Edit or Write tools, no git state changes, no file deletion or in-place edits, no dependency installs.
-- Commits only on the run branch, never on the base or default branch.
-- `git push` and `gh pr create` only by the shipper, in `pr` mode, after a recorded PASS, pushing the run branch by name.
-- If the guard itself fails on an areteloop agent's call, it denies.
+Each Bash command is parsed by a small quote-aware lexer into segments, splitting on `;`, `&&`, `||`, `|`, `&`, newlines, subshells, `$(...)` and backquotes, and skipping heredoc bodies.
+Wrappers such as `env`, `command`, `xargs`, `timeout` and `nice` are resolved to the real program, `sh -c`, `bash -c` and `eval` are parsed recursively, and git global options such as `-C` and `-c` are skipped before reading the subcommand.
+A program or git subcommand that comes from a variable is denied.
 
-Shell command filtering is best-effort pattern matching.
-Tool allowlists in the agent files are the primary control, and the user's own permission rules stay in force.
+- Every role: no force push, `reset --hard`, `--soft` or `--merge`, `clean --force`, renaming, forcing or force-deleting branches, deleting any branch other than a `worktree-*` branch, branch switching, bulk checkout or restore, `stash`, `rebase` and other history rewriting, `--amend`, `--no-verify`, tags, git config or remote changes, `git pull`, worktree force removal, privilege escalation, package publishing, deployment tools, deleting the repository, home or root, permission bypass flags, and any access to `.areteloop/`.
+- `gh` is an allowlist: `auth status`, `pr view`, `pr list`, `pr status`, `pr diff`, `pr checks`, `repo view`, and the gated `pr create`.
+- Read-only roles (definer, planner, tester, reviewer, judge, shipper): no Edit or Write tools, only read git subcommands (`status`, `diff`, `log`, `show`, `rev-parse` and similar), no output redirection into files, no file-changing utilities (`rm`, `mv`, `cp`, `tee`, `dd`, `touch`, `sed -i`, `find -delete` and others), and no dependency changes.
+- Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `-C`, `--git-dir` or `--work-tree`.
+- Publishing only by the shipper, in `pr` mode, when the latest recorded judge verdict is PASS and no builder or simplifier output was recorded after it. The push must be exactly `git push [-u] origin <run branch>`, and `gh pr create` must include `--draft`, may not target another repository, and must use the run branch as head.
+- If a command cannot be parsed, or the guard itself fails, it denies.
+
+The guard does not analyze code that a command runs: a test script or `node -e` snippet can still write files.
+Tool allowlists in the agent files are the primary control, the guard is the second, and the user's own permission rules stay in force.

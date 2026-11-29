@@ -1,0 +1,533 @@
+// areteloop permission guard for its own subagents.
+//
+// It parses each shell command with a small quote-aware lexer, resolves wrappers
+// (env, xargs, sh -c, ...), strips git global options, and then applies allowlists
+// for read-only roles and a denylist of destructive operations for every role.
+// It only ever denies; the user's permission rules decide everything else.
+
+import { readFileSync, existsSync } from 'node:fs'
+import { join, basename } from 'node:path'
+import { git, mainRoot, runDir, readJSON, readJSONL, SAFE_ID, STATE_DIR } from './lib.mjs'
+
+// Roles that must not change files or git state. The shipper may additionally publish.
+export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper']
+const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+const PROTECTED_BRANCHES = ['main', 'master', 'trunk', 'develop']
+const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/
+const MAX_DEPTH = 3
+
+// ---------------------------------------------------------------------------
+// Lexer: splits a command into segments of words, with redirections.
+// ---------------------------------------------------------------------------
+
+export function lex(input) {
+  const segments = []
+  let seg = { words: [], redirs: [] }
+  let word = null // { text, dynamic }
+  let i = 0
+  const s = String(input)
+  const pendingHeredocs = []
+
+  const endWord = () => {
+    if (word) seg.words.push(word)
+    word = null
+  }
+  const endSeg = () => {
+    endWord()
+    if (seg.words.length || seg.redirs.length) segments.push(seg)
+    seg = { words: [], redirs: [] }
+  }
+  const add = (ch, dynamic = false) => {
+    if (!word) word = { text: '', dynamic: false }
+    word.text += ch
+    if (dynamic) word.dynamic = true
+  }
+  const readWord = () => {
+    // Reads one word starting at i (used for redirection targets).
+    while (s[i] === ' ' || s[i] === '\t') i++
+    let text = ''
+    let dynamic = false
+    while (i < s.length && !/[\s;&|()<>]/.test(s[i])) {
+      const c = s[i]
+      if (c === "'") {
+        const end = s.indexOf("'", i + 1)
+        if (end < 0) throw new Error('unterminated quote')
+        text += s.slice(i + 1, end)
+        i = end + 1
+      } else if (c === '"') {
+        i++
+        while (i < s.length && s[i] !== '"') {
+          if (s[i] === '\\' && i + 1 < s.length) { text += s[i + 1]; i += 2; continue }
+          if (s[i] === '$' || s[i] === '`') dynamic = true
+          text += s[i++]
+        }
+        if (s[i] !== '"') throw new Error('unterminated quote')
+        i++
+      } else if (c === '\\' && i + 1 < s.length) {
+        text += s[i + 1]
+        i += 2
+      } else {
+        if (c === '$' || c === '`') dynamic = true
+        text += c
+        i++
+      }
+    }
+    return { text, dynamic }
+  }
+
+  while (i < s.length) {
+    const c = s[i]
+    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue }
+    if (c === '\\' && i + 1 < s.length) { add(s[i + 1]); i += 2; continue }
+    if (c === "'") {
+      const end = s.indexOf("'", i + 1)
+      if (end < 0) throw new Error('unterminated quote')
+      add(s.slice(i + 1, end) || '')
+      if (!word) word = { text: '', dynamic: false }
+      i = end + 1
+      continue
+    }
+    if (c === '"') {
+      if (!word) word = { text: '', dynamic: false }
+      i++
+      while (i < s.length && s[i] !== '"') {
+        if (s[i] === '\\' && i + 1 < s.length) { add(s[i + 1]); i += 2; continue }
+        if (s[i] === '$' && s[i + 1] === '(') {
+          // Command substitution inside quotes: lex its content as its own command.
+          const close = matchParen(s, i + 1)
+          for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
+          add('$(...)', true)
+          i = close + 1
+          continue
+        }
+        if (s[i] === '`') {
+          const close = s.indexOf('`', i + 1)
+          if (close < 0) throw new Error('unterminated backquote')
+          for (const sub of lex(s.slice(i + 1, close))) segments.push(sub)
+          add('`...`', true)
+          i = close + 1
+          continue
+        }
+        add(s[i], s[i] === '$')
+        i++
+      }
+      if (s[i] !== '"') throw new Error('unterminated quote')
+      i++
+      continue
+    }
+    if (c === '$' && s[i + 1] === '(') {
+      const close = matchParen(s, i + 1)
+      for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
+      add('$(...)', true)
+      i = close + 1
+      continue
+    }
+    if (c === '`') {
+      const close = s.indexOf('`', i + 1)
+      if (close < 0) throw new Error('unterminated backquote')
+      for (const sub of lex(s.slice(i + 1, close))) segments.push(sub)
+      add('`...`', true)
+      i = close + 1
+      continue
+    }
+    if (c === '$') { add(c, true); i++; continue }
+    if (c === '\n') {
+      endSeg()
+      i++
+      // Skip heredoc bodies that started on the previous line.
+      while (pendingHeredocs.length) {
+        const { delim, strip } = pendingHeredocs.shift()
+        while (i < s.length) {
+          const nl = s.indexOf('\n', i)
+          const line = s.slice(i, nl < 0 ? s.length : nl)
+          i = nl < 0 ? s.length : nl + 1
+          if ((strip ? line.replace(/^\t+/, '') : line) === delim) break
+        }
+      }
+      continue
+    }
+    if (c === ' ' || c === '\t') { endWord(); i++; continue }
+    if (c === ';' || c === '|' || c === '(' || c === ')') { endSeg(); i++; continue }
+    if (c === '&') {
+      if (s[i + 1] === '>') { // &> file
+        endWord()
+        i += s[i + 2] === '>' ? 3 : 2
+        seg.redirs.push({ op: '&>', target: readWord().text })
+        continue
+      }
+      endSeg()
+      i++
+      continue
+    }
+    if (c === '>' || c === '<') {
+      // A preceding all-digit word is a file descriptor, not an argument.
+      if (word && /^\d+$/.test(word.text)) word = null
+      endWord()
+      let op = c
+      i++
+      if (c === '<' && s[i] === '<') {
+        i++
+        if (s[i] === '<') { i++; seg.redirs.push({ op: '<<<', target: readWord().text }); continue }
+        const strip = s[i] === '-'
+        if (strip) i++
+        const delim = readWord().text
+        seg.redirs.push({ op: '<<', target: delim })
+        pendingHeredocs.push({ delim, strip })
+        continue
+      }
+      if (s[i] === '>' || s[i] === '|') { op += s[i]; i++ }
+      if (s[i] === '&') { // >&2, <&0
+        i++
+        seg.redirs.push({ op: op + '&', target: readWord().text })
+        continue
+      }
+      seg.redirs.push({ op, target: readWord().text })
+      continue
+    }
+    add(c)
+    i++
+  }
+  endSeg()
+  return segments
+}
+
+function matchParen(s, open) {
+  let depth = 0
+  for (let j = open; j < s.length; j++) {
+    if (s[j] === '(') depth++
+    else if (s[j] === ')') { depth--; if (depth === 0) return j }
+  }
+  throw new Error('unterminated command substitution')
+}
+
+// ---------------------------------------------------------------------------
+// Command resolution
+// ---------------------------------------------------------------------------
+
+const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', 'xargs', 'ionice', 'caffeinate'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
+
+// Returns the effective program and its arguments, following wrappers.
+export function resolve(words) {
+  let w = words.slice()
+  for (let guard = 0; guard < 10 && w.length; guard++) {
+    while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text)) w.shift()
+    if (!w.length) break
+    const prog = basename(w[0].text)
+    if (!WRAPPERS.has(prog)) break
+    w.shift()
+    // Skip the wrapper's own options and their values (timeout 10, nice -n 5, xargs -n 1).
+    while (w.length && (w[0].text.startsWith('-') || /^\d+[smhd]?$/.test(w[0].text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text))) {
+      const opt = w.shift().text
+      if (['-n', '-u', '-I', '-P', '-L', '-s', '-k', '--signal', '-E', '-d'].includes(opt) && w.length) w.shift()
+    }
+  }
+  if (!w.length) return null
+  return { prog: basename(w[0].text), progWord: w[0], args: w.slice(1) }
+}
+
+// ---------------------------------------------------------------------------
+// Decisions
+// ---------------------------------------------------------------------------
+
+export function decide(input) {
+  const agentType = String(input.agent_type || '')
+  if (!agentType.startsWith('areteloop:')) return null
+  const role = agentType.slice('areteloop:'.length)
+  const tool = input.tool_name
+  const cwd = input.cwd || process.cwd()
+  const ti = input.tool_input || {}
+
+  if (EDIT_TOOLS.includes(tool)) {
+    if (READ_ONLY_ROLES.includes(role)) return deny(`areteloop ${role} is read-only and cannot use ${tool}`)
+    const path = String(ti.file_path || ti.notebook_path || '')
+    if (touchesState(path)) return deny('areteloop run state is written only by the plugin')
+    return null
+  }
+  if (tool !== 'Bash') return null
+  const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined }
+  let why
+  try {
+    why = checkCommand(String(ti.command || ''), ctx, 0)
+  } catch (e) {
+    why = `the command could not be parsed safely (${e.message})`
+  }
+  return why ? deny(`areteloop blocked this command: ${why}`) : null
+}
+
+function checkCommand(command, ctx, depth) {
+  if (depth > MAX_DEPTH) return 'commands nested this deeply are not allowed'
+  for (const seg of lex(command)) {
+    const why = checkSegment(seg, ctx, depth)
+    if (why) return why
+  }
+  return ''
+}
+
+function checkSegment(seg, ctx, depth) {
+  const all = seg.words.map(w => w.text).concat(seg.redirs.map(r => r.target))
+  if (all.some(touchesState)) return 'areteloop run state is written only by the plugin'
+  if (all.some(t => /dangerously|bypassPermissions/i.test(t))) return 'permission bypass is not allowed'
+
+  if (ctx.readOnly) {
+    for (const r of seg.redirs) {
+      const writes = ['>', '>>', '>|', '&>'].includes(r.op)
+      if (writes && r.target !== '/dev/null') return `the ${ctx.role} is read-only and cannot redirect output into files`
+    }
+  }
+
+  const cmd = resolve(seg.words)
+  if (!cmd) return ''
+  const { prog, progWord, args } = cmd
+  if (progWord.dynamic) return 'commands whose program comes from a variable are not allowed'
+  const a = args.map(x => x.text)
+
+  if (SHELLS.has(prog)) {
+    const ci = a.findIndex(x => /^-[a-z]*c[a-z]*$/.test(x))
+    if (ci >= 0 && a[ci + 1] !== undefined) return checkCommand(a[ci + 1], ctx, depth + 1)
+    if (a.length === 0 || a[0].startsWith('-')) return ''
+    return '' // running a script file: its contents are not analyzed (documented limitation)
+  }
+  if (prog === 'eval') return checkCommand(a.join(' '), ctx, depth + 1)
+  if (prog === 'sudo' || prog === 'doas' || prog === 'su') return 'privilege escalation is not allowed'
+
+  if (prog === 'git') return checkGit(args, ctx)
+  if (prog === 'gh') return checkGh(a, ctx)
+
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog) && a[0] === 'publish') return 'publishing packages is not allowed'
+  if (['cargo', 'poetry', 'gem', 'twine'].includes(prog) && ['publish', 'push', 'upload'].includes(a[0])) return 'publishing packages is not allowed'
+  if (['kubectl', 'helm', 'terraform', 'pulumi', 'vercel', 'netlify', 'flyctl', 'fly', 'wrangler', 'serverless', 'sls'].includes(prog) &&
+      a.some(x => ['apply', 'deploy', 'destroy', 'up', 'delete', 'publish', 'install', 'upgrade', 'rollback'].includes(x))) {
+    return 'deployments are not allowed'
+  }
+
+  if (prog === 'rm' && a.some(x => /^(\/|~|~\/|\$HOME|\.\.?|\.\.?\/|\.git\/?|\*|\/\*|~\/\*)$/.test(x))) {
+    return 'deleting the repository, home or root is not allowed'
+  }
+
+  if (ctx.readOnly) {
+    if (['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'patch', 'rsync', 'chmod', 'chown', 'touch'].includes(prog)) {
+      return `the ${ctx.role} is read-only and cannot run ${prog}`
+    }
+    if (prog === 'sed' && a.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) return `the ${ctx.role} is read-only and cannot edit files`
+    if (['perl', 'ruby'].includes(prog) && a.some(x => /^-[a-zA-Z]*i/.test(x))) return `the ${ctx.role} is read-only and cannot edit files`
+    if (prog === 'find' && a.some(x => ['-delete', '-fprint', '-fprintf', '-fls'].includes(x))) return `the ${ctx.role} is read-only and cannot delete files`
+    if (prog === 'find') {
+      const ei = a.findIndex(x => ['-exec', '-execdir', '-ok', '-okdir'].includes(x))
+      if (ei >= 0) {
+        const sub = lex(a.slice(ei + 1).filter(x => x !== ';' && x !== '+' && x !== '{}').join(' '))
+        for (const s2 of sub) { const why = checkSegment(s2, ctx, depth + 1); if (why) return why }
+      }
+    }
+    if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog) && ['install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'ci', 'link', 'unlink', 'prune', 'dedupe'].includes(a[0])) {
+      return `the ${ctx.role} cannot change dependencies`
+    }
+    if (['pip', 'pip3', 'uv', 'poetry', 'gem', 'cargo', 'go', 'brew', 'apt', 'apt-get'].includes(prog) && ['install', 'add', 'remove', 'uninstall', 'get', 'sync'].includes(a[0])) {
+      return `the ${ctx.role} cannot change dependencies`
+    }
+  }
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// git
+// ---------------------------------------------------------------------------
+
+const GIT_READ = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'grep', 'merge-base', 'describe', 'cat-file', 'rev-list', 'shortlog', 'show-ref', 'for-each-ref', 'name-rev', 'diff-tree', 'diff-files', 'diff-index', 'count-objects', 'version', 'help', 'var', 'check-ignore', 'whatchanged'])
+
+export function parseGit(args) {
+  const globals = []
+  let k = 0
+  while (k < args.length) {
+    const t = args[k].text
+    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(t)) {
+      globals.push(t)
+      k += 2
+      continue
+    }
+    if (/^--(git-dir|work-tree|namespace|exec-path|config-env)=/.test(t) || /^-c.+/.test(t) || /^-C.+/.test(t)) { globals.push(t.split('=')[0]); k++; continue }
+    if (['--no-pager', '-p', '--paginate', '--bare', '--no-replace-objects', '--literal-pathspecs', '--no-optional-locks', '-P', '--no-lazy-fetch'].includes(t)) { k++; continue }
+    if (t === '--version' || t === '--help' || t === '-h') return { globals, sub: 'version', subWord: args[k], rest: [] }
+    break
+  }
+  const subWord = args[k]
+  return { globals, sub: subWord ? subWord.text : '', subWord, rest: args.slice(k + 1).map(w => w.text) }
+}
+
+function checkGit(args, ctx) {
+  const { globals, sub, subWord, rest } = parseGit(args)
+  if (!sub) return ''
+  if (subWord.dynamic) return 'git subcommands from variables are not allowed'
+  const has = (...flags) => rest.some(x => flags.includes(x))
+  const shortFlag = letter => rest.some(x => new RegExp(`^-[a-zA-Z]*${letter}[a-zA-Z]*$`).test(x))
+  const redirected = globals.some(g => ['-C', '--git-dir', '--work-tree'].includes(g))
+
+  // Destructive or out-of-scope for every role.
+  if (['send-pack', 'receive-pack', 'filter-branch', 'filter-repo', 'replace', 'rebase', 'update-ref', 'fast-import', 'stash', 'tag', 'switch', 'request-pull', 'archive'].includes(sub)) {
+    return `git ${sub} is not allowed`
+  }
+  if (sub === 'reflog' && has('expire', 'delete')) return 'deleting the reflog is not allowed'
+  if (sub === 'gc' && rest.some(x => x.startsWith('--prune'))) return 'pruning objects is not allowed'
+  if (sub === 'reset' && has('--hard', '--merge', '--soft')) return `git reset ${rest.find(x => ['--hard', '--merge', '--soft'].includes(x))} is not allowed`
+  if (sub === 'clean' && (shortFlag('f') || has('--force'))) return 'git clean --force deletes untracked files'
+  if (sub === 'config' && !rest.some(x => ['--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin'].includes(x))) return 'changing git configuration is not allowed'
+  if (sub === 'remote' && rest.length && !['-v', '--verbose', 'get-url', 'show'].includes(rest[0])) return 'changing git remotes is not allowed'
+  if (sub === 'worktree' && rest[0] === 'remove' && (shortFlag('f') || has('--force'))) return 'force-removing a worktree is not allowed'
+  if (sub === 'worktree' && ['add', 'move', 'prune', 'lock', 'unlock', 'repair'].includes(rest[0])) return `git worktree ${rest[0]} is not allowed`
+  if (sub === 'branch') {
+    if (has('-D', '-f', '--force', '-m', '-M', '-c', '-C', '--copy', '--move', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description')) return 'renaming, copying, forcing or force-deleting branches is not allowed'
+    if (has('-d', '--delete')) {
+      const names = rest.filter(x => !x.startsWith('-'))
+      if (!names.length || !names.every(n => WORKTREE_BRANCH.test(n))) return 'agents may only delete their own merged worktree-* branches'
+    }
+  }
+  if (sub === 'checkout') {
+    if (shortFlag('f') || has('--force', '-b', '-B', '--orphan', '--detach', '--ours', '--theirs')) return 'this form of git checkout is not allowed'
+    const dd = rest.indexOf('--')
+    if (dd < 0) return 'switching branches is not allowed; use git restore <path> to restore a file'
+    if (rest.slice(dd + 1).some(isBulkPath) || dd === rest.length - 1) return 'discarding changes in bulk is not allowed'
+  }
+  if (sub === 'restore') {
+    const paths = rest.filter(x => !x.startsWith('-'))
+    if (!paths.length || paths.some(isBulkPath)) return 'discarding changes in bulk is not allowed'
+  }
+  if (sub === 'commit' && (has('--amend', '--no-verify') || shortFlag('n'))) return 'amending commits or skipping hooks is not allowed'
+  if (rest.includes('--no-verify')) return 'skipping git hooks is not allowed'
+
+  if (sub === 'push') return publishBlocker(ctx, ['git', 'push', ...rest], globals)
+
+  if (ctx.readOnly) {
+    if (GIT_READ.has(sub)) return ''
+    if (sub === 'branch' && rest.every(x => x.startsWith('-') || x === 'HEAD')) return ''
+    if (sub === 'config' || sub === 'remote' || (sub === 'worktree' && rest[0] === 'list')) return ''
+    return `the ${ctx.role} is read-only and cannot run git ${sub}`
+  }
+
+  if (['commit', 'merge', 'revert', 'cherry-pick', 'am', 'apply', 'pull'].includes(sub)) {
+    if (redirected) return `git ${sub} with -C, --git-dir or --work-tree is not allowed`
+    if (sub === 'pull') return 'git pull is not allowed'
+    return commitBlocker(ctx.cwd, ctx)
+  }
+  return ''
+}
+
+function isBulkPath(p) {
+  return ['.', './', ':/', '*', ':(top)', '/'].includes(p) || p === '..' || p.startsWith(':/')
+}
+
+// Commits never land on the user's base or default branch.
+function commitBlocker(cwd, ctx) {
+  const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], cwd, { allowFail: true })
+  if (!branch) return 'HEAD is detached'
+  const run = activeRun(cwd, ctx)
+  if (run && run.repo.runBranch === branch) return ''
+  if (WORKTREE_BRANCH.test(branch)) return ''
+  const protectedBranches = new Set(PROTECTED_BRANCHES)
+  if (run && run.repo.baseBranch) protectedBranches.add(run.repo.baseBranch)
+  if (protectedBranches.has(branch)) return `areteloop agents do not commit on ${branch}`
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// Publishing: only the shipper, only in pr mode, only the run branch, only after a PASS
+// that no later code change has invalidated.
+// ---------------------------------------------------------------------------
+
+function publishBlocker(ctx, words, globals) {
+  if (ctx.role !== 'shipper') return `only the shipper may push or open pull requests, not the ${ctx.role}`
+  if (globals && globals.length) return 'publishing with git global options is not allowed'
+  const run = activeRun(ctx.cwd, ctx)
+  if (!run) return 'no active areteloop run'
+  if (run.mode !== 'pr') return `run ${run.runId} is in ${run.mode} mode; publishing needs --mode pr`
+  const verdict = passVerdict(ctx.cwd, run)
+  if (verdict) return verdict
+  if (words[0] === 'git') {
+    const branch = run.repo.runBranch
+    const rest = words.slice(2).filter(x => x !== '-u' && x !== '--set-upstream')
+    if (rest.length !== 2 || rest[0] !== 'origin' || (rest[1] !== branch && rest[1] !== `refs/heads/${branch}`)) {
+      return `push exactly the run branch: git push -u origin ${branch}`
+    }
+  }
+  return ''
+}
+
+function passVerdict(cwd, run) {
+  const root = mainRoot(cwd)
+  const events = readJSONL(join(runDir(root, run.runId), 'events.jsonl'))
+  let lastJudge = -1
+  let lastChange = -1
+  events.forEach((e, idx) => {
+    if (e.role === 'judge') lastJudge = idx
+    if (e.role === 'builder' || e.role === 'simplifier') lastChange = idx
+  })
+  if (lastJudge < 0 || events[lastJudge].output.verdict !== 'PASS') return 'the latest judge verdict is not PASS'
+  if (lastChange > lastJudge) return 'code changed after the last PASS verdict'
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// gh: a short allowlist
+// ---------------------------------------------------------------------------
+
+function checkGh(a, ctx) {
+  let k = 0
+  let repoFlag = false
+  while (k < a.length && a[k].startsWith('-')) {
+    if (['-R', '--repo', '--hostname'].includes(a[k])) { repoFlag = true; k += 2; continue }
+    if (a[k] === '--version' || a[k] === '--help') return ''
+    if (/^--(repo|hostname)=/.test(a[k])) { repoFlag = true; k++; continue }
+    k++
+  }
+  const [group, action] = [a[k], a[k + 1]]
+  const rest = a.slice(k + 2)
+  if (group === 'version' || (group === 'auth' && action === 'status')) return ''
+  if (group === 'pr' && ['view', 'list', 'status', 'diff', 'checks'].includes(action)) return ''
+  if (group === 'repo' && action === 'view') return ''
+  if (group === 'pr' && (action === 'create' || action === 'new')) {
+    if (repoFlag) return 'opening pull requests in another repository is not allowed'
+    const why = publishBlocker(ctx, ['gh', 'pr', 'create', ...rest], [])
+    if (why) return why
+    if (!rest.some(x => x === '--draft' || x === '-d')) return 'pull requests must be opened as drafts (--draft)'
+    const run = activeRun(ctx.cwd, ctx)
+    const head = valueOf(rest, '--head', '-H')
+    if (head !== undefined && head !== run.repo.runBranch) return `the pull request head must be ${run.repo.runBranch}`
+    if (rest.includes('--web') || rest.includes('-w')) return 'opening a browser is not allowed'
+    return ''
+  }
+  return `gh ${[group, action].filter(Boolean).join(' ')} is not allowed for areteloop agents`
+}
+
+function valueOf(args, ...names) {
+  for (let k = 0; k < args.length; k++) {
+    for (const n of names) {
+      if (args[k] === n) return args[k + 1]
+      if (args[k].startsWith(n + '=')) return args[k].slice(n.length + 1)
+    }
+  }
+  return undefined
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function touchesState(p) {
+  return /(^|\/)\.areteloop(\/|$)/.test(String(p))
+}
+
+function activeRun(cwd, ctx) {
+  if (ctx.run !== undefined) return ctx.run
+  ctx.run = null
+  const root = mainRoot(cwd)
+  if (!root) return null
+  const p = join(root, STATE_DIR, 'current')
+  if (!existsSync(p)) return null
+  const id = readFileSync(p, 'utf8').trim()
+  if (!SAFE_ID.test(id)) return null
+  ctx.run = readJSON(join(runDir(root, id), 'run.json'))
+  return ctx.run
+}
+
+export function deny(reason) {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
+}

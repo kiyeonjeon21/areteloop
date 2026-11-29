@@ -117,7 +117,13 @@ export function ensureExcluded(root) {
 // ---------------------------------------------------------------------------
 
 const SECRET_PATTERNS = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED PRIVATE KEY]'],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[REDACTED PRIVATE KEY]'],
+  [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, '[REDACTED]'],
+  [/\bAIza[0-9A-Za-z_-]{30,}/g, '[REDACTED]'],
+  [/\bglpat-[A-Za-z0-9_-]{16,}/g, '[REDACTED]'],
+  [/\bnpm_[A-Za-z0-9]{30,}/g, '[REDACTED]'],
+  [/\bhf_[A-Za-z0-9]{30,}/g, '[REDACTED]'],
+  [/(\bBasic\s+)[A-Za-z0-9+/=]{12,}/g, '$1[REDACTED]'],
   [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, '[REDACTED]'],
   [/\bsk-[A-Za-z0-9_-]{20,}/g, '[REDACTED]'],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[REDACTED]'],
@@ -126,7 +132,7 @@ const SECRET_PATTERNS = [
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[REDACTED]'],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED JWT]'],
   [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[REDACTED]'],
-  [/(\b[A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*\s*[:=]\s*["']?)[^\s"',;]{6,}/gi, '$1[REDACTED]'],
+  [/(\b[A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)[^\s"',;}]{6,}/gi, '$1[REDACTED]'],
   [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, '$1[REDACTED]@'],
 ]
 

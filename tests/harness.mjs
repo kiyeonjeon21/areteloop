@@ -18,7 +18,7 @@ export function loadScript(path = SCRIPT_PATH) {
 export function validate(schema, value, path = '$') {
   const errors = []
   const check = (s, v, p) => {
-    if (s.const !== undefined && v !== s.const) errors.push(`${p}: expected const ${JSON.stringify(s.const)}`)
+    if (s.const !== undefined && JSON.stringify(v) !== JSON.stringify(s.const)) errors.push(`${p}: expected const ${JSON.stringify(s.const)}`)
     if (s.enum && !s.enum.includes(v)) errors.push(`${p}: ${JSON.stringify(v)} not in enum`)
     switch (s.type) {
       case 'object':

@@ -83,10 +83,22 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-- 68 deterministic tests: workflow scenarios with mocked agents (every mock output is validated against the real schema), the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
+With Claude Code 2.1.332 on macOS, 2026-11-29:
+
+- Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
 - `claude plugin validate --strict .` passes.
-- Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, from a local clone in an isolated Claude Code configuration.
-- Real end-to-end runs with Claude Code 2.1.332 on small Node.js sample projects. Results are listed in the [changelog notes for v0.1.0](docs/USAGE.md#reading-results) and in the release description.
+- Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
+- Installed from a local marketplace at local scope (not `--plugin-dir`), `/areteloop:plan` ran its workflow and agents, and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
+- Real end-to-end runs on small Node.js sample projects:
+
+| Run | Scenario | Outcome |
+|---|---|---|
+| 1 | `slugify` helper, local mode | Built, tests, review and simplify passed. The judge failed it for a commit trailer that the user's CLAUDE.md forbids, and the builder refused to rewrite history. Stopped with `build_failed`, nothing shipped. This led to the fixes in commit-convention handling. |
+| 2 | Two independent helpers, `pr` mode, local bare `origin` | Two builders ran in parallel worktrees and were merged one at a time. All checks passed and the judge said PASS. The guard allowed the shipper to push the run branch. `gh pr create` failed because the remote is not GitHub. This exposed a status bug, now fixed (`pr_not_created`). |
+| 3 | Requirement that needs an unreachable host | The definer detected it and stopped with `needs_clarification` before any change. |
+| 4 | `/areteloop:resume` of run 3 in a new session, with answers | The spec was rebuilt from evidence with the answers, then planned, built and tested. The required live check failed with exit 1, and the builder could not fix it. Stopped with `build_failed`, nothing shipped. |
+
+Each run cost about $0.6 to $2.1 as reported by `claude -p`.
 
 ## Limitations
 
