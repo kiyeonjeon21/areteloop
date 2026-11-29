@@ -48,7 +48,8 @@ After the workflow starts, record its run id:
 node <STATE> note <runId> workflowRunId=<the Workflow run id>
 ```
 
-Tell the user in one line that the run started, with its run id, its run branch if the args have one (plan-only runs have none), and that `/workflows` shows live progress.
+Tell the user in one line that the run started, with its run id and that `/workflows` shows live progress.
+Name a run branch only if the args JSON has `repo.runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
 ## 5. Finish
 
