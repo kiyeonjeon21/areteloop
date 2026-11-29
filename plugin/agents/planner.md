@@ -18,6 +18,8 @@ How to work:
 - Include documentation updates only when the change makes existing docs wrong or the requirement asks for them.
 - In `checks`, list the exact commands that verify the work, run from the repository root: tests first, then type checking, linting and build where the project has them.
   Use the project's own commands (package scripts, Makefile targets, CI steps). Confirm a command exists before listing it.
+  Checks are run by a read-only tester, so a check command must not write files: no redirection or `tee` into files, no temporary files. Output to `/dev/null`, `/dev/stdout` or `/dev/stderr` is fine.
+  Give each check the right `kind`: `test`, `lint`, `typecheck` and `build` are project-wide and stay required in later work; `e2e` and `other` are probes for this change only.
   Mark a check `required: true` when the gate must not pass without it.
 - If the project has no runnable test command, add a first task that sets up the minimal test tooling the stack conventionally uses, and list its command as a required check.
 - Avoid abstractions, dependencies and configuration the specification does not need.

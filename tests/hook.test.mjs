@@ -252,3 +252,13 @@ test('recording the workflow report finalizes the run without any later command'
     assert.equal(readFileSync(join(dir, 'results.jsonl'), 'utf8').trim().split('\n').length, 1, 'finalizing twice changes nothing')
   } finally { r.cleanup() }
 })
+
+test('read-only roles may pipe through tee or redirect to terminal streams, never into files', () => {
+  // Found in a real roadmap run: a planned check used `tee /dev/stderr`, and blocking it made the tester improvise.
+  for (const c of ["node --test 2>&1 | tee /dev/stderr | grep -Eq '^. pass [1-9]'", 'npm test > /dev/stdout', 'npm test 2> /dev/stderr', 'npm test | tee /dev/null', 'echo x >&2', 'npm test 1>/dev/fd/2']) {
+    assert.equal(bash('tester', c), null, c)
+  }
+  for (const c of ['npm test | tee out.log', 'npm test | tee /dev/stderr out.log', 'npm test > /dev/sda', 'tee -a notes.txt < x', 'npm test > ./dev/stdout']) {
+    assert.ok(denied(bash('tester', c)), c)
+  }
+})

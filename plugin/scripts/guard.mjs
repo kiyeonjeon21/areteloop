@@ -271,7 +271,7 @@ function checkSegment(seg, ctx, depth) {
   if (ctx.readOnly) {
     for (const r of seg.redirs) {
       const writes = ['>', '>>', '>|', '&>'].includes(r.op)
-      if (writes && r.target !== '/dev/null') return `the ${ctx.role} is read-only and cannot redirect output into files`
+      if (writes && !isStreamDevice(r.target)) return `the ${ctx.role} is read-only and cannot redirect output into files`
     }
   }
 
@@ -304,6 +304,8 @@ function checkSegment(seg, ctx, depth) {
   }
 
   if (ctx.readOnly) {
+    // tee only to the terminal streams writes no file, so verification pipelines may use it.
+    if (prog === 'tee' && a.filter(x => !x.startsWith('-')).every(isStreamDevice)) return ''
     if (['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'patch', 'rsync', 'chmod', 'chown', 'touch'].includes(prog)) {
       return `the ${ctx.role} is read-only and cannot run ${prog}`
     }
@@ -407,6 +409,11 @@ function checkGit(args, ctx) {
     return commitBlocker(ctx.cwd, ctx)
   }
   return ''
+}
+
+// Output streams that are not files: discarding output or writing to the terminal.
+function isStreamDevice(p) {
+  return /^\/dev\/(null|stdout|stderr|tty|fd\/[0-9]+)$/.test(String(p))
 }
 
 function isBulkPath(p) {
