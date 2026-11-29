@@ -87,7 +87,7 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 - Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20.20.2 and git 2.39.5, the oldest supported Node.js.
-- `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing.
+- `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
 - Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`, then `/plugin install areteloop@areteloop`): the installed copy holds only the plugin, pinned to the pushed commit. That copy ran `/areteloop:plan` and stored its result, and uninstalling left the user configuration as it was.
 - Installed from a local clone's root marketplace at local scope (not `--plugin-dir`), the plugin ran its workflow and agents and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
@@ -120,6 +120,11 @@ Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 - No wall-clock timeout inside the workflow (the runtime offers none); limits are iterations, agent invocations and the token budget. Use an outer timeout for headless runs.
 - Cost and token usage are not recorded per run, because the workflow runtime does not expose them. `claude -p --output-format json` reports the session total.
 - End-to-end runs were on macOS; on Linux only the deterministic tests were run.
+
+## Distribution
+
+areteloop is distributed through this repository's own marketplace (see Install).
+It is not in Anthropic's plugin directory: the directory accepts workflows, hooks and scripts only from Verified organizations, and areteloop depends on all three.
 
 ## Development
 

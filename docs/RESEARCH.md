@@ -43,6 +43,7 @@ The spike scripts are not part of this repository; their results are recorded be
 - **docs** Version resolution: the manifest `version` wins; without one, the git commit SHA is the version. A pinned `version` keeps users on the cached copy until the string changes.
 - **docs** Auto-update is on by default only for `claude-plugins-official`; third-party marketplaces default to off.
 - **docs** `${CLAUDE_PLUGIN_ROOT}` changes on every update, so state must not live there. `${CLAUDE_PLUGIN_DATA}` survives updates.
+- **verified** The directory portal's validator (2026-11-30) refuses, from organizations that are not Verified: workflow scripts, hooks of any type, script files (anything but Markdown, text, JSON, YAML and images), inline shell in skills, and `allowed-tools` beyond Read, Grep, Glob and LS. areteloop depends on all of these, so it cannot be listed in the directory unless the submitting organization is Verified. `claude plugin validate --profile directory` does not report these rules.
 - **docs** `claude-plugins-official` does not take submissions. Public listing goes through the plugin directory portal at claude.ai/directory/manage, which requires a paid plan, a GitHub repository, and `claude plugin validate --strict` passing. The portal applies extra rules (README, license, icon) that `validate` reports under its directory profile.
 
 ## Native workflows
