@@ -2,10 +2,19 @@
   "name": "areteloop",
   "version": "0.1.0",
   "description": "Autonomous software engineering loop for Claude Code: define, plan, build, test, review, simplify and ship, orchestrated by a native workflow with an independent quality gate.",
-  "author": { "name": "Kiyeon Jeon", "url": "https://github.com/kiyeonjeon21" },
+  "author": {
+    "name": "Kiyeon Jeon",
+    "url": "https://github.com/kiyeonjeon21"
+  },
   "homepage": "https://github.com/kiyeonjeon21/areteloop",
   "repository": "https://github.com/kiyeonjeon21/areteloop",
   "license": "MIT",
-  "keywords": ["workflow", "agents", "quality-gate", "code-review", "testing", "automation"],
-  "engines": { "claude-code": ">=2.1.323" }
+  "keywords": [
+    "workflow",
+    "agents",
+    "quality-gate",
+    "code-review",
+    "testing",
+    "automation"
+  ]
 }
