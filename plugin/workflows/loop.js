@@ -926,8 +926,17 @@ function summarize() {
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}`) : [],
     findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],
-    verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${S.lastJudge.rationale.slice(0, 600)}` : '',
+    verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${clip(S.lastJudge.rationale, 600)}` : '',
   }
+}
+
+// Shortens text at a sentence boundary and says so, instead of cutting a sentence in half.
+function clip(text, max) {
+  const t = String(text || '').trim()
+  if (t.length <= max) return t
+  const cut = t.slice(0, max)
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'))
+  return (end > max / 3 ? cut.slice(0, end + 1) : cut.trimEnd() + '...') + ' (shortened; the full text is in the run evidence)'
 }
 
 function nextSteps(status, reason) {

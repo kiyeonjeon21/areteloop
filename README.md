@@ -106,13 +106,14 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 | 9 | Final headless run on the final code: `kebabCase` helper, local mode | Passed the gate in one iteration for $1.52. The recorder's report was recorded and the hook finalized the run with no command from the main session. The commit had no co-author trailer and nothing was written to the working tree outside the change. |
 
-Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 9 used the hardened guard, and run 9 used the final code.
+| 10 | `pr` mode against a private GitHub repository | Passed the gate in one iteration for $1.59. The shipper pushed the run branch and opened a real draft pull request against `main`, whose body lists every acceptance criterion with its command and exit code. The single commit had no co-author trailer. |
+
+Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 to 10 used the hardened guard, and runs 9 and 10 used the final code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
 ## Limitations
 
 - Installing from GitHub (`kiyeonjeon21/areteloop`) has not been tested before the first push; the same files were installed from a local clone.
-- A real GitHub draft pull request has not been opened yet: `pr` mode was tested up to the push, against a local remote.
 - In the default permission mode, every command an agent runs asks for your approval (a plan run asked twice, a full run about twenty times). The prompts come from the workflow and are labelled so; areteloop's own steps do not ask.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.
 - Agents follow your permission mode, so in the default mode you approve their edits and commands. Use `acceptEdits` or auto mode, or allow your test commands, for an unattended run.

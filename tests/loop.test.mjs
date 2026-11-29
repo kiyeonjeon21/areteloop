@@ -529,3 +529,10 @@ test('the returned result is compact and says whether it was recorded', async ()
   const failed = await runLoop(baseArgs({ mode: 'plan' }), happy({ recorder: null }))
   assert.equal(failed.result.recorded, false)
 })
+
+test('a long judge rationale is shortened at a sentence boundary', async () => {
+  const long = 'First sentence is fine. '.repeat(40) + 'Tail.'
+  const { result } = await runLoop(baseArgs(), happy({ judge: verdict('PASS', { rationale: long }) }))
+  assert.match(result.summary.verdict, /^PASS: First sentence is fine\..*fine\. \(shortened; the full text is in the run evidence\)$/)
+  assert.ok(result.summary.verdict.length < 700)
+})

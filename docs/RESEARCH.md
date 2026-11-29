@@ -131,6 +131,7 @@ areteloop's differentiators:
 - **verified** A skill's `allowed-tools` apply only while the skill's turn runs. A command run after a workflow's completion notification, in a later turn, asks for permission again in the default mode. areteloop therefore finalizes runs in its hook and needs no later command.
 - **verified** Claude Code's safety check asks for approval of a heredoc containing JSON ("brace with quote character") even when `allowed-tools` matches the command. areteloop passes the user's raw arguments as plain text and parses them in its script.
 - **verified** The workflow completion notice shown to the main session HTML-escapes `>` and `&`. The workflow's own data, the agents' prompts and the recorded evidence are not affected.
+- **verified** In `pr` mode against a private GitHub repository, the guard allowed the shipper's exact run-branch push and `gh pr create --draft`, and a real draft pull request was opened.
 - **verified** The interactive flow works: the skill prepares the run, the workflow runs in the background with a footer progress bar, and the main session stores the result when the notification arrives.
 
 ## Unverified
@@ -140,4 +141,3 @@ areteloop's differentiators:
 - `resumeFromRunId` with a plugin workflow name. areteloop's resume does not depend on it.
 - Windows and Linux. Scripts use Node.js and git only, but only macOS was tested.
 - Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`) before the repository is pushed.
-- Opening a real draft pull request on GitHub: the `pr` mode runs pushed to a local bare `origin`, where `gh pr create` cannot work.
