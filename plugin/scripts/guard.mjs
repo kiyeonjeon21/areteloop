@@ -82,8 +82,7 @@ export function lex(input) {
     if (c === "'") {
       const end = s.indexOf("'", i + 1)
       if (end < 0) throw new Error('unterminated quote')
-      add(s.slice(i + 1, end) || '')
-      if (!word) word = { text: '', dynamic: false }
+      add(s.slice(i + 1, end))
       i = end + 1
       continue
     }
@@ -285,8 +284,7 @@ function checkSegment(seg, ctx, depth) {
   if (SHELLS.has(prog)) {
     const ci = a.findIndex(x => /^-[a-z]*c[a-z]*$/.test(x))
     if (ci >= 0 && a[ci + 1] !== undefined) return checkCommand(a[ci + 1], ctx, depth + 1)
-    if (a.length === 0 || a[0].startsWith('-')) return ''
-    return '' // running a script file: its contents are not analyzed (documented limitation)
+    return '' // running a script file or stdin: its contents are not analyzed (documented limitation)
   }
   if (prog === 'eval') return checkCommand(a.join(' '), ctx, depth + 1)
   if (prog === 'sudo' || prog === 'doas' || prog === 'su') return 'privilege escalation is not allowed'

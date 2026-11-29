@@ -60,10 +60,6 @@ function defaultBranch(root) {
   return null
 }
 
-function ghAuthOk(root) {
-  return commandOk('gh', ['auth', 'status'], root)
-}
-
 function readCurrent(root) {
   const p = join(root, STATE_DIR, 'current')
   if (!existsSync(p)) return null
@@ -224,13 +220,12 @@ function resumeRun(input, facts, config) {
 }
 
 function workflowArgs(run, phase, facts, extra) {
-  const mode = run.mode
   return {
     runId: run.runId,
     requirement: run.requirement,
     clarifications: run.clarifications || undefined,
-    mode,
-    phase: phase === 'resume' ? 'all' : phase,
+    mode: run.mode,
+    phase,
     limits: run.limits,
     models: run.models,
     repo: {
@@ -241,7 +236,7 @@ function workflowArgs(run, phase, facts, extra) {
       runBranch: run.repo.runBranch || undefined,
       clean: facts.clean,
       hasRemote: facts.hasRemote,
-      ghAuth: mode === 'pr' ? ghAuthOk(run.repo.root) : false,
+      ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
     },
     ...extra,
   }

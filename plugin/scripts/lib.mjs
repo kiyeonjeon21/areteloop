@@ -49,7 +49,7 @@ export function dirtyFiles(root) {
     .split('\n')
     .filter(Boolean)
     .map(l => l.slice(3))
-    .filter(p => !OWN_PATHS.some(own => p.startsWith(own) || p.replace(/^"|"$/g, '').startsWith(own)))
+    .filter(p => !OWN_PATHS.some(own => p.replace(/^"|"$/g, '').startsWith(own)))
 }
 
 export function runsDir(root) {

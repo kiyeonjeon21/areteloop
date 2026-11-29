@@ -42,7 +42,7 @@ const str = { type: 'string' }
 const strs = { type: 'array', items: str }
 const bool = { type: 'boolean' }
 const int = { type: 'integer' }
-const obj = (properties, required) => ({ type: 'object', properties, required: required || Object.keys(properties) })
+const obj = properties => ({ type: 'object', properties, required: Object.keys(properties) })
 
 const SPEC = obj({
   summary: str,
@@ -632,8 +632,10 @@ function remediationTasks(ev, blocking, judge, it) {
     for (const fix of judge.requiredFixes) {
       tasks.push({ id: next(), title: fix.title, description: fix.details, files: fix.files, dependsOn: [], acceptanceCriteria: [] })
     }
-    for (const c of judge.criteria.filter(x => x.status !== 'met')) {
-      if (!judge.requiredFixes.length) tasks.push({ id: next(), title: `Satisfy acceptance criterion ${c.id}`, description: c.evidence, files: [], dependsOn: [], acceptanceCriteria: [c.id] })
+    if (!judge.requiredFixes.length) {
+      for (const c of judge.criteria.filter(x => x.status !== 'met')) {
+        tasks.push({ id: next(), title: `Satisfy acceptance criterion ${c.id}`, description: c.evidence, files: [], dependsOn: [], acceptanceCriteria: [c.id] })
+      }
     }
     for (const u of judge.unrelatedChanges) {
       tasks.push({ id: next(), title: 'Remove an unrelated change', description: `Revert this change, which no task or criterion justifies: ${u}`, files: [], dependsOn: [], acceptanceCriteria: [] })
@@ -950,7 +952,7 @@ function validateArgs(a) {
   const phase = a.phase || 'all'
   if (!PHASES.includes(phase)) p.push(`phase must be one of ${PHASES.join(', ')}`)
   if (['all', 'define'].includes(phase) && !a.spec && (typeof a.requirement !== 'string' || !a.requirement.trim())) p.push('requirement is required')
-  if (['build'].includes(phase) && (!a.spec || !a.plan)) p.push('phase build needs spec and plan')
+  if (phase === 'build' && (!a.spec || !a.plan)) p.push('phase build needs spec and plan')
   const r = a.repo
   if (!r || typeof r !== 'object') {
     p.push('repo is required')
