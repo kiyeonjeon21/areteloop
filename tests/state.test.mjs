@@ -494,3 +494,18 @@ test('status labels the latest verification and never shows a stale reason while
     assert.match(text, /Latest verification \(milestone M2, baseline before changes\):/)
   } finally { r.cleanup() }
 })
+
+test('resume args stay small: baselines carry no output excerpts and the JSON is compact', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'baseline', iteration: 0, output: { headSha: 'abc', workingTreeClean: true, notes: 'long notes', checks: [{ name: 'c', command: 'npm test', exitCode: 1, status: 'failed', failures: [{ id: 'f1', message: 'long message' }], outputExcerpt: 'x'.repeat(5000) }] } })
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.baseline.checks[0].outputExcerpt, '')
+    assert.deepEqual(res.baseline.checks[0].failures, [{ id: 'f1', message: '' }])
+    const out = execFileSync('node', [STATE, 'prepare', 'resume'], { cwd: r.dir, input: '', encoding: 'utf8', env })
+    assert.equal(out.trim().split('\n').length, 1, 'one line of JSON')
+  } finally { r.cleanup() }
+})

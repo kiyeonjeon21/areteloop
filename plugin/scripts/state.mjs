@@ -382,6 +382,17 @@ function resumeRun(input, facts, config) {
   return workflowArgs(run, 'all', inspect(root), loopResume(events(root, id)))
 }
 
+// The model copies these args into the Workflow call, so they carry only what the workflow
+// uses: a baseline needs check names, statuses, exit codes and failure ids, not output excerpts.
+function slimTest(t) {
+  return {
+    headSha: t.headSha,
+    workingTreeClean: t.workingTreeClean,
+    notes: '',
+    checks: (t.checks || []).map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: (c.failures || []).map(f => ({ id: f.id, message: '' })), outputExcerpt: '' })),
+  }
+}
+
 // What one loop already did, derived from its recorded events, so a resume repeats nothing.
 function loopResume(evs) {
   const latest = (role, where = () => true) => {
@@ -395,7 +406,7 @@ function loopResume(evs) {
   if (!plan) return extra
   extra.plan = plan
   const baseline = latest('tester', e => e.phase === 'baseline')
-  if (baseline) extra.baseline = baseline
+  if (baseline) extra.baseline = slimTest(baseline)
   const since = afterLastPlan(evs)
   extra.completedTaskIds = completedFrom(since)
   if (since.some(e => e.role === 'simplifier')) extra.simplifyDone = true
@@ -719,7 +730,8 @@ function main(argv) {
       return readFileSync(fileURLToPath(new URL('../references/procedure.md', import.meta.url)), 'utf8').trimEnd()
     case 'prepare':
       if (!PHASES.includes(rest[0])) throw new UserError(`prepare needs a phase: ${PHASES.join(', ')}.`)
-      return JSON.stringify(prepare(parseUserArgs(rest[0], readStdin()), cwd), null, 2)
+      // Compact on purpose: the model passes this JSON to the Workflow tool unchanged.
+      return JSON.stringify(prepare(parseUserArgs(rest[0], readStdin()), cwd))
     case 'note':
       return note(rest[0], rest[1], cwd)
     case 'finish':
