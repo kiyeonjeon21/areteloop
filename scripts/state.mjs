@@ -293,7 +293,7 @@ function completedTasks(root, runId) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'ship', 'simplify', 'trace']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'ship', 'simplify', 'trace']
 
 export function finish(runId, result, cwd) {
   const root = mainRoot(cwd)

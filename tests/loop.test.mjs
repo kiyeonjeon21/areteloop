@@ -22,6 +22,22 @@ test('pr mode reports shipped and asks the shipper for a draft pull request', as
   assert.match(calls.at(-1).prompt, /draft pull request/)
 })
 
+test('pr mode without a created pull request is ready, not shipped', async () => {
+  const { result } = await runLoop(baseArgs({ mode: 'pr' }), happy({ shipper: shipped({ status: 'prepared', notes: 'gh: no GitHub remote' }) }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.terminationReason, 'pr_not_created')
+  assert.match(result.detail, /no GitHub remote/)
+  assert.match(result.nextSteps[0], /no pull request was opened/)
+  assert.equal(result.shipped, false)
+  assert.equal(result.gatePassed, true)
+})
+
+test('a failed ship stops without claiming success', async () => {
+  const { result } = await runLoop(baseArgs(), happy({ shipper: shipped({ status: 'failed', notes: 'dirty tree' }) }))
+  assert.equal(result.terminationReason, 'ship_failed')
+  assert.equal(result.shipped, false)
+})
+
 test('failed test followed by successful remediation', async () => {
   const { result, calls } = await runLoop(baseArgs(), happy({
     tester: [green(), red(), green()],

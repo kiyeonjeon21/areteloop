@@ -353,6 +353,9 @@ async function shipOnly() {
 async function finishWithShip(gate) {
   S.ship = await ship(gate)
   if (S.ship.status === 'failed') return report('stopped', 'ship_failed', S.ship.notes)
+  if (MODE === 'pr' && !(S.ship.status === 'shipped' && S.ship.prUrl)) {
+    return report('ready', 'pr_not_created', S.ship.notes)
+  }
   return report(MODE === 'pr' ? 'shipped' : 'ready', 'quality_gate_passed', '')
 }
 
@@ -833,7 +836,8 @@ function report(status, reason, detail, output) {
     phase: ONLY,
     terminationReason: reason,
     detail: detail || '',
-    shipped: status === 'shipped' || status === 'ready',
+    shipped: reason === 'quality_gate_passed',
+    gatePassed: !!(S.lastGate && S.lastGate.pass),
     iterations: S.iteration,
     agentCalls: S.agentCalls,
     modelFallbacks: S.modelFallbacks,
@@ -877,8 +881,9 @@ function nextSteps(status, reason) {
     revert_failed: [`Inspect ${REPO.runBranch} by hand: a simplification regression could not be reverted automatically.`],
     gate_failed: ['Fix the unresolved issues, then run /areteloop:ship again.'],
     ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged.'],
+    pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
   }
-  return steps[status] || steps[reason] || []
+  return steps[reason] || steps[status] || []
 }
 
 // ---------------------------------------------------------------------------

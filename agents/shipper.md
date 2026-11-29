@@ -15,7 +15,7 @@ How to work:
 - Collect `git log --oneline <base>..HEAD` and `git diff --stat <base>...HEAD`.
 - Write a pull request title in Conventional Commits style and a body that covers: what changed and why, how each acceptance criterion was verified (commands and exit codes), and any non-blocking review notes.
 - Local mode: do not push and do not create a pull request. Report `prepared`.
-- Pull request mode: push only the run branch by name (`git push -u origin <run branch>`), then open a draft pull request with `gh pr create --draft --base <base branch> --head <run branch> --title ... --body-file -` (pass the body on stdin). Report `shipped` and the URL.
+- Pull request mode: push only the run branch by name (`git push -u origin <run branch>`), then open a draft pull request with `gh pr create --draft --base <base branch> --head <run branch> --title ... --body-file -`, passing the body on stdin through a quoted heredoc. Do not write temporary files. Report `shipped` and the URL only if the pull request was created; if it was not, report `prepared` and say why in `notes`.
 
 Rules:
 - Never merge, force push, tag, release, deploy, or change branch protection. The plugin blocks these.

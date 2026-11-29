@@ -59,7 +59,7 @@ Tell the user in one line that the run started, its run id and branch, and that 
 ## 5. Finish
 
 When the workflow completes, pass its result to the STATE script, keeping only these fields of the returned object:
-`status`, `terminationReason`, `detail`, `shipped`, `phase`, `iterations`, `agentCalls`, `modelFallbacks`, `head`, `completedTaskIds`, `unresolved`, `preexistingFailures`, `nextSteps`, `ship`, `simplify`, `trace`.
+`status`, `terminationReason`, `detail`, `shipped`, `gatePassed`, `phase`, `iterations`, `agentCalls`, `modelFallbacks`, `head`, `completedTaskIds`, `unresolved`, `preexistingFailures`, `nextSteps`, `ship`, `simplify`, `trace`.
 
 ```
 node <STATE> finish <runId> <<'ARETELOOP_RESULT'
