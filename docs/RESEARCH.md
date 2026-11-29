@@ -126,6 +126,9 @@ areteloop's differentiators:
 - **verified** A `file://` git URL is not accepted as a marketplace source (`owner/repo`, `https://...` or a path are).
 - **verified** An isolated `CLAUDE_CONFIG_DIR` can install and remove plugins but is not logged in, so it cannot run models.
 
+- **verified** In an interactive session, Claude Code shows a diff of every working-tree file a Bash command changed, including excluded ones such as `.areteloop/`, but not files inside `.git/`. areteloop first kept state in `.areteloop/`, which flooded the conversation with its own state diffs, so state moved to `.git/areteloop/`.
+- **verified** The interactive flow works: the skill prepares the run, the workflow runs in the background with a footer progress bar, and the main session stores the result when the notification arrives.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
@@ -134,4 +137,4 @@ areteloop's differentiators:
 - Windows and Linux. Scripts use Node.js and git only, but only macOS was tested.
 - Installing from GitHub (`/plugin marketplace add kiyeonjeon21/areteloop`) before the repository is pushed.
 - Opening a real draft pull request on GitHub: the `pr` mode runs pushed to a local bare `origin`, where `gh pr create` cannot work.
-- Interactive (non-headless) sessions: all end-to-end runs used `claude -p`.
+- Interactive sessions in the default (manual) permission mode, where each agent command asks for approval: the interactive run used auto mode.

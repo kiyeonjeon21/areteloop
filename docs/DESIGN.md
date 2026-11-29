@@ -93,6 +93,14 @@ Keys: `mode`, `limits`, `models`. Unknown keys and out-of-range values are error
 **Why.** Reasonable defaults with no setup, team defaults in the repository, and one-off overrides.
 Plugin `userConfig` was not used: its values are not visible to the skill's scripts, and install never prompts for them.
 
+## State lives in the git directory
+
+**Choice.** Run state is written to `<git common dir>/areteloop/`, normally `.git/areteloop/`.
+
+**Why.** It is local to the repository and shared by its worktrees, it can never be committed, and it does not appear as a working-tree change. A first version used `.areteloop/` in the working tree: in interactive sessions, Claude Code showed a diff of every state file after each script call.
+
+**Rejected.** `${CLAUDE_PLUGIN_DATA}`: it is not in the Bash tool's environment, it is deleted on uninstall, and it separates the evidence from the repository it belongs to.
+
 ## Resume uses recorded evidence
 
 **Choice.** `/areteloop:resume` rebuilds workflow args from `events.jsonl`: the specification (unless it still had open questions), the plan, the baseline, tasks finished in the main tree, and the number of iterations used.

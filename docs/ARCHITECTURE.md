@@ -62,14 +62,16 @@ Every schema is extended with a `run` property whose `runId`, `phase` and `itera
 
 ## State
 
-Run state lives in the target repository under `.areteloop/runs/<run id>/`, which `state.mjs` adds to `.git/info/exclude` (never to the user's `.gitignore`).
+Run state lives in the target repository's git common directory, under `.git/areteloop/runs/<run id>/`.
+It is shared by every worktree, can never be committed, and does not show up as a file change in the working tree or in Claude Code's changed-files view.
+Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignore` is never touched.
 
 | File | Writer | Content |
 |---|---|---|
 | `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-phase start, end and duration |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
 | `results.jsonl`, `result.json` | `state.mjs` | workflow results, latest last |
-| `.areteloop/current` | `state.mjs` | the active run id, used by the guard |
+| `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
 
 All written content passes through secret redaction (`lib.mjs`).
 Evidence never depends on an agent writing a file: the `PostToolUse` hook on `StructuredOutput` records it.
@@ -92,7 +94,7 @@ Each Bash command is parsed by a small quote-aware lexer into segments, splittin
 Wrappers such as `env`, `command`, `xargs`, `timeout` and `nice` are resolved to the real program, `sh -c`, `bash -c` and `eval` are parsed recursively, and git global options such as `-C` and `-c` are skipped before reading the subcommand.
 A program or git subcommand that comes from a variable is denied.
 
-- Every role: no force push, `reset --hard`, `--soft` or `--merge`, `clean --force`, renaming, forcing or force-deleting branches, deleting any branch other than a `worktree-*` branch, branch switching, bulk checkout or restore, `stash`, `rebase` and other history rewriting, `--amend`, `--no-verify`, tags, git config or remote changes, `git pull`, worktree force removal, privilege escalation, package publishing, deployment tools, deleting the repository, home or root, permission bypass flags, and any access to `.areteloop/`.
+- Every role: no force push, `reset --hard`, `--soft` or `--merge`, `clean --force`, renaming, forcing or force-deleting branches, deleting any branch other than a `worktree-*` branch, branch switching, bulk checkout or restore, `stash`, `rebase` and other history rewriting, `--amend`, `--no-verify`, tags, git config or remote changes, `git pull`, worktree force removal, privilege escalation, package publishing, deployment tools, deleting the repository, home or root, permission bypass flags, any access to the run state, and Edit or Write inside `.git/`.
 - `gh` is an allowlist: `auth status`, `pr view`, `pr list`, `pr status`, `pr diff`, `pr checks`, `repo view`, and the gated `pr create`.
 - Read-only roles (definer, planner, tester, reviewer, judge, shipper): no Edit or Write tools, only read git subcommands (`status`, `diff`, `log`, `show`, `rev-parse` and similar), no output redirection into files, no file-changing utilities (`rm`, `mv`, `cp`, `tee`, `dd`, `touch`, `sed -i`, `find -delete` and others), and no dependency changes.
 - Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `-C`, `--git-dir` or `--work-tree`.

@@ -12,7 +12,7 @@ const env = { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent-areteloop-test' }
 process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
 
 function addEvent(root, runId, e) {
-  appendFileSync(join(root, '.areteloop', 'runs', runId, 'events.jsonl'), JSON.stringify(e) + '\n')
+  appendFileSync(join(root, '.git', 'areteloop', 'runs', runId, 'events.jsonl'), JSON.stringify(e) + '\n')
 }
 
 test('preflight reports facts and never fails outside a repository', () => {
@@ -31,8 +31,9 @@ test('a new run creates its own branch and excludes its state from git status', 
     assert.equal(args.repo.baseBranch, 'main')
     assert.equal(args.repo.clean, true)
     assert.equal(sh(r.dir, 'git', ['status', '--porcelain']), '')
-    assert.ok(existsSync(join(r.dir, '.areteloop', 'runs', args.runId, 'run.json')))
-    assert.match(readFileSync(join(r.dir, '.git', 'info', 'exclude'), 'utf8'), /^\.areteloop\/$/m)
+    assert.ok(existsSync(join(r.dir, '.git', 'areteloop', 'runs', args.runId, 'run.json')))
+    assert.ok(!existsSync(join(r.dir, '.areteloop')), 'no state in the working tree')
+    assert.match(readFileSync(join(r.dir, '.git', 'info', 'exclude'), 'utf8'), /^\.claude\/worktrees\/$/m)
   } finally { r.cleanup() }
 })
 
@@ -241,5 +242,32 @@ test('resume never overwrites the user\'s ignored files when switching branches'
     assert.equal(readFileSync(join(r.dir, 'config.local.json'), 'utf8'), 'user secret\n')
     assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), 'main')
     assert.ok(a.runId)
+  } finally { r.cleanup() }
+})
+
+test('resume of a plan-only run implements it on a new run branch', () => {
+  const r = tempRepo()
+  try {
+    const p = prepare({ phase: 'plan', requirement: 'Add sum' }, r.dir)
+    addEvent(r.dir, p.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, p.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [] } })
+    finish(p.runId, { status: 'planned', terminationReason: 'plan_only' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.runId, p.runId)
+    assert.equal(res.mode, 'local')
+    assert.equal(res.repo.runBranch, `areteloop/${p.runId}`)
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), res.repo.runBranch)
+    assert.ok(res.spec && res.plan)
+  } finally { r.cleanup() }
+})
+
+test('resume of a plan-only run refuses a dirty tree', () => {
+  const r = tempRepo()
+  try {
+    const p = prepare({ phase: 'plan', requirement: 'Add sum' }, r.dir)
+    finish(p.runId, { status: 'planned', terminationReason: 'plan_only' }, r.dir)
+    writeFileSync(join(r.dir, 'README.md'), 'edit\n')
+    assert.throws(() => prepare({ phase: 'resume' }, r.dir), /uncommitted/)
+    assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), 'main')
   } finally { r.cleanup() }
 })

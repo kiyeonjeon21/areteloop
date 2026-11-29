@@ -5,9 +5,8 @@
 // for read-only roles and a denylist of destructive operations for every role.
 // It only ever denies; the user's permission rules decide everything else.
 
-import { readFileSync, existsSync } from 'node:fs'
 import { join, basename } from 'node:path'
-import { git, mainRoot, runDir, readJSON, readJSONL, SAFE_ID, STATE_DIR } from './lib.mjs'
+import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
 export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper']
@@ -241,6 +240,7 @@ export function decide(input) {
     if (READ_ONLY_ROLES.includes(role)) return deny(`areteloop ${role} is read-only and cannot use ${tool}`)
     const path = String(ti.file_path || ti.notebook_path || '')
     if (touchesState(path)) return deny('areteloop run state is written only by the plugin')
+    if (/(^|\/)\.git(\/|$)/.test(path)) return deny('areteloop agents do not edit files inside .git')
     return null
   }
   if (tool !== 'Bash') return null
@@ -510,7 +510,7 @@ function valueOf(args, ...names) {
 // ---------------------------------------------------------------------------
 
 function touchesState(p) {
-  return /(^|\/)\.areteloop(\/|$)/.test(String(p))
+  return /(^|\/)\.git\/areteloop(\/|$)|(^|\/)areteloop\/(runs|current)(\/|$)/.test(String(p))
 }
 
 function activeRun(cwd, ctx) {
@@ -518,10 +518,8 @@ function activeRun(cwd, ctx) {
   ctx.run = null
   const root = mainRoot(cwd)
   if (!root) return null
-  const p = join(root, STATE_DIR, 'current')
-  if (!existsSync(p)) return null
-  const id = readFileSync(p, 'utf8').trim()
-  if (!SAFE_ID.test(id)) return null
+  const id = readCurrent(root)
+  if (!id) return null
   ctx.run = readJSON(join(runDir(root, id), 'run.json'))
   return ctx.run
 }

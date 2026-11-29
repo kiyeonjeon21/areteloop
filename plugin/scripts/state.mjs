@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// areteloop run state. The only writer of .areteloop/runs/<id>/run.json and result files.
+// areteloop run state. The only writer of <git dir>/areteloop/runs/<id>/run.json and result files.
 //
 //   state.mjs preflight                 inspect the repository (JSON, always exits 0)
 //   state.mjs prepare  < input.json     create or attach a run, print Workflow args (JSON)
@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, SAFE_ID, STATE_DIR,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume']
@@ -58,13 +58,6 @@ function defaultBranch(root) {
     if (git(['rev-parse', '--verify', '-q', `refs/heads/${b}`], root, { allowFail: true })) return b
   }
   return null
-}
-
-function readCurrent(root) {
-  const p = join(root, STATE_DIR, 'current')
-  if (!existsSync(p)) return null
-  const id = readFileSync(p, 'utf8').trim()
-  return SAFE_ID.test(id) ? id : null
 }
 
 function newRunId() {
@@ -197,7 +190,16 @@ function resumeRun(input, facts, config) {
   if (input.clarifications) {
     run.clarifications = [run.clarifications, redact(String(input.clarifications))].filter(Boolean).join('\n')
   }
+  // Resuming a plan-only run means implementing that plan, in the configured mode.
   if (input.flags && input.flags.mode) run.mode = input.flags.mode
+  else if (run.mode === 'plan') run.mode = config.mode === 'plan' ? 'local' : config.mode
+  if (run.mode !== 'plan' && !run.repo.runBranch) {
+    if (!facts.clean) throw dirty(facts)
+    run.repo.runBranch = `areteloop/${run.runId}`
+    run.repo.baseSha = facts.headSha
+    run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
+    git(['switch', '-c', run.repo.runBranch], root)
+  }
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   run.status = 'running'
@@ -261,7 +263,7 @@ function dirty(facts) {
 }
 
 function setCurrent(root, runId) {
-  writeFileSync(join(root, STATE_DIR, 'current'), runId + '\n')
+  writeFileSync(currentFile(root), runId + '\n')
 }
 
 // ---------------------------------------------------------------------------
@@ -331,7 +333,7 @@ export function finish(runId, result, cwd) {
   run.status = kept.status === 'done' ? 'idle' : kept.status
   run.terminationReason = kept.terminationReason
   writeJSON(join(dir, 'run.json'), run)
-  if (readCurrent(root) === runId) rmSync(join(root, STATE_DIR, 'current'), { force: true })
+  if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   return status(runId, cwd)
 }
 

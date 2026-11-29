@@ -10,9 +10,8 @@ export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper']
 export const MODES = ['plan', 'local', 'pr']
 export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8] }
-export const STATE_DIR = '.areteloop'
-// Paths areteloop itself creates; they never count as user changes.
-export const OWN_PATHS = ['.areteloop/', '.claude/worktrees/']
+// Paths areteloop itself creates in the working tree; they never count as user changes.
+export const OWN_PATHS = ['.claude/worktrees/']
 
 export function git(args, cwd, { allowFail = false, trim = true } = {}) {
   try {
@@ -52,8 +51,30 @@ export function dirtyFiles(root) {
     .filter(p => !OWN_PATHS.some(own => p.replace(/^"|"$/g, '').startsWith(own)))
 }
 
+// Run state lives in the repository's git directory, shared by all worktrees. It is never
+// part of the working tree, so it cannot be committed and does not show up as a file change.
+const stateDirs = new Map()
+export function stateDir(root) {
+  if (!stateDirs.has(root)) {
+    const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+    stateDirs.set(root, join(common, 'areteloop'))
+  }
+  return stateDirs.get(root)
+}
+
 export function runsDir(root) {
-  return join(root, STATE_DIR, 'runs')
+  return join(stateDir(root), 'runs')
+}
+
+export function currentFile(root) {
+  return join(stateDir(root), 'current')
+}
+
+export function readCurrent(root) {
+  const p = currentFile(root)
+  if (!existsSync(p)) return null
+  const id = readFileSync(p, 'utf8').trim()
+  return SAFE_ID.test(id) ? id : null
 }
 
 export function runDir(root, runId) {
@@ -109,7 +130,7 @@ export function ensureExcluded(root) {
   if (!missing.length) return
   mkdirSync(dirname(file), { recursive: true })
   const prefix = current && !current.endsWith('\n') ? '\n' : ''
-  appendFileSync(file, `${prefix}# areteloop run state and agent worktrees\n${missing.join('\n')}\n`)
+  appendFileSync(file, `${prefix}# areteloop agent worktrees\n${missing.join('\n')}\n`)
 }
 
 // ---------------------------------------------------------------------------

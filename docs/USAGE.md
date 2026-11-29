@@ -80,7 +80,8 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 
 - It refuses to start a code-changing phase on a dirty working tree. Commit or stash your changes first; areteloop never does either for you.
 - It creates `areteloop/<run id>` from your current HEAD and switches to it. Your original branch is untouched.
-- It keeps run state in `.areteloop/` and agent worktrees in `.claude/worktrees/`, and adds both to `.git/info/exclude`. Your `.gitignore` is not changed.
+- It keeps run state in `.git/areteloop/`, inside your git directory, so it never appears in your working tree or in commits.
+- Parallel builders use worktrees in `.claude/worktrees/`, which it adds to `.git/info/exclude`. Your `.gitignore` is not changed.
 - When the run ends you stay on the run branch. Return with `git switch <your branch>`.
 - It never merges, force-pushes, tags, releases or deploys.
 
@@ -129,7 +130,7 @@ The skill grants itself its own state script and the `areteloop:loop` workflow; 
 
 `/areteloop:status` prints the run's status, termination reason, latest verification commands with exit codes, judge verdicts, unresolved issues and next steps.
 `/areteloop:status --json` prints everything as JSON.
-The raw evidence is in `.areteloop/runs/<run id>/`:
+The raw evidence is in `.git/areteloop/runs/<run id>/` (the report prints the exact path):
 
 - `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
 - `events.jsonl`: every agent's validated output (specification, plan, test results with exit codes, review findings, judge verdicts), recorded by the plugin hook.

@@ -26,7 +26,7 @@ Everything else (docs, tests, tooling) stays out of what users install.
 
 - Keep the workflow's schemas, the harness fixtures in `tests/harness.mjs`, and the agents' instructions consistent. The harness validates every mock output against the real schema, so a schema change shows up as test failures.
 - User input reaches scripts only through quoted heredocs and is validated in code.
-- Never write run state anywhere but the target repository's `.areteloop/`, and never touch the user's `.gitignore`.
+- Never write run state anywhere but `<git common dir>/areteloop/` of the target repository (normally `.git/areteloop/`), and never touch the user's `.gitignore`.
 - Commits use Conventional Commits. `CHANGELOG.md` is generated with `git cliff --tag vX.Y.Z -o CHANGELOG.md`; never edit it by hand.
 - Bump `version` in `plugin/.claude-plugin/plugin.json` and `package.json` together; installed users only receive an update when it changes.
 

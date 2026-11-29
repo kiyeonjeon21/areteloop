@@ -56,7 +56,7 @@ No files are copied into your projects and no setup is needed.
 | `/areteloop:status`, `/areteloop:resume` | Run report; continue a stopped run from its evidence. |
 
 The default mode, `local`, commits on a new branch `areteloop/<run id>` and pushes nothing.
-Run state is kept in `.areteloop/` in your repository, excluded from git through `.git/info/exclude`.
+Run state and evidence are kept in your repository's git directory (`.git/areteloop/`), so they never appear as changes in your working tree.
 
 See [docs/USAGE.md](docs/USAGE.md) for flags, configuration, permissions, headless use and termination reasons.
 
@@ -86,7 +86,8 @@ A model that returns nothing is retried on the agent default, then on your sessi
 With Claude Code 2.1.332 on macOS, 2026-11-29:
 
 - Deterministic tests (`npm test`): every workflow scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, and run state against throwaway git repositories.
-- `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass.
+- The same tests pass on Linux (Debian, aarch64) with Node.js 20.20.2 and git 2.39.5, the oldest supported Node.js.
+- `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal from a local clone, in an isolated Claude Code configuration.
 - Installed from a local clone's root marketplace at local scope (not `--plugin-dir`), the plugin ran its workflow and agents and the hook recorded their outputs. Uninstalling left the user configuration as it was before.
 - Real end-to-end runs on small Node.js sample projects:
@@ -100,19 +101,21 @@ With Claude Code 2.1.332 on macOS, 2026-11-29:
 | 5 | `/areteloop:plan` from an installed copy | Define and plan ran from the installed plugin; no files changed. |
 | 6 | Final run after the guard rewrite: installed copy, two independent helpers, `pr` mode, local bare `origin` | Parallel worktree lanes were merged. The simplifier made a real change, verification re-ran, and the judge said PASS. The guard allowed only the exact run-branch push and denied no legitimate command. Ended `ready (pr_not_created)` because the remote is not GitHub. No commit carried a co-author trailer. |
 
-Runs 1 to 4 used the plugin before the guard was hardened after an independent review; run 6 used the final code.
+| 7 | Interactive session (tmux) in auto mode, `/areteloop:plan` | The skill, the background workflow with its progress bar, and the final report worked. Claude Code's changed-files view showed every write to `.areteloop/`, which led to moving run state into `.git/areteloop/`. |
+
+Runs 1 to 4 used the plugin before the guard was hardened after an independent review; runs 6 and 7 used the hardened guard.
 Each run cost about $0.6 to $2.1, as reported by `claude -p`.
 
 ## Limitations
 
 - Installing from GitHub (`kiyeonjeon21/areteloop`) has not been tested before the first push; the same files were installed from a local clone.
 - A real GitHub draft pull request has not been opened yet: `pr` mode was tested up to the push, against a local remote.
-- All end-to-end runs were headless (`claude -p`); interactive sessions were not exercised.
+- The interactive run used auto mode; the default mode, where each agent command asks for approval, has not been exercised end to end.
 - Shell command filtering in the guard is pattern-based and best-effort. Agent tool allowlists and your own permission rules are the primary controls.
 - Agents follow your permission mode, so in the default mode you approve their edits and commands. Use `acceptEdits` or auto mode, or allow your test commands, for an unattended run.
 - No wall-clock timeout inside the workflow (the runtime offers none); limits are iterations, agent invocations and the token budget. Use an outer timeout for headless runs.
 - Cost and token usage are not recorded per run, because the workflow runtime does not expose them. `claude -p --output-format json` reports the session total.
-- Tested on macOS only.
+- End-to-end runs were on macOS; on Linux only the deterministic tests were run.
 
 ## Development
 

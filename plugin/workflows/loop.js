@@ -894,7 +894,7 @@ function nextSteps(status, reason) {
   const steps = {
     ready: [`Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
-    planned: ['Review the plan, then run /areteloop:run with --mode local to implement it.'],
+    planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],

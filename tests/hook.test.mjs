@@ -72,10 +72,10 @@ function repoWithRun({ mode = 'pr', verdict = 'PASS', onRunBranch = true } = {})
   const runId = '20261129-000000-abcd'
   const runBranch = `areteloop/${runId}`
   if (onRunBranch) sh(r.dir, 'git', ['switch', '-qc', runBranch])
-  const dir = join(r.dir, '.areteloop', 'runs', runId)
+  const dir = join(r.dir, '.git', 'areteloop', 'runs', runId)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'run.json'), JSON.stringify({ runId, mode, repo: { root: r.dir, baseBranch: 'main', runBranch } }))
-  writeFileSync(join(r.dir, '.areteloop', 'current'), runId)
+  writeFileSync(join(r.dir, '.git', 'areteloop', 'current'), runId)
   if (verdict) writeFileSync(join(dir, 'events.jsonl'), JSON.stringify({ role: 'judge', phase: 'judge', iteration: 1, output: { verdict } }) + '\n')
   return { ...r, runId, runBranch, events: join(dir, 'events.jsonl') }
 }
@@ -216,9 +216,12 @@ test('publishing is denied when code changed after the last PASS', () => {
 
 test('no agent may touch run state', () => {
   for (const role of ['builder', 'simplifier']) {
-    assert.ok(denied(decide({ agent_type: `areteloop:${role}`, tool_name: 'Write', tool_input: { file_path: '/r/.areteloop/runs/x/events.jsonl' } })))
-    assert.ok(denied(bash(role, 'echo {} >> .areteloop/runs/x/events.jsonl')))
-    assert.ok(denied(bash(role, 'rm -rf .areteloop')))
+    assert.ok(denied(decide({ agent_type: `areteloop:${role}`, tool_name: 'Write', tool_input: { file_path: '/r/.git/areteloop/runs/x/events.jsonl' } })))
+    assert.ok(denied(decide({ agent_type: `areteloop:${role}`, tool_name: 'Edit', tool_input: { file_path: '/r/.git/hooks/pre-commit' } })))
+    assert.ok(denied(bash(role, 'echo {} >> .git/areteloop/runs/x/events.jsonl')))
+    assert.ok(denied(bash(role, 'echo {} >> "$(git rev-parse --git-common-dir)/areteloop/runs/x/events.jsonl"')))
+    assert.ok(denied(bash(role, 'cd .git && echo x > areteloop/current')))
+    assert.ok(denied(bash(role, 'rm -rf .git/areteloop')))
   }
 })
 
