@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, splitArgs, note, cleanupWorktrees } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, splitArgs, note, cleanupWorktrees, stop } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -404,7 +404,8 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     assert.equal(res.resumeMilestone.iterationsUsed, undefined)
     assert.match(res.repo.runBranch, /^areteloop\//, 'implementing the roadmap creates the run branch')
     const text = statusData(a.runId, r.dir).milestones
-    assert.deepEqual(text.map(m => m.state), ['passed', 'failed (max_iterations)', 'pending'])
+    // While the resume runs, M2 is being retried; its earlier failure is not its current state (issue #11).
+    assert.deepEqual(text.map(m => m.state), ['passed', 'retrying (last attempt: max_iterations)', 'pending'])
   } finally { r.cleanup() }
 })
 
@@ -510,7 +511,7 @@ test('resume args stay small: baselines carry no output excerpts and the JSON is
   } finally { r.cleanup() }
 })
 
-test('only run, roadmap, resume and status can be started from conversation, and only for areteloop', () => {
+test('only run, roadmap, resume, status and stop can be started from conversation, and only for areteloop', () => {
   const dir = fileURLToPath(new URL('../plugin/skills/', import.meta.url))
   const open = []
   for (const name of readdirSync(dir)) {
@@ -522,7 +523,7 @@ test('only run, roadmap, resume and status can be started from conversation, and
     assert.match(description, /areteloop/, name)
     if (name !== 'status') assert.match(description, /Never use it for a request that does not mention areteloop/, name)
   }
-  assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status'])
+  assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status', 'stop'])
 })
 
 test('build worktrees and worktree branches a run leaves behind are removed when it ends or resumes', () => {
@@ -571,5 +572,57 @@ test('build worktrees and worktree branches a run leaves behind are removed when
       assert.doesNotMatch(sh(r.dir, 'git', ['worktree', 'list']), /wf_cc33dd44/)
       assert.deepEqual(cleanupWorktrees(r.dir, a.runId), [])
     } finally { rmSync(mine, { recursive: true, force: true }) }
+  } finally { r.cleanup() }
+})
+
+test('a run whose workflow was stopped can be marked stopped, and resume closes an interrupted attempt', () => {
+  // Issue #11: after TaskStop, or when the session ended, status said "running" forever.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { at: new Date().toISOString(), role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    const out = execFileSync('node', [STATE, 'stop'], { cwd: r.dir, input: `${a.runId}\n`, encoding: 'utf8', env })
+    assert.match(out, /is marked stopped/)
+    assert.match(out, /^Status: stopped \(stopped_by_user\)$/m)
+    assert.match(out, /Run \/areteloop:resume to continue/)
+    const run = statusData(a.runId, r.dir).run
+    assert.equal(run.history[0].terminationReason, 'stopped_by_user')
+    assert.ok(run.history[0].endedAt)
+    assert.match(stop(a.runId, r.dir), /is not running/)
+    // A resume whose workflow then disappears is closed as interrupted by the next resume.
+    prepare({ phase: 'resume' }, r.dir)
+    const step = new Date(Date.now() + 1000).toISOString()
+    addEvent(r.dir, a.runId, { at: step, role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [] } })
+    prepare({ phase: 'resume' }, r.dir)
+    const h = statusData(a.runId, r.dir).run.history
+    assert.equal(h.length, 3)
+    assert.equal(h[1].terminationReason, 'interrupted')
+    assert.equal(h[1].endedAt, step, 'closed at its last recorded step')
+    assert.equal(h[2].endedAt, undefined)
+    assert.throws(() => stop('../x', r.dir), /Unknown run id/)
+  } finally { r.cleanup() }
+})
+
+test('status shows an earlier attempt\'s result as earlier, and warns when a running run has gone quiet', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', detail: 'Milestone M1 did not pass its quality gate', unresolved: ['check t failed'] }, r.dir)
+    let text = status(a.runId, r.dir)
+    assert.match(text, /^Detail: Milestone M1 did not pass/m)
+    prepare({ phase: 'resume' }, r.dir)
+    text = status(a.runId, r.dir)
+    assert.match(text, /^Status: running$/m)
+    assert.match(text, /^Current attempt: resume, started \d{4}-\d\d-\d\d \d\d:\d\d UTC, just now$/m)
+    assert.match(text, /^Previous attempt \(all\) ended stopped \(milestone_failed\); its details are no longer current\.$/m)
+    assert.doesNotMatch(text, /Detail:|Unresolved:|check t failed/)
+    assert.doesNotMatch(text, /Nothing has been recorded/)
+    // Two hours without a recorded step.
+    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    const run = JSON.parse(readFileSync(path, 'utf8'))
+    run.history.at(-1).startedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+    writeFileSync(path, JSON.stringify(run))
+    text = status(a.runId, r.dir)
+    assert.match(text, /Nothing has been recorded for 120 min\..*\/areteloop:stop/)
   } finally { r.cleanup() }
 })

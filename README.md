@@ -57,7 +57,7 @@ use areteloop to build a small todo CLI
 areteloop 상태 보여줘
 ```
 
-Claude starts `run`, `roadmap`, `resume` or `status` by itself, says in one line what it starts, and passes only the flags your words call for (a plan only, a pull request, or building without stopping).
+Claude starts `run`, `roadmap`, `resume`, `status` or `stop` by itself, says in one line what it starts, and passes only the flags your words call for (a plan only, a pull request, or building without stopping).
 Requests that do not mention areteloop never start it.
 
 The slash commands work too:
@@ -68,6 +68,7 @@ The slash commands work too:
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones and build them in order, each behind its own gate. |
 | `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its evidence, or build a plan-only run. |
 | `/areteloop:status` | Report of the active or latest run. |
+| `/areteloop:stop` | Mark a run stopped after its workflow was cancelled or the session ended, and remove its leftover worktrees. |
 | `/areteloop:define`, `/areteloop:plan` | Specification, or specification and plan, without changing code. |
 | `/areteloop:build` | Implement the latest plan. |
 | `/areteloop:test`, `/areteloop:review` | Verification report, or independent review, of the current branch. |
