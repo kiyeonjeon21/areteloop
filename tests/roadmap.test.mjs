@@ -159,11 +159,20 @@ test('a milestone without a run branch or on a dirty tree never starts', async (
 })
 
 test('invalid roadmap args dispatch nothing', async () => {
-  for (const bad of [undefined, { mode: 'local' }, roadmapArgs({ specPath: '../outside.md' }), roadmapArgs({ specPath: '/etc/passwd' }), roadmapArgs({ limits: { maxMilestones: 50 } })]) {
+  const otherRun = '/r/.git/areteloop/runs/20200101-000000-ffff/spec.md'
+  for (const bad of [undefined, { mode: 'local' }, roadmapArgs({ specPath: '../outside.md' }), roadmapArgs({ specPath: '/etc/passwd' }), roadmapArgs({ specPath: otherRun }), roadmapArgs({ limits: { maxMilestones: 50 } })]) {
     const { result, calls } = await runRoadmap(bad, milestoneResponders())
     assert.equal(result.terminationReason, 'invalid_args')
     assert.equal(calls.length, 0)
   }
+})
+
+test('the run\'s own copy of an outside specification is accepted and named to the agents', async () => {
+  const base = roadmapArgs({ auto: false })
+  const copy = `/r/.git/areteloop/runs/${base.runId}/spec.md`
+  const { result, calls } = await runRoadmap({ ...base, specPath: copy }, milestoneResponders())
+  assert.equal(result.terminationReason, 'roadmap_only')
+  assert.match(calls[0].prompt, new RegExp(`${copy}.*Read tool`))
 })
 
 // Invariant: the shipper runs only after the last milestone's PASS.

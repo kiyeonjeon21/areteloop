@@ -83,7 +83,7 @@ See [docs/USAGE.md](docs/USAGE.md) for flags, configuration, permissions, headle
 
 ### New projects and larger work
 
-Write what you want in a specification file, then let areteloop split it into milestones:
+Write what you want in a specification file (in the repository, or outside it, such as a Claude Code plan), then let areteloop split it into milestones:
 
 ```
 mkdir wordstat && cd wordstat            # with docs/SPEC.md written

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, splitArgs } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -292,13 +292,14 @@ test('every skill that injects the procedure does it through the state script, n
 
 test('raw arguments are parsed into requirement and flags by the script', () => {
   assert.deepEqual(parseUserArgs('all', '"Add a --json flag to export" --mode plan --max-iterations 3 --model builder=sonnet --model judge=opus'), {
-    phase: 'all', requirement: 'Add a --json flag to export', words: ['Add a --json flag to export'], flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
+    phase: 'all', requirement: 'Add a --json flag to export', flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
   })
   const rm = parseUserArgs('roadmap', 'docs/SPEC.md --auto --max-milestones 4')
   assert.equal(rm.auto, true)
   assert.equal(rm.flags.limits.maxMilestones, 4)
-  assert.deepEqual(rm.words, ['docs/SPEC.md'])
-  assert.throws(() => parseUserArgs('roadmap', 'x --auto=yes'), /Unknown option --auto/)
+  assert.equal(rm.requirement, 'docs/SPEC.md')
+  assert.equal(parseUserArgs('roadmap', '--auto --mode pr docs/SPEC.md').requirement, 'docs/SPEC.md')
+  assert.throws(() => parseUserArgs('roadmap', 'x --auto=yes'), /--auto takes no value/)
   assert.equal(parseUserArgs('all', "Don't break the API, add caching").requirement, "Don't break the API, add caching")
   assert.equal(parseUserArgs('all', 'Add x --max-parallel=2').flags.limits.maxParallel, 2)
   assert.equal(parseUserArgs('review', '--base main').base, 'main')
@@ -306,10 +307,28 @@ test('raw arguments are parsed into requirement and flags by the script', () => 
   assert.equal(r.runId, '20261129-000000-abcd')
   assert.equal(r.clarifications, 'use Redis, not Memcached')
   assert.throws(() => parseUserArgs('all', 'x --max-iterations three'), /whole number/)
-  assert.throws(() => parseUserArgs('all', 'x --force'), /Unknown option --force/)
+  assert.throws(() => parseUserArgs('all', 'x --max-iterations'), /needs a value/)
+  assert.throws(() => parseUserArgs('all', '--force x'), /Unknown option --force/)
   assert.throws(() => parseUserArgs('all', 'x --model sonnet'), /ROLE=MODEL/)
   assert.throws(() => parseUserArgs('resume', '--run ../../x'), /Unknown run id/)
-  assert.deepEqual(splitArgs(`'single quoted' "double" plain`), ['single quoted', 'double', 'plain'])
+})
+
+test('text between the flags is kept byte for byte, including options, quotes and line breaks', () => {
+  // Found in real runs (issue #1): an answer mentioning a Playwright option failed as an unknown
+  // option, and quotes and line breaks in a requirement were dropped or collapsed.
+  const answer = 'Playwright checks must use --project=unauthenticated, and pass --grep @smoke too.'
+  assert.equal(parseUserArgs('resume', answer).clarifications, answer)
+  assert.equal(parseUserArgs('resume', `--run 20261129-000000-abcd ${answer}`).clarifications, answer)
+  const korean = '사용자 요청: 버튼 문구를 "단골로"로 바꾸고,\n배너는 "오늘 밤, 산에 불이 켜져요"로 업데이트해줘.\n\n두 번째 문단.'
+  assert.equal(parseUserArgs('roadmap', korean).requirement, korean)
+  assert.equal(parseUserArgs('roadmap', `--auto ${korean}\n--mode pr`).requirement, korean)
+  const check = `Use this check instead: grep -q 'addEventListener("push"' public/sw.js`
+  assert.equal(parseUserArgs('resume', check).clarifications, check)
+  // A flag-like word in the middle is text; only the start and the end are read as flags.
+  assert.equal(parseUserArgs('all', 'Add --dry-run to the deploy script --mode plan').requirement, 'Add --dry-run to the deploy script')
+  // Quotes are removed only when one pair wraps the whole text.
+  assert.equal(parseUserArgs('all', `'Rename "a" to "b"'`).requirement, 'Rename "a" to "b"')
+  assert.equal(parseUserArgs('all', '"a" and "b"').requirement, '"a" and "b"')
 })
 
 test('the prepare CLI takes the phase and raw arguments, with no JSON from the model', () => {
@@ -368,7 +387,7 @@ test('roadmap prepare detects a spec file inside the repository and names the ro
       assert.equal(b.auto, true)
       assert.match(b.repo.runBranch, /^areteloop\//)
       assert.throws(() => prepare(parseUserArgs('roadmap', 'docs/MISSING.md'), r.dir), /does not exist/)
-      assert.throws(() => prepare(parseUserArgs('roadmap', '/etc/hosts'), r.dir), /inside the repository/)
+      assert.throws(() => prepare(parseUserArgs('roadmap', '/etc/hosts'), r.dir), /must be a text document/)
       const t = prepare(parseUserArgs('roadmap', 'Build a todo CLI with add and list'), r.dir)
       assert.equal(t.specPath, undefined)
       assert.equal(t.requirement, 'Build a todo CLI with add and list')
@@ -376,6 +395,29 @@ test('roadmap prepare detects a spec file inside the repository and names the ro
     const normal = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
     assert.equal(normal.workflow, 'areteloop:loop')
   } finally { r.cleanup() }
+})
+
+test('a specification file outside the repository is copied into the run, so resume does not need it', () => {
+  // Issue #9: a Claude Code plan in ~/.claude/plans was refused.
+  const r = tempRepo()
+  const outside = mkdtempSync(join(tmpdir(), 'areteloop-plan-'))
+  try {
+    const plan = join(outside, 'my plan.md')
+    writeFileSync(plan, '# Plan\n\nAdd "export" with api_key=supersecretvalue123\n')
+    const a = prepare(parseUserArgs('roadmap', `"${plan}" start with export`), r.dir)
+    assert.equal(a.requirement, 'start with export')
+    assert.ok(a.specPath.endsWith(`/areteloop/runs/${a.runId}/spec.md`), a.specPath)
+    const copy = readFileSync(a.specPath, 'utf8')
+    assert.match(copy, /Add "export"/)
+    assert.doesNotMatch(copy, /supersecretvalue123/, 'the copy is redacted')
+    assert.equal(statusData(a.runId, r.dir).run.specSource, realpathSync(plan))
+    assert.equal(sh(r.dir, 'git', ['status', '--porcelain']), '', 'the copy does not dirty the tree')
+    rmSync(plan)
+    finish(a.runId, { status: 'planned', terminationReason: 'roadmap_only' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).specPath, a.specPath)
+    writeFileSync(join(outside, 'data.json'), '{}')
+    assert.throws(() => prepare(parseUserArgs('roadmap', join(outside, 'data.json')), r.dir), /must be a text document/)
+  } finally { r.cleanup(); rmSync(outside, { recursive: true, force: true }) }
 })
 
 test('roadmap resume skips passed milestones, carries their checks, and retries a failed one with a full budget', () => {
