@@ -189,11 +189,48 @@ export function lex(input) {
   return segments
 }
 
+// Finds the parenthesis that closes the one at `open`, the way the shell does:
+// a parenthesis that is escaped, or inside quotes or backquotes, does not count,
+// and a `$(` inside double quotes nests. The content is then lexed on its own, so
+// finding the real end matters: ending early would hide part of the command.
 function matchParen(s, open) {
   let depth = 0
-  for (let j = open; j < s.length; j++) {
-    if (s[j] === '(') depth++
-    else if (s[j] === ')') { depth--; if (depth === 0) return j }
+  let j = open
+  while (j < s.length) {
+    const c = s[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === "'") {
+      const end = s.indexOf("'", j + 1)
+      if (end < 0) throw new Error('unterminated quote')
+      j = end + 1
+      continue
+    }
+    if (c === '`') {
+      const end = s.indexOf('`', j + 1)
+      if (end < 0) throw new Error('unterminated backquote')
+      j = end + 1
+      continue
+    }
+    if (c === '"') {
+      j++
+      while (j < s.length && s[j] !== '"') {
+        if (s[j] === '\\') { j += 2; continue }
+        if (s[j] === '$' && s[j + 1] === '(') { j = matchParen(s, j + 1) + 1; continue }
+        if (s[j] === '`') {
+          const end = s.indexOf('`', j + 1)
+          if (end < 0) throw new Error('unterminated backquote')
+          j = end + 1
+          continue
+        }
+        j++
+      }
+      if (s[j] !== '"') throw new Error('unterminated quote')
+      j++
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') { depth--; if (depth === 0) return j }
+    j++
   }
   throw new Error('unterminated command substitution')
 }
