@@ -5,8 +5,9 @@
 // for read-only roles and a denylist of destructive operations for every role.
 // It only ever denies; the user's permission rules decide everything else.
 
-import { join, basename } from 'node:path'
-import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent } from './lib.mjs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join, basename, resolve as resolvePath } from 'node:path'
+import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
 export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper']
@@ -189,11 +190,48 @@ export function lex(input) {
   return segments
 }
 
+// Finds the parenthesis that closes the one at `open`, the way the shell does:
+// a parenthesis that is escaped, or inside quotes or backquotes, does not count,
+// and a `$(` inside double quotes nests. The content is then lexed on its own, so
+// finding the real end matters: ending early would hide part of the command.
 function matchParen(s, open) {
   let depth = 0
-  for (let j = open; j < s.length; j++) {
-    if (s[j] === '(') depth++
-    else if (s[j] === ')') { depth--; if (depth === 0) return j }
+  let j = open
+  while (j < s.length) {
+    const c = s[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === "'") {
+      const end = s.indexOf("'", j + 1)
+      if (end < 0) throw new Error('unterminated quote')
+      j = end + 1
+      continue
+    }
+    if (c === '`') {
+      const end = s.indexOf('`', j + 1)
+      if (end < 0) throw new Error('unterminated backquote')
+      j = end + 1
+      continue
+    }
+    if (c === '"') {
+      j++
+      while (j < s.length && s[j] !== '"') {
+        if (s[j] === '\\') { j += 2; continue }
+        if (s[j] === '$' && s[j + 1] === '(') { j = matchParen(s, j + 1) + 1; continue }
+        if (s[j] === '`') {
+          const end = s.indexOf('`', j + 1)
+          if (end < 0) throw new Error('unterminated backquote')
+          j = end + 1
+          continue
+        }
+        j++
+      }
+      if (s[j] !== '"') throw new Error('unterminated quote')
+      j++
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') { depth--; if (depth === 0) return j }
+    j++
   }
   throw new Error('unterminated command substitution')
 }
@@ -244,7 +282,7 @@ export function decide(input) {
     return null
   }
   if (tool !== 'Bash') return null
-  const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined }
+  const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || '') }
   let why
   try {
     why = checkCommand(String(ti.command || ''), ctx, 0)
@@ -406,6 +444,10 @@ function checkGit(args, ctx) {
   if (['commit', 'merge', 'revert', 'cherry-pick', 'am', 'apply', 'pull'].includes(sub)) {
     if (redirected) return `git ${sub} with -C, --git-dir or --work-tree is not allowed`
     if (sub === 'pull') return 'git pull is not allowed'
+    if (sub === 'commit') {
+      const why = coAuthorBlocker(rest, ctx)
+      if (why) return why
+    }
     return commitBlocker(ctx.cwd, ctx)
   }
   return ''
@@ -418,6 +460,35 @@ function isStreamDevice(p) {
 
 function isBulkPath(p) {
   return ['.', './', ':/', '*', ':(top)', '/'].includes(p) || p === '..' || p.startsWith(':/')
+}
+
+// An AI co-author trailer, such as the one Claude Code adds by default. A person's trailer passes.
+const AI_TRAILER = /^[ \t]*Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)/im
+
+// Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
+// prompts alone did not stop it in real runs. The raw command is checked because the lexer
+// skips heredoc bodies, and a message file given with -F is read.
+function coAuthorBlocker(rest, ctx) {
+  const texts = [ctx.command]
+  for (let k = 0; k < rest.length; k++) {
+    const x = rest[k]
+    // Each -m value is its own paragraph of the message, so it can be a trailer by itself.
+    if ((x === '-m' || x === '--message') && rest[k + 1] !== undefined) texts.push(rest[k + 1])
+    else if (x.startsWith('--message=')) texts.push(x.slice(10))
+    else if (/^-m./.test(x)) texts.push(x.slice(2))
+    let file = null
+    if (x === '-F' || x === '--file') file = rest[k + 1]
+    else if (x.startsWith('--file=')) file = x.slice(7)
+    else if (/^-F./.test(x)) file = x.slice(2)
+    if (file && file !== '-') {
+      const p = resolvePath(ctx.cwd, file)
+      if (existsSync(p) && statSync(p).isFile() && statSync(p).size < 1024 * 1024) texts.push(readFileSync(p, 'utf8'))
+    }
+  }
+  if (!texts.some(t => AI_TRAILER.test(t))) return ''
+  const root = mainRoot(ctx.cwd)
+  if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return ''
+  return 'the commit message has an AI co-author trailer (Co-Authored-By). Commit again without that line; the user\'s configuration does not allow it (allowCoAuthorTrailer)'
 }
 
 // Commits never land on the user's base or default branch.

@@ -83,7 +83,7 @@ See [docs/USAGE.md](docs/USAGE.md) for flags, configuration, permissions, headle
 
 ### New projects and larger work
 
-Write what you want in a specification file, then let areteloop split it into milestones:
+Write what you want in a specification file (in the repository, or outside it, such as a Claude Code plan), then let areteloop split it into milestones:
 
 ```
 mkdir wordstat && cd wordstat            # with docs/SPEC.md written
@@ -99,7 +99,7 @@ mkdir wordstat && cd wordstat            # with docs/SPEC.md written
 ## Configuration
 
 Optional.
-`~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits` and `models`; flags override both.
+`~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits`, `models` and `allowCoAuthorTrailer`; flags override both.
 
 | Setting | Default |
 |---|---|
@@ -109,6 +109,7 @@ Optional.
 | Max parallel builders | 3 |
 | Max milestones per roadmap | 8 |
 | Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: tester, shipper. |
+| AI co-author trailer in agents' commits | refused (`allowCoAuthorTrailer: true` allows it) |
 
 A model that returns nothing is retried on the agent default, then on your session model, and the report says so.
 
@@ -146,6 +147,7 @@ With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-11-30:
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6 and 9 to 12, where commit messages were checked, no commit carried a co-author trailer.
+Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
 ## Limitations
