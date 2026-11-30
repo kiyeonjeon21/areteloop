@@ -88,6 +88,7 @@ The spike scripts are not part of this repository; their results are recorded be
 - **docs** A `PreToolUse` hook can return `updatedInput`, which replaces the whole tool input; permission rules are evaluated against the returned input. Without a `permissionDecision` the call continues through the normal permission flow ([hooks](https://code.claude.com/docs/en/hooks)).
 - **verified** A plugin `PreToolUse` hook with matcher `Workflow` fires for the main session's Workflow call, with `tool_input` `{name, args}`. Returning `updatedInput` with new `args` and no `permissionDecision` changed the args the workflow received (`claude -p` with an allow rule). Without an allow rule, in default permission mode, the same call was still refused, and the denial showed the replaced input (Claude Code 2.1.332, 2026-11-30).
 - **verified** With this, `/areteloop:run --mode plan` ran end to end in default permission mode: the session passed a 60-byte reference, and the plan run finished.
+- **verified** When a `PreToolUse` hook denies a workflow subagent's `StructuredOutput` call with a reason, the subagent corrects its output and calls it again, and `agent()` returns the corrected value. Tested with a throwaway plugin whose hook refused one command and named another (Claude Code 2.1.332, 2026-11-30).
 
 ## Worktrees
 

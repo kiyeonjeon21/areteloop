@@ -118,6 +118,20 @@ Without `--auto` the run stops there, so you can review the list; `/areteloop:re
 Each milestone runs the whole loop (define, plan, baseline, build, test, review, simplify, judge) on the same branch, and must pass its own quality gate.
 Project-wide checks of earlier milestones (kinds `test`, `lint`, `typecheck`, `build`) stay required in later ones; a milestone's own acceptance probes do not carry over.
 The first milestone that does not pass stops the roadmap with `milestone_failed`. `/areteloop:resume` retries that milestone with a full iteration budget and never rebuilds a passed one.
+
+## Checks that cannot run
+
+A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.
+areteloop keeps these apart from failing tests:
+
+- Before a plan is accepted, the plugin runs every check through the tester's guard and returns any it would refuse to the planner.
+- If a required check cannot run on the unchanged code, the planner revises the checks once and the baseline is measured again. A check the guard still refuses stops the run with `check_blocked`.
+- In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
+- The tester has to report a refused check as blocked, and only such a check; the plugin checks that as well.
+
+Answers you give with `/areteloop:resume` reach the stored plan: the planner applies them to the checks before testing, and builders see them too.
+So "use `--project=unauthenticated` for the e2e check" in a resume answer corrects that command.
+A check whose command changes loses its old baseline result, so its failures are never treated as pre-existing.
 Only the last milestone ships, so `--mode pr` opens a single draft pull request describing the whole roadmap.
 
 In a directory without commits, `run` and `roadmap` offer to create the initial commit (and `git init` if needed) after you confirm.
@@ -210,6 +224,8 @@ Termination reasons:
 | `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
 | `max_agents`, `budget_exhausted` | A resource limit was reached. |
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
+| `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
+| `check_invalid` | A required check is still rejected by its own tool (for example an unknown option) after the planner revised it. Resume with the corrected command. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 
 ## Local development

@@ -106,6 +106,11 @@ const TEST = obj({
         type: 'array',
         items: obj({ id: { type: 'string', description: 'stable identifier: test name, file:line, or rule id' }, message: str }),
       },
+      errorKind: {
+        type: 'string',
+        enum: ['none', 'blocked', 'usage', 'missing_tool', 'other'],
+        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. missing_tool: the program is not installed. other: anything else that kept it from running',
+      },
       outputExcerpt: { type: 'string', description: 'the decisive lines of output, at most 40 lines' },
     }),
   },
@@ -124,6 +129,9 @@ const BUILD = obj({
   notes: str,
   blockers: strs,
 })
+
+// A planner's revision of the checks only; the tasks stay as planned.
+const REVISED_CHECKS = obj({ checks: { type: 'array', items: CHECK }, notes: str })
 
 const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: str, conflictFiles: strs, notes: str })
 const integrateSchema = taskIds => Object.assign({}, INTEGRATE, {
@@ -266,12 +274,27 @@ async function main() {
 
   requireChecks()
 
+  // Guidance given on resume reaches the stored plan's checks, which would otherwise be reused as they are.
+  if (A.guidance && A.plan) {
+    await reviseChecks([], 'The user gave guidance when resuming this run. Apply it where it concerns the checks; if it does not, return the checks unchanged.', S.iteration)
+  }
+
   if (ONLY === 'build') {
     await build(pendingTasks(S.plan.tasks), 1, true)
     return single('build', { head: S.head, completedTaskIds: S.completedTaskIds })
   }
 
-  if (!S.baseline) S.baseline = await runTests('Baseline', 0)
+  if (!S.baseline) {
+    S.baseline = await runTests('Baseline', 0)
+    const bad = unrunnable(S.baseline, ['blocked', 'usage'])
+    if (bad.length) {
+      log(`${bad.length} required check(s) could not run on the unchanged code; the planner revises them`)
+      await reviseChecks(bad, 'These required checks could not run on the unchanged code: the plugin refused them, or the tool rejected their options or arguments. A builder cannot fix that, so the commands must change.', 0)
+      S.baseline = await runTests('Baseline', 0)
+      const still = unrunnable(S.baseline, ['blocked'])
+      if (still.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard even after revision:\n${describeChecks(still)}`)
+    }
+  }
   return loop()
 }
 
@@ -283,6 +306,7 @@ async function loop() {
   let prevSignature = null
   let redefined = false
   let replanned = false
+  let checksRevised = false
   const startIteration = Number.isInteger(A.iterationsUsed) ? A.iterationsUsed + 1 : 1
 
   for (let it = startIteration; ; it++) {
@@ -295,6 +319,19 @@ async function loop() {
     firstBuild = false
 
     const test = await runTests('Test', it)
+    // A check that cannot run is not failing code: it goes back to the planner, never to the
+    // builder, and never counts toward repeated_failure or no_progress.
+    const blocked = unrunnable(test, ['blocked'])
+    if (blocked.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard:\n${describeChecks(blocked)}`)
+    const invalid = unrunnable(test, ['usage'])
+    if (invalid.length) {
+      if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
+      checksRevised = true
+      log(`iteration ${it}: ${invalid.length} required check(s) were rejected by their own tool; the planner revises them`)
+      await reviseChecks(invalid, 'These required checks could not run: the tool rejected their options or arguments before running any test. A builder cannot fix that, so the commands must change.', it)
+      tasks = []
+      continue
+    }
     let ev = evaluate(test)
     let blocking = []
     if (ev.pass) {
@@ -741,6 +778,7 @@ function builderPrompt(tasks, worktreeBase) {
     S.spec ? section('Specification', json({ summary: S.spec.summary, acceptanceCriteria: S.spec.acceptanceCriteria, nonGoals: S.spec.nonGoals, constraints: S.spec.constraints })) : '',
     S.plan ? section('Plan approach', S.plan.approach) : '',
     S.plan ? section('Verification commands you may run while working', json(S.plan.checks)) : '',
+    A.guidance ? section('Guidance the user gave when resuming', A.guidance) : '',
   ].join('\n')
 }
 
@@ -834,6 +872,36 @@ function withCarriedChecks(checks) {
   return carried.concat(checks.filter(c => !names.has(c.name)))
 }
 
+function unrunnable(test, kinds) {
+  return test.checks.filter(c => c.required && c.status === 'error' && kinds.includes(c.errorKind))
+}
+
+function describeChecks(list) {
+  return list.map(c => `- ${c.name}: \`${c.command}\` (${c.errorKind})${c.outputExcerpt ? `: ${String(c.outputExcerpt).trim().split('\n')[0].slice(0, 200)}` : ''}`).join('\n')
+}
+
+// The planner rewrites only the checks. A check whose command changed loses its baseline entry:
+// the old command's result says nothing about the new one, so its failures cannot be pre-existing.
+async function reviseChecks(bad, why, it) {
+  const prompt = [
+    'Revise the verification checks of the plan. Do not change the tasks.',
+    why,
+    bad.length ? section('Checks that could not run as written', json(bad.map(c => ({ name: c.name, command: c.command, errorKind: c.errorKind, output: c.outputExcerpt })))) : '',
+    A.guidance ? section('Guidance the user gave when resuming', A.guidance) : '',
+    section('Current checks', json(S.plan.checks)),
+    section('Acceptance criteria', json(S.spec ? S.spec.acceptanceCriteria : [])),
+    'Return the complete list of checks. Keep a check\'s name when it still verifies the same thing, and fix its command. Never drop a required check without one that verifies the same thing. Confirm each new command is accepted by its tool before you return it.',
+  ].join('\n')
+  const out = await call('planner', 'Plan', it, prompt, REVISED_CHECKS, { label: 'revise checks' })
+  const before = new Map(S.plan.checks.map(c => [c.name, c.command]))
+  S.plan = Object.assign({}, S.plan, { checks: withCarriedChecks(out.checks) })
+  requireChecks()
+  const changed = S.plan.checks.filter(c => before.get(c.name) !== c.command).map(c => c.name)
+  if (S.baseline) S.baseline = Object.assign({}, S.baseline, { checks: S.baseline.checks.filter(c => !changed.includes(c.name)) })
+  S.trace.push({ iteration: it, event: 'checks_revised', changed })
+  return changed
+}
+
 function requireChecks() {
   if (!S.plan.checks.some(c => c.required)) {
     throw halt('no_verification_command', 'The plan names no required verification command, so success could not be proven. Add a test command to the project or describe one in the requirement.')
@@ -858,11 +926,12 @@ function normalizeTest(out, planned) {
   const checks = out.checks.map(c => {
     const status = c.status === 'passed' && c.exitCode !== 0 ? 'failed' : c.status
     const p = planned.find(x => x.name === c.name)
-    return Object.assign({}, c, { status, required: p ? p.required : true })
+    const errorKind = status !== 'error' ? 'none' : c.errorKind && c.errorKind !== 'none' ? c.errorKind : 'other'
+    return Object.assign({}, c, { status, errorKind, required: p ? p.required : true })
   })
   for (const p of planned) {
     if (!checks.some(c => c.name === p.name)) {
-      checks.push({ name: p.name, command: p.command, exitCode: -1, status: 'error', failures: [{ id: 'not-run', message: 'The tester did not report this check.' }], outputExcerpt: '', required: p.required })
+      checks.push({ name: p.name, command: p.command, exitCode: -1, status: 'error', errorKind: 'other', failures: [{ id: 'not-run', message: 'The tester did not report this check.' }], outputExcerpt: '', required: p.required })
     }
   }
   return Object.assign({}, out, { checks })
@@ -986,6 +1055,8 @@ function nextSteps(status, reason) {
     gate_failed: ['Fix the unresolved issues, then run /areteloop:ship again.'],
     ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged.'],
     milestone_passed: ['The roadmap continues with the next milestone.'],
+    check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). Run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
+    check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
     pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
   }
   return steps[reason] || steps[status] || []
@@ -1050,6 +1121,7 @@ function validateArgs(a) {
     const m = a.milestone
     if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !SAFE_ID.test(m.id) || !Number.isInteger(m.index) || !Number.isInteger(m.total) || typeof m.last !== 'boolean') p.push('milestone must be {id, index, total, last}')
   }
+  if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.carriedChecks !== undefined) {
     if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string')) p.push('carriedChecks must be a list of {name, command}')
   }

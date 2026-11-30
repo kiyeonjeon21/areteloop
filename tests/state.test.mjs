@@ -743,3 +743,25 @@ test('prepare prints only a small reference; the full args are stored with the r
     assert.equal(stored.args.repo.root, r.dir)
   } finally { r.cleanup() }
 })
+
+test('resume passes the new answer as guidance, and a revision of the checks neither replaces the plan nor resets its tasks', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }, { id: 'T2' }], checks: [{ name: 'e2e', command: 'old' }] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'baseline', iteration: 0, output: { checks: [{ name: 'e2e', command: 'old', status: 'error', errorKind: 'usage', exitCode: 2, failures: [] }, { name: 'unit', command: 'npm test', status: 'failed', exitCode: 1, failures: [{ id: 'f' }] }] } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 1, output: { checks: [{ name: 'e2e', command: 'new' }], notes: '' } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'check_invalid' }, r.dir)
+    const res = prepare(parseUserArgs('resume', 'use --project=unauthenticated'), r.dir)
+    assert.equal(res.guidance, 'use --project=unauthenticated')
+    assert.deepEqual(res.plan.tasks.map(t => t.id), ['T1', 'T2'], 'the plan keeps its tasks')
+    assert.deepEqual(res.plan.checks, [{ name: 'e2e', command: 'new' }], 'with the revised checks')
+    assert.deepEqual(res.completedTaskIds, ['T1'], 'a revision does not reset finished tasks')
+    assert.deepEqual(res.baseline.checks.map(c => c.name), ['unit'], 'the revised check has no stale baseline')
+    // A resume without an answer carries no guidance, even though earlier clarifications exist.
+    finish(a.runId, { status: 'stopped', terminationReason: 'check_invalid' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).guidance, undefined)
+  } finally { r.cleanup() }
+})

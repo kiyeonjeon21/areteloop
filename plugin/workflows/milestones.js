@@ -156,6 +156,11 @@ async function runMilestone(m, index, total) {
     carriedChecks: S.carriedChecks,
     completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id)).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
   }
+  // Guidance given on resume applies to the first milestone this invocation runs: the one that stopped.
+  if (A.guidance && !S.guidanceUsed) {
+    childArgs.guidance = A.guidance
+    S.guidanceUsed = true
+  }
   if (resume) {
     for (const k of ['spec', 'plan', 'baseline', 'completedTaskIds', 'iterationsUsed', 'simplifyDone']) {
       if (resume[k] !== undefined) childArgs[k] = resume[k]
@@ -366,6 +371,7 @@ function validateArgs(a) {
   if (a.specPath !== undefined && !validSpecPath(a.specPath, a.runId)) p.push('specPath must be a path inside the repository, or the run\'s copy of the specification')
   const r = a.repo
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
+  if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')
   return p

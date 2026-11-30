@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   runLoop, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
-  noSimplify, verdict, shipped, sha,
+  noSimplify, verdict, shipped, sha, unrunnableCheck,
 } from './harness.mjs'
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
@@ -542,4 +542,100 @@ test('a long judge rationale is shortened at a sentence boundary', async () => {
   const { result } = await runLoop(baseArgs(), happy({ judge: verdict('PASS', { rationale: long }) }))
   assert.match(result.summary.verdict, /^PASS: First sentence is fine\..*fine\. \(shortened; the full text is in the run evidence\)$/)
   assert.ok(result.summary.verdict.length < 700)
+})
+
+// ---------------------------------------------------------------------------
+// Checks that cannot run (issues #2 and #8)
+// ---------------------------------------------------------------------------
+
+const BAD = 'npx playwright test --project unauthenticated specs/a.spec.ts'
+const GOOD = 'npx playwright test --project=unauthenticated specs/a.spec.ts'
+const e2ePlan = () => plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: BAD, kind: 'e2e', required: true }] })
+const revised = { checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: GOOD, kind: 'e2e', required: true }], notes: 'fixed the option' }
+// Plans on the first call, revises checks afterwards.
+const planner = ({ opts }) => (opts.label === 'revise checks' ? revised : e2ePlan())
+// The tester runs whatever the prompt asks for; the bad command is rejected by its tool.
+const tester = kind => ({ prompt }) => testOut([check('test'), prompt.includes(BAD) ? unrunnableCheck('e2e', kind, BAD) : { ...check('e2e'), command: GOOD }])
+
+test('a check its tool rejects at baseline goes back to the planner, never to a builder', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({ planner, tester: tester('usage') }))
+  assert.equal(result.status, 'ready')
+  const roles = calls.map(c => c.label || c.role)
+  assert.deepEqual(roles.slice(0, 5), ['definer', 'planner', 'baseline', 'revise checks', 'baseline'])
+  assert.match(calls.find(c => c.label === 'revise checks').prompt, /--project unauthenticated specs/)
+  assert.ok(!calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)), 'no builder task for a command problem')
+  assert.ok(result.trace.some(t => t.event === 'checks_revised' && t.changed.includes('e2e')))
+})
+
+test('a check the guard still refuses after revision stops the run with check_blocked', async () => {
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+    tester: tester('blocked'), builder: never('builder'), shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'check_blocked')
+  assert.match(result.detail, /e2e: `npx playwright test --project unauthenticated/)
+  assert.ok(!roles.includes('builder'))
+  assert.match(result.nextSteps[0], /resume with a replacement command/)
+})
+
+test('a check the guard refuses in the Test phase stops at once instead of counting as a failure', async () => {
+  let n = 0
+  const { result, roles } = await runLoop(baseArgs(), happy({
+    planner: e2ePlan(),
+    tester: () => (++n === 1 ? testOut([check('test'), check('e2e')]) : testOut([check('test'), unrunnableCheck('e2e', 'blocked', BAD)])),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'check_blocked')
+  assert.equal(roles.filter(r => r === 'builder').length, 1, 'only the planned build ran; no remediation')
+})
+
+test('a check its tool rejects in the Test phase is revised once, then the loop continues', async () => {
+  let n = 0
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner,
+    tester: ({ prompt }) => (++n === 1 ? testOut([check('test'), check('e2e', 'failed', [{ id: 'not yet', message: '' }])]) : tester('usage')({ prompt })),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(calls.filter(c => c.label === 'revise checks').length, 1)
+  assert.equal(calls.filter(c => c.role === 'builder').length, 1, 'the revision rebuilt nothing')
+})
+
+test('a check its tool keeps rejecting stops with check_invalid, not repeated_failure', async () => {
+  let n = 0
+  const { result } = await runLoop(baseArgs(), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+    tester: () => (++n === 1 ? testOut([check('test'), check('e2e', 'failed', [{ id: 'x', message: '' }])]) : testOut([check('test'), unrunnableCheck('e2e', 'usage', BAD)])),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'check_invalid')
+})
+
+test('guidance given on resume revises the stored checks, reaches the builder, and voids their stale baseline', async () => {
+  // Issue #8: a resume answer with a replacement command never reached the stored plan's checks.
+  const stored = e2ePlan()
+  const baseline = testOut([check('test'), { ...check('e2e', 'failed', [{ id: 'old failure', message: '' }]), command: BAD }])
+  const guidance = `Use ${GOOD} for the e2e check.`
+  let revisePrompt = ''
+  const { result, calls } = await runLoop(baseArgs({ spec: spec(), plan: stored, baseline, guidance, limits: { maxIterations: 1 } }), happy({
+    planner: ({ prompt, opts }) => { assert.equal(opts.label, 'revise checks'); revisePrompt = prompt; return revised },
+    // The same failure id as the old baseline: it is not pre-existing for the new command.
+    tester: testOut([check('test'), { ...check('e2e', 'failed', [{ id: 'old failure', message: '' }]), command: GOOD }]),
+    judge: never('judge'), shipper: never('shipper'),
+  }))
+  assert.match(revisePrompt, /Guidance the user gave when resuming[\s\S]*--project=unauthenticated/)
+  assert.match(calls.find(c => c.role === 'builder').prompt, /Guidance the user gave when resuming/)
+  assert.equal(result.terminationReason, 'max_iterations')
+  assert.ok(result.unresolved.some(u => /check e2e failed: old failure/.test(u)))
+  assert.deepEqual(result.preexistingFailures, [])
+})
+
+test('property: a check that cannot run never leads to Ship', async () => {
+  for (const kind of ['blocked', 'usage']) {
+    const { calls } = await runLoop(baseArgs(), happy({
+      planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+      tester: testOut([check('test'), unrunnableCheck('e2e', kind, BAD)]),
+    }))
+    assert.ok(!calls.some(c => c.role === 'shipper'), kind)
+    assert.ok(!calls.some(c => c.role === 'judge'), kind)
+  }
 })
