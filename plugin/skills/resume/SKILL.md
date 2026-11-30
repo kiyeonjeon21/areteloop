@@ -7,7 +7,7 @@ allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(ar
 
 Resume the active or latest areteloop run (or `--run ID`).
 Completed phases and tasks are not repeated: the spec, plan, baseline and finished tasks come from the run's recorded evidence.
-Text after the flags is passed as `clarifications`.
+Text after the leading flags is passed as `clarifications`, exactly as written.
 
 - PHASE: `resume`
 - STATE: `${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs`

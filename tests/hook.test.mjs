@@ -263,6 +263,29 @@ test('review bypasses: ignored files and other worktrees are protected', () => {
 
 test('the guard denies commands it cannot parse', () => {
   assert.ok(denied(bash('builder', 'echo "unterminated')))
+  assert.ok(denied(bash('builder', 'echo $(ls')))
+  assert.ok(denied(bash('builder', "echo $(echo ')")))
+})
+
+test('parentheses that are quoted or escaped inside a command substitution do not end it', () => {
+  // Found in a real roadmap run: a planned check with an escaped \( in a grep pattern was denied as unparsable, twice, and failed the milestone.
+  const ok = [
+    String.raw`test "$(grep -cE "addEventListener\(['\"](push|notificationclick)" public/sw.js)" -eq 2`,
+    String.raw`test $(grep -c '(' a.txt) -eq 1`,
+    String.raw`test "$(grep -c ')' a.txt)" -eq 1`,
+    String.raw`echo "$(echo "a)b")"`,
+    String.raw`echo $(echo \))`,
+    'echo $(echo `echo )`)',
+    'echo "$(echo "$(echo "(")")"',
+  ]
+  for (const c of ok) assert.equal(bash('tester', c), null, c)
+})
+
+test('a quoted parenthesis cannot hide a command inside a command substitution', () => {
+  const pushes = ["echo $(echo ')'; git push origin main)", 'echo "$(echo "(" ; git push origin main)"', String.raw`echo $(echo \(; git push origin main)`]
+  for (const c of pushes) for (const role of ['builder', 'tester']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+  const writes = ["ls $(echo ')' ; rm a.txt)", 'ls "$(echo ")" && rm a.txt)"', 'ls "$(echo "(" ; echo x > a.txt)"']
+  for (const c of writes) assert.ok(denied(bash('tester', c)), c)
 })
 
 test('recording the workflow report finalizes the run without any later command', () => {
