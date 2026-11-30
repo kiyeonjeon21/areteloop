@@ -123,9 +123,9 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-11-30:
+With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-12-01:
 
-- Deterministic tests (`npm test`, 151 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- Deterministic tests (`npm test`, 174 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
@@ -147,6 +147,8 @@ With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-11-30:
 | 11 | 0.2.0 dev | Roadmap on an empty directory with only `docs/SPEC.md`, interactive, auto mode | areteloop offered and created the initial commit, split the spec into three milestones, and stopped. `/areteloop:resume` built them. Two retries exposed design flaws that are now fixed: a first-milestone check asserting a later feature was absent was carried forward, and the guard blocked `tee /dev/stderr`, after which testers substituted variants. The third resume passed all three milestones; the resulting CLI meets its specification and has 41 passing tests. |
 | 12 | 0.2.1 | Conversational requests | Headless: a Korean request mentioning areteloop started `run` with `--mode plan`; a request without areteloop did not start it; status, roadmap (on an empty directory) and resume requests chose the right command. Interactive, default mode: Claude asked "Use skill areteloop:run?" first, and declining left nothing behind. Interactive, auto mode: one sentence ran the whole loop to a passing gate in about three minutes. |
 | 13 | 0.2.2 dev | Two independent helpers, local mode, headless in auto mode, `--plugin-dir` | `prepare` printed only the small args reference and the hook expanded it. Two builders ran in parallel worktrees, both lanes were merged, and the gate passed in one iteration in under five minutes ($1.89). No worktree or `worktree-*` branch was left, and none of the five commits had a co-author trailer; the builders never tried to add one, so the guard's refusal of such a commit was not exercised. |
+| 14 | 0.3.0 dev | Roadmap from a two-item spec with `--auto --max-minutes 1`, headless | M1 started within the minute and passed. Before M2 the recorder answered that the run was within its time, the hook refused it (3 of 1 minutes used), the recorder answered again, and the run stopped with `budget_reached`, M2 pending. Status showed M1's cost: 2 minutes, 8 agent outputs, 17k output tokens ($1.45). |
+| 15 | 0.3.0 dev | Open-ended request on a tiny web app with two planted problems, `--auto`, then `/areteloop:resume P2 only` | The roadmapper ran the server, used it with curl, listed four problems by impact (both planted ones first), and stopped despite `--auto` with nothing changed ($0.56). The resume rebuilt the roadmap as one milestone; the definer listed four user-visible changes, and the judge started the server and checked each with curl, recording commands and responses; the gate passed. Status: product code +57, tests +120 (68%) ($2.59). |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12 and 13, where commit messages were checked, no commit carried a co-author trailer.
