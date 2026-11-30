@@ -155,8 +155,12 @@ export const check = (name, status = 'passed', failures = [], exitCode) => ({
   exitCode: exitCode !== undefined ? exitCode : status === 'passed' ? 0 : 1,
   status,
   failures,
+  errorKind: status === 'error' ? 'other' : 'none',
   outputExcerpt: '',
 })
+
+// A required check that could not run: kind is blocked, usage, missing_tool or other.
+export const unrunnableCheck = (name, errorKind, command) => ({ ...check(name, 'error', [], -1), errorKind, ...(command ? { command } : {}) })
 
 export const testOut = (checks, over = {}) => ({ headSha: sha(9), checks, workingTreeClean: true, notes: '', ...over })
 export const green = () => testOut([check('test'), check('lint')])

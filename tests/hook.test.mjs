@@ -4,7 +4,7 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput } from '../plugin/scripts/hook.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -261,4 +261,30 @@ test('read-only roles may pipe through tee or redirect to terminal streams, neve
   for (const c of ['npm test | tee out.log', 'npm test | tee /dev/stderr out.log', 'npm test > /dev/sda', 'tee -a notes.txt < x', 'npm test > ./dev/stdout']) {
     assert.ok(denied(bash('tester', c)), c)
   }
+})
+
+test('a plan whose checks the tester could not run is sent back to the planner before it is accepted', () => {
+  // Issue #8: a planned check the guard refuses was only discovered by the tester, three times.
+  const so = (role, output) => screenOutput({ hook_event_name: 'PreToolUse', agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: output, cwd: '/tmp' })
+  const checks = [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'report', command: 'npm test > report.txt', kind: 'other', required: true }]
+  const d = so('planner', { approach: 'x', tasks: [], checks })
+  assert.ok(denied(d))
+  assert.match(d.hookSpecificOutput.permissionDecisionReason, /report: `npm test > report\.txt`: .*read-only/)
+  assert.doesNotMatch(d.hookSpecificOutput.permissionDecisionReason, /- test:/)
+  assert.equal(so('planner', { approach: 'x', tasks: [], checks: checks.slice(0, 1) }), null)
+  assert.ok(denied(so('planner', { checks, notes: 'a revision of the checks only' })))
+  // Other roles' outputs are not screened this way.
+  assert.equal(so('definer', { checks }), null)
+  // The tester must report a refused check as blocked, and only such a check.
+  const t = c => so('tester', { headSha: 'x', workingTreeClean: true, notes: '', checks: [c] })
+  const refused = { name: 'report', command: 'npm test > report.txt', exitCode: 0, status: 'passed', failures: [], errorKind: 'none', outputExcerpt: '' }
+  assert.match(t(refused).hookSpecificOutput.permissionDecisionReason, /report it with status error, errorKind blocked/)
+  assert.equal(t({ ...refused, status: 'error', exitCode: -1, errorKind: 'blocked' }), null)
+  assert.match(t({ ...refused, command: 'npm test', status: 'error', exitCode: -1, errorKind: 'blocked' }).hookSpecificOutput.permissionDecisionReason, /does not refuse/)
+  assert.equal(t({ ...refused, command: 'npm test' }), null)
+  // Through the hook process, for the PreToolUse event on StructuredOutput.
+  const out = execFileSync('node', [HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:planner', tool_name: 'StructuredOutput', tool_input: { checks }, cwd: '/tmp' }), encoding: 'utf8' })
+  assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny')
+  const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
+  assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)StructuredOutput(\||$)/)
 })

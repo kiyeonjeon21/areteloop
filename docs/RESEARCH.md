@@ -85,6 +85,7 @@ The spike scripts are not part of this repository; their results are recorded be
 - **verified** The `StructuredOutput` tool call is visible to `PreToolUse` and `PostToolUse` hooks, and `tool_input` holds the full validated object. areteloop records evidence from it.
 - **docs** A `PreToolUse` hook can return `permissionDecision: "deny"`; deny wins over every allow. Deny and ask rules are evaluated regardless of what a hook returns.
 - **docs** Exit code 2 blocks; other non-zero exit codes are non-blocking errors.
+- **verified** When a `PreToolUse` hook denies a workflow subagent's `StructuredOutput` call with a reason, the subagent corrects its output and calls it again, and `agent()` returns the corrected value. Tested with a throwaway plugin whose hook refused one command and named another (Claude Code 2.1.332, 2026-11-30).
 
 ## Worktrees
 

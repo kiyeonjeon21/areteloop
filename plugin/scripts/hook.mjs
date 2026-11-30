@@ -15,6 +15,39 @@ import { finalizeRun } from './state.mjs'
 
 export { decide }
 
+const isDenied = d => !!(d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny')
+const asTester = (command, cwd) => decide({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_input: { command }, cwd })
+
+// Screens a plan and a test report against the guard before they are accepted. A denied
+// StructuredOutput makes the agent correct its output and submit it again (docs/RESEARCH.md).
+// - planner: every check must be a command the read-only tester is allowed to run;
+// - tester: a check the guard refuses must be reported as blocked, and only such a check.
+export function screenOutput(input) {
+  const role = String(input.agent_type || '')
+  const out = input.tool_input || {}
+  const cwd = input.cwd || process.cwd()
+  if (!Array.isArray(out.checks)) return null
+  const bad = []
+  if (role === 'areteloop:planner') {
+    for (const c of out.checks) {
+      if (!c || typeof c.command !== 'string') continue
+      const d = asTester(c.command, cwd)
+      if (isDenied(d)) bad.push(`- ${c.name}: \`${c.command}\`: ${d.hookSpecificOutput.permissionDecisionReason}`)
+    }
+    if (bad.length) return deny(`these checks would be refused when the read-only tester runs them:\n${bad.join('\n')}\nRewrite each one so the tester can run it exactly as written (it must not write files or change git state, and its quoting must be plain enough to parse), then submit again.`)
+  }
+  if (role === 'areteloop:tester') {
+    for (const c of out.checks) {
+      if (!c || typeof c.command !== 'string') continue
+      const refused = isDenied(asTester(c.command, cwd))
+      if (refused && !(c.status === 'error' && c.errorKind === 'blocked')) bad.push(`- ${c.name}: the plugin refuses \`${c.command}\`, so report it with status error, errorKind blocked and exit code -1, never with the result of another command`)
+      if (!refused && c.errorKind === 'blocked') bad.push(`- ${c.name}: the plugin does not refuse \`${c.command}\`; run it, or report the real reason it could not run`)
+    }
+    if (bad.length) return deny(`the test report does not match what the plugin allows:\n${bad.join('\n')}\nCorrect the report and submit it again.`)
+  }
+  return null
+}
+
 // Record a validated structured output. The run id comes from the schema-enforced "run" stamp.
 export function record(input) {
   const agentType = String(input.agent_type || '')
@@ -47,7 +80,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let input = null
   try {
     input = JSON.parse(readFileSync(0, 'utf8'))
-    if (input.hook_event_name === 'PreToolUse') {
+    if (input.hook_event_name === 'PreToolUse' && input.tool_name === 'StructuredOutput') {
+      const d = screenOutput(input)
+      if (d) process.stdout.write(JSON.stringify(d))
+    } else if (input.hook_event_name === 'PreToolUse') {
       const d = decide(input)
       if (d) process.stdout.write(JSON.stringify(d))
     } else if (input.hook_event_name === 'PostToolUse') {

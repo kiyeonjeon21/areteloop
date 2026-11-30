@@ -157,6 +157,17 @@ Tasks finished only in a worktree are rebuilt, because their merge may not have 
 Claude writes a skill's arguments before it reads the skill, so the flag guidance has to be in the description: in testing, Claude invented a `--plan-only` flag until the description listed the real ones.
 The existing confirmations stay: the default permission mode asks before using the skill, and the first-commit and dirty-tree checks are unchanged.
 
+## A check that cannot run is not a failing check
+
+**Choice.** The tester reports why a check could not run (`blocked`, `usage`, `missing_tool`, `other`). A blocked or rejected required check goes back to the planner, never to a builder, and stops the run with `check_blocked` or `check_invalid` when revising it does not help. The hook screens the planner's checks against the tester's guard, and the tester's report against the guard, before either is accepted.
+
+**Why.** In a real roadmap run, a planned check the guard refused came back as `error`, counted as a failing check, and stopped the milestone twice with `repeated_failure`, although every real check passed; another run spent iterations trying to fix code for a Playwright command that read the spec paths as project names ([#2](https://github.com/kiyeonjeon21/areteloop/issues/2), [#8](https://github.com/kiyeonjeon21/areteloop/issues/8)).
+A builder can only change code, so sending it a command problem wastes iterations and blames the milestone.
+The guard's decision is deterministic, so checking it in the hook costs nothing and catches the problem before any build.
+Resume answers used to be stored without reaching a stored plan; now they revise its checks, so "fix the check, then resume" works.
+
+**Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

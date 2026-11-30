@@ -335,7 +335,7 @@ function attach(run, phase, input, facts, config) {
   setCurrent(root, run.runId)
   const extra = {}
   const spec = latestOutput(root, run.runId, 'definer')
-  const plan = latestOutput(root, run.runId, 'planner')
+  const plan = latestPlan(events(root, run.runId))
   if (spec) extra.spec = spec
   if (plan) extra.plan = plan
   if (phase === 'build') extra.completedTaskIds = completedTasks(root, run.runId)
@@ -378,8 +378,10 @@ function resumeRun(input, facts, config) {
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
 
-  if (run.kind === 'roadmap') return workflowArgs(run, 'roadmap', inspect(root), roadmapResume(run, events(root, id)))
-  return workflowArgs(run, 'all', inspect(root), loopResume(events(root, id)))
+  // This resume's own answer, apart from all earlier clarifications: it may correct the stored plan.
+  const guidance = input.clarifications ? { guidance: redact(String(input.clarifications)) } : {}
+  if (run.kind === 'roadmap') return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...guidance })
+  return workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id)), ...guidance })
 }
 
 // The model copies these args into the Workflow call, so they carry only what the workflow
@@ -389,7 +391,7 @@ function slimTest(t) {
     headSha: t.headSha,
     workingTreeClean: t.workingTreeClean,
     notes: '',
-    checks: (t.checks || []).map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: (c.failures || []).map(f => ({ id: f.id, message: '' })), outputExcerpt: '' })),
+    checks: (t.checks || []).map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: (c.failures || []).map(f => ({ id: f.id, message: '' })), errorKind: c.errorKind || (c.status === 'error' ? 'other' : 'none'), outputExcerpt: '' })),
   }
 }
 
@@ -402,11 +404,15 @@ function loopResume(evs) {
   const extra = {}
   const spec = latest('definer')
   if (spec && !(spec.blockingQuestions || []).length) extra.spec = spec
-  const plan = extra.spec && latest('planner')
+  const plan = extra.spec && latestPlan(evs)
   if (!plan) return extra
   extra.plan = plan
   const baseline = latest('tester', e => e.phase === 'baseline')
-  if (baseline) extra.baseline = slimTest(baseline)
+  if (baseline) {
+    // A baseline result for a check whose command was revised since says nothing about the new command.
+    const stale = c => plan.checks.some(p => p.name === c.name && p.command !== c.command)
+    extra.baseline = slimTest({ ...baseline, checks: (baseline.checks || []).filter(c => !stale(c)) })
+  }
   const since = afterLastPlan(evs)
   extra.completedTaskIds = completedFrom(since)
   if (since.some(e => e.role === 'simplifier')) extra.simplifyDone = true
@@ -509,10 +515,22 @@ function latestOutput(root, runId, role, where = () => true) {
   return list.length ? list[list.length - 1].output : null
 }
 
+// A planner output with tasks is a plan; one with only checks revises the latest plan's checks.
+const isPlan = e => e.role === 'planner' && e.output && Array.isArray(e.output.tasks)
+
+function latestPlan(evs) {
+  let idx = -1
+  evs.forEach((e, i) => { if (isPlan(e)) idx = i })
+  if (idx < 0) return null
+  const revision = evs.slice(idx + 1).filter(e => e.role === 'planner' && e.output && Array.isArray(e.output.checks) && !Array.isArray(e.output.tasks)).pop()
+  return revision ? { ...evs[idx].output, checks: revision.output.checks } : evs[idx].output
+}
+
 // Events after the latest plan; task ids restart with every plan, so older ones do not count.
+// A revision of the checks keeps the plan's tasks, so it does not restart them.
 function afterLastPlan(evs) {
   let start = 0
-  evs.forEach((e, idx) => { if (e.role === 'planner') start = idx + 1 })
+  evs.forEach((e, idx) => { if (isPlan(e)) start = idx + 1 })
   return evs.slice(start)
 }
 
