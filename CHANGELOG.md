@@ -4,6 +4,23 @@
 
 All notable changes to this project are listed here.
 
+## [0.2.2] - 2026-11-30
+
+### Bug fixes
+
+- **guard:** Skip quoted and escaped parentheses when matching $(...) (#12)
+- **args:** Keep requirement text verbatim and accept a spec file outside the repository (#13)
+- **guard:** Refuse agent commits with an AI co-author trailer (#14)
+- **state:** Remove the build worktrees a run leaves behind (#15)
+- **status:** Mark stopped runs, close interrupted attempts, and stop showing stale results (#16)
+- **state:** Pass a small args reference to Workflow and let the hook expand it (#17)
+- **loop:** Route checks that cannot run back to the planner, and let resume answers revise them (#18)
+
+### Documentation
+
+- Fix the split results table and bring the README up to v0.2.1
+- Record the 0.2.2 release check, and set version 0.2.2
+
 ## [0.2.1] - 2026-11-29
 
 ### Features
