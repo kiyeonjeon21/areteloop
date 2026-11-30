@@ -8,6 +8,7 @@ import { decide, record } from '../plugin/scripts/hook.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
+process.env.CLAUDE_CONFIG_DIR = '/nonexistent-areteloop-test'
 const HOOK = fileURLToPath(new URL('../plugin/scripts/hook.mjs', import.meta.url))
 const bash = (role, command, cwd = '/tmp') => decide({ agent_type: `areteloop:${role}`, tool_name: 'Bash', tool_input: { command }, cwd })
 const denied = d => d && d.hookSpecificOutput.permissionDecision === 'deny'
@@ -97,6 +98,35 @@ test('publishing needs the shipper, pr mode and a PASS verdict', () => {
 
   const none = repoWithRun({ verdict: null })
   try { assert.ok(denied(bash('shipper', 'gh pr create --draft', none.dir))) } finally { none.cleanup() }
+})
+
+test('agent commits with an AI co-author trailer are denied unless the configuration allows them', () => {
+  // Found in real runs (issue #3): 48 of 92 builder commits carried the trailer despite the user's CLAUDE.md.
+  const r = tempRepo()
+  try {
+    sh(r.dir, 'git', ['switch', '-qc', 'feature'])
+    writeFileSync(join(r.dir, 'msg.txt'), 'feat: x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n')
+    const withTrailer = [
+      `git commit -m "feat: x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"`,
+      "git commit -m \"$(cat <<'EOF'\nfeat: x\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\nEOF\n)\"",
+      "git commit -F - <<'EOF'\nfeat: x\n\nco-authored-by: Claude Code <x@y.z>\nEOF",
+      'git commit -F msg.txt',
+      'git commit --file=msg.txt',
+      'git add a.js && git commit -m "feat: x\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"',
+    ]
+    for (const c of withTrailer) for (const role of ['builder', 'simplifier']) {
+      const d = bash(role, c, r.dir)
+      assert.ok(denied(d), `${role}: ${c}`)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without that line/)
+    }
+    // Ordinary commits, a person's trailer, and a message that only mentions the word pass.
+    for (const c of ['git commit -m "feat: x"', 'git commit -m "feat: x" -m "Co-Authored-By: Ada Lovelace <ada@example.com>"', 'git commit -m "docs: explain how Co-Authored-By: Claude lines are handled"']) {
+      assert.equal(bash('builder', c, r.dir), null, c)
+    }
+    mkdirSync(join(r.dir, '.claude'))
+    writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ allowCoAuthorTrailer: true }))
+    for (const c of withTrailer) assert.equal(bash('builder', c, r.dir), null, `allowed: ${c}`)
+  } finally { r.cleanup() }
 })
 
 test('agents never commit on the base or default branch', () => {

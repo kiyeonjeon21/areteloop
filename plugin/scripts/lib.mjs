@@ -184,7 +184,8 @@ export function configPaths(root) {
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
   if (c.limits !== undefined) {
     for (const [k, v] of Object.entries(c.limits || {})) {
@@ -203,7 +204,7 @@ export function validateConfig(c, source) {
 }
 
 export function loadConfig(root, flags = {}) {
-  const merged = { mode: 'local', limits: {}, models: {} }
+  const merged = { mode: 'local', limits: {}, models: {}, allowCoAuthorTrailer: false }
   const errors = []
   const sources = []
   for (const path of configPaths(root)) {
@@ -213,6 +214,7 @@ export function loadConfig(root, flags = {}) {
     if (errs.length) { errors.push(...errs); continue }
     sources.push(path)
     if (c.mode) merged.mode = c.mode
+    if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
     Object.assign(merged.limits, c.limits || {})
     Object.assign(merged.models, c.models || {})
   }
