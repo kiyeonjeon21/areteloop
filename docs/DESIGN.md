@@ -109,6 +109,12 @@ Plugin `userConfig` was not used: its values are not visible to the skill's scri
 
 **Rejected.** Writing the report from the main session: it costs a later-turn command that asks for permission in the default mode, and it is lost if the session ends first.
 
+The same holds for the workflow args.
+`prepare` stores them in the run's `args.json` and prints only a reference, `{areteloopArgs: {runId, attempt}}`, which the main session passes to the Workflow tool.
+The plugin's `PreToolUse` hook replaces the reference with the stored args through `updatedInput`, without a permission decision, so the user's permission rules still decide the call.
+Before, a resume made the main session read and re-type 60 to 75 KB of JSON ([#10](https://github.com/kiyeonjeon21/areteloop/issues/10)), costing tens of thousands of tokens and risking a silent difference.
+A reference the hook did not expand (stale attempt, other run, hooks disabled) reaches the workflow unchanged, and the workflow stops with `invalid_args` before dispatching anything.
+
 ## Resume uses recorded evidence
 
 **Choice.** `/areteloop:resume` rebuilds workflow args from `events.jsonl`: the specification (unless it still had open questions), the plan, the baseline, tasks finished in the main tree, and the number of iterations used.
@@ -151,11 +157,20 @@ Tasks finished only in a worktree are rebuilt, because their merge may not have 
 
 ## Starting from conversation, only by name
 
-**Choice.** `run`, `roadmap`, `resume` and `status` can be started by Claude, but their descriptions limit this to requests that mention areteloop, and say which flags to pass only when asked for. The step-by-step skills, including `ship`, keep `disable-model-invocation`.
+**Choice.** `run`, `roadmap`, `resume`, `status` and `stop` can be started by Claude, but their descriptions limit this to requests that mention areteloop, and say which flags to pass only when asked for. The step-by-step skills, including `ship`, keep `disable-model-invocation`.
 
 **Why.** Users want to say "areteloop로 만들어줘" without learning syntax, but an autonomous run that creates branches and commits must never start from an ordinary request.
 Claude writes a skill's arguments before it reads the skill, so the flag guidance has to be in the description: in testing, Claude invented a `--plan-only` flag until the description listed the real ones.
 The existing confirmations stay: the default permission mode asks before using the skill, and the first-commit and dirty-tree checks are unchanged.
+
+## Agent commits carry no AI co-author trailer by default
+
+**Choice.** The guard denies a builder's or simplifier's `git commit` whose message has a `Co-Authored-By:` trailer naming Claude or an `@anthropic.com` address, and tells the agent to commit again without it. `allowCoAuthorTrailer: true` in `areteloop.json` turns the check off.
+
+**Why.** The agents' prompts already said to follow the user's commit rules in CLAUDE.md, but in two real 0.2.1 runs 8 builder commits in one and 48 of 92 in the other still carried the trailer, and both branches had to be rewritten before merging.
+History is never rewritten in a run, so the message has to be right when the commit is made, which only a check in code can ensure.
+Blocking by default matches what a user who never configured anything gets from areteloop's own rules; a user who wants the trailer can allow it in one line.
+A person's co-author trailer and a message that merely mentions the word are not affected.
 
 ## A check that cannot run is not a failing check
 

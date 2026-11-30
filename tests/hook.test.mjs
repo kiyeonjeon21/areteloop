@@ -4,10 +4,12 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs } from '../plugin/scripts/hook.mjs'
+import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
+process.env.CLAUDE_CONFIG_DIR = '/nonexistent-areteloop-test'
 const HOOK = fileURLToPath(new URL('../plugin/scripts/hook.mjs', import.meta.url))
 const bash = (role, command, cwd = '/tmp') => decide({ agent_type: `areteloop:${role}`, tool_name: 'Bash', tool_input: { command }, cwd })
 const denied = d => d && d.hookSpecificOutput.permissionDecision === 'deny'
@@ -97,6 +99,35 @@ test('publishing needs the shipper, pr mode and a PASS verdict', () => {
 
   const none = repoWithRun({ verdict: null })
   try { assert.ok(denied(bash('shipper', 'gh pr create --draft', none.dir))) } finally { none.cleanup() }
+})
+
+test('agent commits with an AI co-author trailer are denied unless the configuration allows them', () => {
+  // Found in real runs (issue #3): 48 of 92 builder commits carried the trailer despite the user's CLAUDE.md.
+  const r = tempRepo()
+  try {
+    sh(r.dir, 'git', ['switch', '-qc', 'feature'])
+    writeFileSync(join(r.dir, 'msg.txt'), 'feat: x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n')
+    const withTrailer = [
+      `git commit -m "feat: x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"`,
+      "git commit -m \"$(cat <<'EOF'\nfeat: x\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\nEOF\n)\"",
+      "git commit -F - <<'EOF'\nfeat: x\n\nco-authored-by: Claude Code <x@y.z>\nEOF",
+      'git commit -F msg.txt',
+      'git commit --file=msg.txt',
+      'git add a.js && git commit -m "feat: x\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"',
+    ]
+    for (const c of withTrailer) for (const role of ['builder', 'simplifier']) {
+      const d = bash(role, c, r.dir)
+      assert.ok(denied(d), `${role}: ${c}`)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without that line/)
+    }
+    // Ordinary commits, a person's trailer, and a message that only mentions the word pass.
+    for (const c of ['git commit -m "feat: x"', 'git commit -m "feat: x" -m "Co-Authored-By: Ada Lovelace <ada@example.com>"', 'git commit -m "docs: explain how Co-Authored-By: Claude lines are handled"']) {
+      assert.equal(bash('builder', c, r.dir), null, c)
+    }
+    mkdirSync(join(r.dir, '.claude'))
+    writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ allowCoAuthorTrailer: true }))
+    for (const c of withTrailer) assert.equal(bash('builder', c, r.dir), null, `allowed: ${c}`)
+  } finally { r.cleanup() }
 })
 
 test('agents never commit on the base or default branch', () => {
@@ -233,6 +264,29 @@ test('review bypasses: ignored files and other worktrees are protected', () => {
 
 test('the guard denies commands it cannot parse', () => {
   assert.ok(denied(bash('builder', 'echo "unterminated')))
+  assert.ok(denied(bash('builder', 'echo $(ls')))
+  assert.ok(denied(bash('builder', "echo $(echo ')")))
+})
+
+test('parentheses that are quoted or escaped inside a command substitution do not end it', () => {
+  // Found in a real roadmap run: a planned check with an escaped \( in a grep pattern was denied as unparsable, twice, and failed the milestone.
+  const ok = [
+    String.raw`test "$(grep -cE "addEventListener\(['\"](push|notificationclick)" public/sw.js)" -eq 2`,
+    String.raw`test $(grep -c '(' a.txt) -eq 1`,
+    String.raw`test "$(grep -c ')' a.txt)" -eq 1`,
+    String.raw`echo "$(echo "a)b")"`,
+    String.raw`echo $(echo \))`,
+    'echo $(echo `echo )`)',
+    'echo "$(echo "$(echo "(")")"',
+  ]
+  for (const c of ok) assert.equal(bash('tester', c), null, c)
+})
+
+test('a quoted parenthesis cannot hide a command inside a command substitution', () => {
+  const pushes = ["echo $(echo ')'; git push origin main)", 'echo "$(echo "(" ; git push origin main)"', String.raw`echo $(echo \(; git push origin main)`]
+  for (const c of pushes) for (const role of ['builder', 'tester']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+  const writes = ["ls $(echo ')' ; rm a.txt)", 'ls "$(echo ")" && rm a.txt)"', 'ls "$(echo "(" ; echo x > a.txt)"']
+  for (const c of writes) assert.ok(denied(bash('tester', c)), c)
 })
 
 test('recording the workflow report finalizes the run without any later command', () => {
@@ -261,6 +315,31 @@ test('read-only roles may pipe through tee or redirect to terminal streams, neve
   for (const c of ['npm test | tee out.log', 'npm test | tee /dev/stderr out.log', 'npm test > /dev/sda', 'tee -a notes.txt < x', 'npm test > ./dev/stdout']) {
     assert.ok(denied(bash('tester', c)), c)
   }
+})
+
+test('the hook replaces the main session\'s Workflow args reference with the stored run context, and nothing else', () => {
+  const r = tempRepo()
+  try {
+    const full = JSON.parse(JSON.stringify(prepare({ phase: 'all', requirement: 'Add sum' }, r.dir)))
+    const ref = storeWorkflowArgs(full)
+    const call = (name, args, cwd = r.dir) => expandWorkflowArgs({ hook_event_name: 'PreToolUse', tool_name: 'Workflow', tool_input: { name, args }, cwd })
+    const d = call('areteloop:loop', ref.args)
+    assert.deepEqual(d.hookSpecificOutput.updatedInput, { name: 'areteloop:loop', args: full })
+    assert.equal(d.hookSpecificOutput.permissionDecision, undefined, 'the user\'s permission rules still decide')
+    assert.deepEqual(call('areteloop:loop', JSON.stringify(ref.args)).hookSpecificOutput.updatedInput.args, full)
+    // Left alone: another workflow, the other areteloop workflow, a stale attempt, an unsafe id, plain args.
+    assert.equal(call('other:loop', ref.args), null)
+    assert.equal(call('areteloop:milestones', ref.args), null)
+    assert.equal(call('areteloop:loop', { areteloopArgs: { runId: full.runId, attempt: 99 } }), null)
+    assert.equal(call('areteloop:loop', { areteloopArgs: { runId: '../x', attempt: 1 } }), null)
+    assert.equal(call('areteloop:loop', full), null)
+    // Through the hook process, as Claude Code runs it.
+    const out = execFileSync('node', [HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Workflow', tool_input: { name: 'areteloop:loop', args: ref.args }, cwd: r.dir }), encoding: 'utf8' })
+    assert.equal(JSON.parse(out).hookSpecificOutput.updatedInput.args.requirement, 'Add sum')
+    // The hook is registered for Workflow calls.
+    const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
+    assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)Workflow(\||$)/)
+  } finally { r.cleanup() }
 })
 
 test('a plan whose checks the tester could not run is sent back to the planner before it is accepted', () => {

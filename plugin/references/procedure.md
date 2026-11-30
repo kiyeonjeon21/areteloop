@@ -11,14 +11,15 @@ When the user typed the slash command, ARGUMENTS are theirs: skip this step.
 When you started this skill yourself because the user asked for areteloop in their own words:
 
 - Build ARGUMENTS from what the user said and what was settled earlier in this conversation. Do not add features they did not ask for.
-- Add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, and `--auto` (roadmap) only when they asked you to carry on to the end without stopping.
+- Put flags first, before the requirement, and add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, and `--auto` (roadmap) only when they asked you to carry on to the end without stopping.
 - Before preparing the run, tell the user in one line which command you are starting (`/areteloop:run` or `/areteloop:roadmap`), with which requirement and mode. Do not ask for confirmation: they already asked for areteloop. Every confirmation the steps below require still applies.
 
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
 Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
-For resume, text after the flags is the user's answers to earlier questions.
+Flags are read only at the start and the end; the text between them is kept exactly, so options mentioned in a requirement or an answer stay text.
+For resume, that text is the user's answers to earlier questions.
 
 ## 2. Check the preflight facts
 
@@ -43,11 +44,13 @@ ARETELOOP_ARGS
 ```
 
 If the command exits with an error, show its message to the user and stop.
-Otherwise its output is the workflow args JSON.
+Otherwise it prints one short line of JSON with `workflow`, `runId`, `mode`, `runBranch` (once a branch exists) and `args`.
+The full run context is stored with the run; `args` is only a reference to it.
 
 ## 4. Start the workflow
 
-Call the Workflow tool with `name` set to the `workflow` value in the args JSON (`areteloop:loop` or `areteloop:milestones`) and `args` set to the args JSON object, unchanged.
+Call the Workflow tool with `name` set to the `workflow` value (`areteloop:loop` or `areteloop:milestones`) and `args` set to the `args` object from that output, unchanged.
+The plugin replaces the reference with the stored run context when the call is made; do not read or rebuild the context yourself.
 
 If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` (and `Workflow(areteloop:milestones)` for roadmaps) in their allowed tools. Then stop. Do not run the phases by hand.
 
@@ -58,7 +61,7 @@ node <STATE> note <runId> workflowRunId=<the Workflow run id>
 ```
 
 Tell the user in one line that the run started, with its run id and that `/workflows` shows live progress.
-Name a run branch only if the args JSON has `repo.runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
+Name a run branch only if the output has `runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
 ## 5. Finish
 

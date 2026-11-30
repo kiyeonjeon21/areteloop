@@ -85,6 +85,9 @@ The spike scripts are not part of this repository; their results are recorded be
 - **verified** The `StructuredOutput` tool call is visible to `PreToolUse` and `PostToolUse` hooks, and `tool_input` holds the full validated object. areteloop records evidence from it.
 - **docs** A `PreToolUse` hook can return `permissionDecision: "deny"`; deny wins over every allow. Deny and ask rules are evaluated regardless of what a hook returns.
 - **docs** Exit code 2 blocks; other non-zero exit codes are non-blocking errors.
+- **docs** A `PreToolUse` hook can return `updatedInput`, which replaces the whole tool input; permission rules are evaluated against the returned input. Without a `permissionDecision` the call continues through the normal permission flow ([hooks](https://code.claude.com/docs/en/hooks)).
+- **verified** A plugin `PreToolUse` hook with matcher `Workflow` fires for the main session's Workflow call, with `tool_input` `{name, args}`. Returning `updatedInput` with new `args` and no `permissionDecision` changed the args the workflow received (`claude -p` with an allow rule). Without an allow rule, in default permission mode, the same call was still refused, and the denial showed the replaced input (Claude Code 2.1.332, 2026-11-30).
+- **verified** With this, `/areteloop:run --mode plan` ran end to end in default permission mode: the session passed a 60-byte reference, and the plan run finished.
 - **verified** When a `PreToolUse` hook denies a workflow subagent's `StructuredOutput` call with a reason, the subagent corrects its output and calls it again, and `agent()` returns the corrected value. Tested with a throwaway plugin whose hook refused one command and named another (Claude Code 2.1.332, 2026-11-30).
 
 ## Worktrees
@@ -94,6 +97,8 @@ The spike scripts are not part of this repository; their results are recorded be
 - **verified** `git reset --keep <sha>` inside a fresh worktree moves its branch to the run's current commit, and a commit made there is reachable from the main repository for merging.
 - **docs** The docs do not say how a worktree subagent's branch is handed back to the caller. areteloop has the builder report `branch` and `worktreePath` in its structured output.
 - **verified** `.claude/worktrees/` appears as untracked in `git status` unless excluded. areteloop adds it to `.git/info/exclude`.
+- **verified** A worktree's id is `<workflow run id>-<agent number>`, for example `wf_be7fbcc8-eca-5` on branch `worktree-wf_be7fbcc8-eca-5`. Agents in a workflow started with `workflow()` inside another one use the outer workflow's run id. Seen in the recorded builder outputs of a real roadmap run with 0.2.1 (2026-11-30).
+- **verified** A lane whose worktree has commits but was never merged (a failed or interrupted lane) stays after the workflow ends, with its `worktree-*` branch; `git worktree prune` does not remove it while the directory exists ([#6](https://github.com/kiyeonjeon21/areteloop/issues/6)).
 
 ## Headless execution
 
@@ -143,7 +148,7 @@ areteloop's differentiators:
 - **verified** A plugin workflow and a skill with the same name share one slash command, and typing it starts the workflow directly, without the skill.
 - **verified** When the guard blocked a planned check, testers sometimes ran an equivalent variant and reported it under the check's name. The tester now has to report such a check as an error.
 - **verified** The Bash tool result seen by `PostToolUse` hooks has `stdout`, `stderr` and `interrupted`, but no exit code, so a hook cannot cross-check reported exit codes.
-- **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Resume args are now compact.
+- **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Since 0.2.2 `prepare` prints only a reference; see Hooks.
 
 ## Learned while building v0.2.1
 
