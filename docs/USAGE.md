@@ -50,6 +50,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
 | `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
 | `/areteloop:status` | Report of the active or latest run | no |
+| `/areteloop:stop [run id]` | Mark a run stopped when its workflow is no longer running, and remove its leftover build worktrees | no |
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones; stops after the list unless `--auto` | not until resumed or `--auto` |
 | `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its recorded evidence | depends on the run |
 
@@ -68,9 +69,14 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 
+Flags are read only at the start and at the end of the arguments.
+Everything between them is your requirement or answer, kept exactly as you wrote it, with quotes and line breaks.
+So an answer such as `Playwright checks must use --project=unauthenticated` is passed on as text, not read as an option.
+An unknown option at the start is an error; a word in the middle that looks like an option is text.
+
 ## Asking in your own words
 
-`run`, `roadmap`, `resume` and `status` can be started by Claude when you ask for areteloop by name, in any language:
+`run`, `roadmap`, `resume`, `status` and `stop` can be started by Claude when you ask for areteloop by name, in any language:
 
 | You say | Claude starts |
 |---|---|
@@ -79,6 +85,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | "build a todo CLI with areteloop" | `/areteloop:roadmap` |
 | "areteloop, carry on" or answers to its questions | `/areteloop:resume` |
 | "what is areteloop doing?" | `/areteloop:status` |
+| "stop the areteloop run" | `/areteloop:stop` |
 
 Claude announces the command it starts in one line and adds a flag only when your words ask for it: a plan only (`--mode plan`), a pull request (`--mode pr`), or building without stopping (`--auto`).
 Requests that do not mention areteloop never start it.
@@ -102,7 +109,9 @@ Headless runs need the skill in their allow rules, for example `--allowedTools "
 
 ## Roadmaps
 
-`/areteloop:roadmap` takes a specification file inside the repository (Markdown or text), or a requirement typed directly.
+`/areteloop:roadmap` takes a specification file (Markdown or text), or a requirement typed directly.
+The file can be in the repository, or outside it, such as a Claude Code plan in `~/.claude/plans/`.
+A file outside the repository is copied into the run's evidence (`.git/areteloop/runs/<run id>/spec.md`, with secrets redacted), so later resumes do not need the original, and your working tree stays clean.
 A read-only roadmapper splits it into ordered milestones, each a complete, verifiable step; the first one sets up the project skeleton and a test command.
 Without `--auto` the run stops there, so you can review the list; `/areteloop:resume` then builds it.
 
@@ -119,7 +128,7 @@ They list the files first, and refuse when secrets (`.env`, keys, credentials) o
 - It refuses to start a code-changing phase on a dirty working tree. Commit or stash your changes first; areteloop never does either for you.
 - It creates `areteloop/<run id>` from your current HEAD and switches to it. Your original branch is untouched.
 - It keeps run state in `.git/areteloop/`, inside your git directory, so it never appears in your working tree or in commits.
-- Parallel builders use worktrees in `.claude/worktrees/`, which it adds to `.git/info/exclude`. Your `.gitignore` is not changed.
+- Parallel builders use worktrees in `.claude/worktrees/`, which it adds to `.git/info/exclude`. Your `.gitignore` is not changed. Worktrees and `worktree-*` branches a run leaves behind (for example from a lane that failed) are removed when the run ends or is resumed; other worktrees are never touched.
 - When the run ends you stay on the run branch. Return with `git switch <your branch>`.
 - It never merges, force-pushes, tags, releases or deploys.
 
@@ -144,9 +153,13 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 {
   "mode": "local",
   "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
-  "models": { "builder": "opus", "judge": "fable" }
+  "models": { "builder": "opus", "judge": "fable" },
+  "allowCoAuthorTrailer": false
 }
 ```
+
+`allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
+Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
 Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for tester and shipper.
 Values can be aliases (`fable`, `opus`, `sonnet`, `haiku`, `inherit`) or full model ids.
@@ -169,6 +182,12 @@ To start areteloop from a plain request in `-p`, also allow the skill, for examp
 
 `/areteloop:status` prints the run's status, termination reason, latest verification commands with exit codes, judge verdicts, unresolved issues and next steps.
 `/areteloop:status --json` prints everything as JSON.
+
+The report separates the current attempt from earlier ones.
+It shows when the current attempt started and when each step was recorded.
+A result from an earlier attempt is shown as one line, not as the current detail, and a milestone being retried shows `retrying (last attempt: <reason>)`.
+When a running run has recorded nothing for 30 minutes, the report says so.
+A long step can take that long, but if the workflow is gone (the session ended, the computer slept, or you stopped it), run `/areteloop:stop`; `/areteloop:resume` also closes an interrupted attempt before it starts the next one.
 The raw evidence is in `.git/areteloop/runs/<run id>/` (the report prints the exact path):
 
 - `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
@@ -190,6 +209,7 @@ Termination reasons:
 | `no_verification_command` | No way to verify the work was found or set up. |
 | `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
 | `max_agents`, `budget_exhausted` | A resource limit was reached. |
+| `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 
 ## Local development

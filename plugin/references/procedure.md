@@ -11,14 +11,15 @@ When the user typed the slash command, ARGUMENTS are theirs: skip this step.
 When you started this skill yourself because the user asked for areteloop in their own words:
 
 - Build ARGUMENTS from what the user said and what was settled earlier in this conversation. Do not add features they did not ask for.
-- Add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, and `--auto` (roadmap) only when they asked you to carry on to the end without stopping.
+- Put flags first, before the requirement, and add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, and `--auto` (roadmap) only when they asked you to carry on to the end without stopping.
 - Before preparing the run, tell the user in one line which command you are starting (`/areteloop:run` or `/areteloop:roadmap`), with which requirement and mode. Do not ask for confirmation: they already asked for areteloop. Every confirmation the steps below require still applies.
 
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
 Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
-For resume, text after the flags is the user's answers to earlier questions.
+Flags are read only at the start and the end; the text between them is kept exactly, so options mentioned in a requirement or an answer stay text.
+For resume, that text is the user's answers to earlier questions.
 
 ## 2. Check the preflight facts
 

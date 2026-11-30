@@ -1,12 +1,12 @@
 ---
 name: roadmap
-description: "Split larger work into milestones and build them one at a time on one branch, each behind its own independent quality gate; offers to create the first commit of a new project. Use when the user invokes /areteloop:roadmap, or explicitly asks to use areteloop for a new project, a specification document, or work that needs several steps (for example \"build a todo CLI with areteloop\"). Never use it for a request that does not mention areteloop. Arguments: a specification file path or the requirement in the user's words, plus only these flags when the user asked for them: --auto (build every milestone without stopping), --mode pr (open a draft pull request at the end)."
+description: "Split larger work into milestones and build them one at a time on one branch, each behind its own independent quality gate; offers to create the first commit of a new project. Use when the user invokes /areteloop:roadmap, or explicitly asks to use areteloop for a new project, a specification document, or work that needs several steps (for example \"build a todo CLI with areteloop\"). Never use it for a request that does not mention areteloop. Arguments: a specification file path (in the repository, or a plan file such as ~/.claude/plans/<name>.md) or the requirement in the user's words, plus only these flags when the user asked for them: --auto (build every milestone without stopping), --mode pr (open a draft pull request at the end)."
 argument-hint: "<spec file | requirement> [--auto] [--mode local|pr] [--max-milestones N]"
 allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/state.mjs *), Workflow(areteloop:loop), Workflow(areteloop:milestones), AskUserQuestion
 ---
 
 Split a larger piece of work into milestones and build them in order.
-ARGUMENTS name a specification file in the repository (for example `docs/SPEC.md`), or describe the work directly.
+ARGUMENTS name a specification file (for example `docs/SPEC.md`, or a Claude Code plan such as `~/.claude/plans/<name>.md`), or describe the work directly.
 Without `--auto`, the run stops after the milestones are listed; `/areteloop:resume` then builds them.
 With `--auto`, it builds every milestone in order and stops at the first one that does not pass its quality gate.
 All milestones share one local branch `areteloop/<run id>`; `--mode pr` opens one draft pull request after the last milestone passes.

@@ -10,6 +10,7 @@
 //   state.mjs finish <runId>            store the recorded final report, print the report
 //                                       (reads the result JSON on stdin only if none was recorded)
 //   state.mjs status [runId] [--json]   print a run report
+//   state.mjs stop [runId]              mark a run whose workflow is no longer running as stopped
 
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -153,62 +154,90 @@ function newRunId() {
 // ---------------------------------------------------------------------------
 
 const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones' }
+const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
+const FLAG_LIST = '--mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto'
 
-// Splits like a shell, but leniently: a quote opens a quoted token only at the start of a
-// token and closes only before whitespace or the end, so text such as don't stays literal.
-export function splitArgs(text) {
-  const tokens = []
-  const s = String(text || '').trim()
-  let i = 0
-  while (i < s.length) {
-    while (/\s/.test(s[i] || '')) i++
-    if (i >= s.length) break
-    const q = s[i]
-    if (q === '"' || q === "'") {
-      let j = i + 1
-      while (j < s.length && !(s[j] === q && (j + 1 === s.length || /\s/.test(s[j + 1])))) j++
-      if (j < s.length) { tokens.push(s.slice(i + 1, j)); i = j + 1; continue }
-    }
-    let j = i
-    while (j < s.length && !/\s/.test(s[j])) j++
-    tokens.push(s.slice(i, j))
-    i = j
-  }
-  return tokens
-}
-
+// Flags are read only at the start and at the end of the text. Everything between them is the
+// requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
+// tools contain options such as --project, and quotes and line breaks carry meaning.
 export function parseUserArgs(phase, text) {
-  const tokens = splitArgs(text)
+  const s = String(text || '')
   const input = { phase, flags: { limits: {}, models: {} } }
-  const words = []
-  for (let k = 0; k < tokens.length; k++) {
-    const t = tokens[k]
-    if (!/^--[a-z-]+(=|$)/.test(t)) { words.push(t); continue }
+  const tokens = [...s.matchAll(/\S+/g)].map(m => ({ text: m[0], start: m.index, end: m.index + m[0].length }))
+
+  // Leading flags: every token up to the first word that is not a flag.
+  let lo = 0
+  while (lo < tokens.length && /^--/.test(tokens[lo].text)) {
+    const t = tokens[lo].text
     const eq = t.indexOf('=')
     const name = eq < 0 ? t : t.slice(0, eq)
-    if (name === '--auto' && eq < 0) { input.auto = true; continue }
-    if (!['--mode', '--model', '--base', '--run'].includes(name) && !LIMIT_FLAGS[name]) {
-      throw new UserError(`Unknown option ${name}. Options: --mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto.`)
+    if (name === '--auto') {
+      if (eq >= 0) throw new UserError('--auto takes no value.')
+      input.auto = true
+      lo++
+      continue
     }
-    const value = eq < 0 ? tokens[++k] : t.slice(eq + 1)
+    if (!VALUE_FLAGS.includes(name)) throw new UserError(`Unknown option ${name}. Options: ${FLAG_LIST}.`)
+    const value = eq < 0 ? (tokens[lo + 1] && tokens[lo + 1].text) : t.slice(eq + 1)
     if (value === undefined) throw new UserError(`${name} needs a value.`)
-    if (name === '--mode') input.flags.mode = value
-    else if (LIMIT_FLAGS[name]) {
-      if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
-      input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
-    } else if (name === '--model') {
-      const m = /^([a-z]+)=(.+)$/.exec(value)
-      if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
-      input.flags.models[m[1]] = m[2]
-    } else if (name === '--base') input.base = value
-    else input.runId = value
+    applyFlag(input, name, value)
+    lo += eq < 0 ? 2 : 1
   }
-  const text2 = words.join(' ').trim()
-  input.words = words
-  if (phase === 'resume') input.clarifications = text2
-  else input.requirement = text2
+
+  // Trailing flags: only known flags, read backwards from the end.
+  let hi = tokens.length
+  while (hi > lo) {
+    const t = tokens[hi - 1].text
+    const eq = t.indexOf('=')
+    const name = eq < 0 ? t : t.slice(0, eq)
+    if (t === '--auto') { input.auto = true; hi--; continue }
+    if (name === '--auto') throw new UserError('--auto takes no value.')
+    if (eq >= 0 && VALUE_FLAGS.includes(name)) { applyFlag(input, name, t.slice(eq + 1)); hi--; continue }
+    if (VALUE_FLAGS.includes(t)) throw new UserError(`${t} needs a value.`)
+    const prev = hi - 2 >= lo ? tokens[hi - 2].text : null
+    if (prev && VALUE_FLAGS.includes(prev)) { applyFlag(input, prev, t); hi -= 2; continue }
+    break
+  }
+
+  const body = lo < hi ? unquote(s.slice(tokens[lo].start, tokens[hi - 1].end)) : ''
+  if (phase === 'resume') input.clarifications = body
+  else input.requirement = body
   if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
   return input
+}
+
+function applyFlag(input, name, value) {
+  if (name === '--mode') input.flags.mode = value
+  else if (LIMIT_FLAGS[name]) {
+    if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
+    input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
+  } else if (name === '--model') {
+    const m = /^([a-z]+)=(.+)$/.exec(value)
+    if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
+    input.flags.models[m[1]] = m[2]
+  } else if (name === '--base') input.base = value
+  else input.runId = value
+}
+
+// Removes one pair of quotes around the whole text, and only when it is the only pair:
+// "Change "a" to "b"" or "x" and "y" are left exactly as written.
+function unquote(text) {
+  for (const q of ['"', "'"]) {
+    if (text.length >= 2 && text[0] === q && text[text.length - 1] === q && text.split(q).length === 3) return text.slice(1, -1)
+  }
+  return text
+}
+
+// The first word of a text, which may be quoted, and the rest of the text unchanged.
+export function firstWord(text) {
+  const s = String(text || '').replace(/^\s+/, '')
+  const q = s[0]
+  if (q === '"' || q === "'") {
+    const end = s.indexOf(q, 1)
+    if (end > 0 && (end + 1 === s.length || /\s/.test(s[end + 1]))) return { word: s.slice(1, end), rest: s.slice(end + 1).trim() }
+  }
+  const m = /^\S*/.exec(s)
+  return { word: m[0], rest: s.slice(m[0].length).trim() }
 }
 
 // ---------------------------------------------------------------------------
@@ -241,12 +270,12 @@ function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
   let requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
-  let specPath = null
+  let spec = null
   if (phase === 'roadmap') {
-    const words = input.words || splitArgs(requirement)
-    specPath = specFile(root, words[0])
-    if (specPath) requirement = words.slice(1).join(' ').trim()
-    if (!specPath && !requirement) throw new UserError('A specification file or a requirement is needed, e.g. /areteloop:roadmap docs/SPEC.md.')
+    const { word, rest } = firstWord(requirement)
+    spec = specFile(root, word)
+    if (spec) requirement = rest
+    if (!spec && !requirement) throw new UserError('A specification file or a requirement is needed, e.g. /areteloop:roadmap docs/SPEC.md.')
   }
   if (['all', 'define', 'plan'].includes(phase) && !requirement) throw new UserError('A requirement is needed, e.g. /areteloop:run "Add a --verbose flag".')
 
@@ -282,25 +311,37 @@ function createRun(phase, input, facts, config) {
     status: 'running',
     history: [{ phase, startedAt: new Date().toISOString() }],
   }
-  if (phase === 'roadmap') Object.assign(run, { kind: 'roadmap', auto: !!input.auto, specPath: specPath || undefined })
+  // A file outside the repository (for example a Claude Code plan) is copied into the run's
+  // evidence, so agents can read it and a resume does not depend on it staying where it was.
+  const copied = spec && !spec.inRepo ? join(runDir(root, runId), 'spec.md') : undefined
+  const specPath = spec ? copied || spec.path : undefined
+  if (phase === 'roadmap') Object.assign(run, { kind: 'roadmap', auto: !!input.auto, specPath, specSource: copied ? spec.path : undefined })
   writeJSON(join(runDir(root, runId), 'run.json'), run)
+  if (copied) writeFileSync(copied, redact(readFileSync(spec.path, 'utf8')))
   setCurrent(root, runId)
-  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath: specPath || undefined, auto: !!input.auto } : {})
+  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath, auto: !!input.auto } : {})
 }
 
-// A specification file named as the first argument. It must be a file inside the repository.
+const SPEC_EXTENSIONS = /\.(md|markdown|txt|rst|adoc)$/i
+const MAX_SPEC_BYTES = 1024 * 1024
+
+// A specification file named as the first word. Inside the repository it is referenced by its
+// relative path; outside it (for example ~/.claude/plans/x.md) it must be a readable text file.
 function specFile(root, word) {
   if (!word || !/[./]/.test(word)) return null
-  const abs = resolve(process.cwd(), word)
+  const expanded = word === '~' || word.startsWith('~/') ? join(homedir(), word.slice(1)) : word
+  const abs = resolve(process.cwd(), expanded)
   if (!existsSync(abs)) {
-    if (/\.(md|markdown|txt|rst|adoc)$/i.test(word)) throw new UserError(`The specification file ${word} does not exist.`)
+    if (SPEC_EXTENSIONS.test(word)) throw new UserError(`The specification file ${word} does not exist.`)
     return null
   }
   const real = realpathSync(abs)
   const realRoot = realpathSync(root)
-  if (!real.startsWith(realRoot + sep)) throw new UserError(`The specification file must be inside the repository: ${word}`)
   if (!statSync(real).isFile()) throw new UserError(`${word} is not a file.`)
-  return relative(realRoot, real).split(sep).join('/')
+  if (real.startsWith(realRoot + sep)) return { inRepo: true, path: relative(realRoot, real).split(sep).join('/') }
+  if (!SPEC_EXTENSIONS.test(real)) throw new UserError(`A specification file outside the repository must be a text document (.md, .txt, .rst or .adoc): ${word}`)
+  if (statSync(real).size > MAX_SPEC_BYTES) throw new UserError(`The specification file is larger than 1 MB: ${word}`)
+  return { inRepo: false, path: real }
 }
 
 function attachableRun(root, facts, phase, wanted) {
@@ -328,6 +369,7 @@ function attach(run, phase, input, facts, config) {
   if (run.mode === 'plan') run.mode = 'local'
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
+  closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
   run.history.push({ phase, startedAt: new Date().toISOString() })
@@ -352,6 +394,8 @@ function resumeRun(input, facts, config) {
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
+  // Earlier attempts have ended, so their leftover build worktrees can go.
+  cleanupWorktrees(root, id)
   if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
     // Never let the switch replace the user's ignored files.
@@ -372,6 +416,7 @@ function resumeRun(input, facts, config) {
   }
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
+  closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
   run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
@@ -608,7 +653,80 @@ export function finalizeRun(root, runId, result) {
   run.terminationReason = kept.terminationReason
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
+  cleanupWorktrees(root, runId)
   return true
+}
+
+// ---------------------------------------------------------------------------
+// Build worktrees
+// ---------------------------------------------------------------------------
+
+const WORKFLOW_ID = /^wf_[A-Za-z0-9-]{6,80}$/
+
+// The worktrees and worktree-* branches that this run's workflows created for parallel builders.
+// Claude Code names them <workflow run id>-<agent number> in .claude/worktrees/; a nested
+// milestone loop uses its parent's id. A merged lane is removed by the workflow itself, so what
+// is left is a lane that failed, conflicted or was interrupted, and the workflow rebuilt that
+// work in the main tree. Other workflows' and the user's own worktrees are never touched.
+export function cleanupWorktrees(root, runId) {
+  const run = readJSON(join(runDir(root, runId), 'run.json'))
+  if (!run) return []
+  const ids = new Set((run.history || []).map(h => h.workflowRunId).filter(id => WORKFLOW_ID.test(String(id || ''))))
+  for (const e of events(root, runId)) {
+    const m = e.role === 'builder' && /\/\.claude\/worktrees\/(wf_[A-Za-z0-9-]+)-\d+$/.exec(String((e.output && e.output.worktreePath) || ''))
+    if (m && WORKFLOW_ID.test(m[1])) ids.add(m[1])
+  }
+  if (!ids.size) return []
+  const ours = name => [...ids].some(id => name.startsWith(`${id}-`) && /^\d+$/.test(name.slice(id.length + 1)))
+  const base = join(realpathSync(root), '.claude', 'worktrees')
+  const removed = []
+  const listed = git(['worktree', 'list', '--porcelain'], root, { allowFail: true }) || ''
+  for (const block of listed.split('\n\n')) {
+    const path = (/^worktree (.+)$/m.exec(block) || [])[1]
+    if (!path || !existsSync(path)) continue
+    const real = realpathSync(path)
+    const name = real.slice(base.length + 1)
+    if (!real.startsWith(base + sep) || name.includes(sep) || !ours(name)) continue
+    // Twice --force: a worktree an interrupted agent left locked is still this run's own.
+    if (git(['worktree', 'remove', '--force', '--force', real], root, { allowFail: true }) !== null) removed.push(`.claude/worktrees/${name}`)
+  }
+  git(['worktree', 'prune'], root, { allowFail: true })
+  const branches = git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/worktree-wf_*'], root, { allowFail: true }) || ''
+  for (const b of branches.split('\n').filter(Boolean)) {
+    if (ours(b.slice('worktree-'.length)) && git(['branch', '-D', b], root, { allowFail: true }) !== null) removed.push(b)
+  }
+  return removed
+}
+
+// An attempt whose workflow never recorded a result: it was cancelled, or the session ended or
+// the computer slept. It is closed at its last recorded step, or at `endedAt` for an explicit stop.
+function closeOpenAttempt(root, run, reason, endedAt) {
+  const last = run.history[run.history.length - 1]
+  if (!last || last.endedAt) return
+  const steps = events(root, run.runId).filter(e => e.at && e.at >= last.startedAt)
+  last.endedAt = endedAt || (steps.length ? steps[steps.length - 1].at : last.startedAt)
+  last.durationMs = Math.max(0, Date.parse(last.endedAt) - Date.parse(last.startedAt))
+  last.status = 'stopped'
+  last.terminationReason = reason
+}
+
+export function stop(runId, cwd) {
+  const root = mainRoot(cwd)
+  if (!root) throw new UserError('Not inside a git repository.')
+  const id = runId || readCurrent(root) || listRuns(root)[0]
+  if (!id) throw new UserError('There is no areteloop run in this repository.')
+  if (!SAFE_ID.test(id)) throw new UserError(`Unknown run id "${id}".`)
+  const path = join(runDir(root, id), 'run.json')
+  const run = readJSON(path)
+  if (!run) throw new UserError(`Run ${id} was not found.`)
+  if (run.status !== 'running') return `Run ${id} is not running (status ${run.status}); nothing was changed.`
+  closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
+  run.status = 'stopped'
+  run.terminationReason = 'stopped_by_user'
+  writeJSON(path, run)
+  if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
+  const removed = cleanupWorktrees(root, id)
+  return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
 }
 
 export function note(runId, pair, cwd) {
@@ -640,18 +758,39 @@ export function statusData(runId, cwd) {
   const lastTest = lastTestEvent
   const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
   const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
+  const attempt = run.history[run.history.length - 1]
+  const running = run.status === 'running'
+  // result.json belongs to the current attempt only if that attempt ended with it. Otherwise it
+  // describes an earlier attempt and must not be shown as the run's current detail.
+  const current = !!(result && attempt.endedAt && attempt.status === result.status && attempt.terminationReason === result.terminationReason)
+  const previous = result && !current ? [...run.history].reverse().find(h => h.endedAt && h.status === result.status && h.terminationReason === result.terminationReason) : null
   let milestones = null
   if (run.kind === 'roadmap') {
     const rm = [...ev].reverse().find(e => e.role === 'roadmapper')
-    const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result).map(e => e.output.result)
-    const current = lastEvent && lastEvent.milestone
+    const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result)
+    const passed = new Set(results.filter(e => e.output.result.gatePassed === true).map(e => e.output.result.milestone))
+    // Milestones run in order, so a running roadmap is working on the first one not yet passed.
+    const active = rm && running ? rm.output.milestones.find(m => !passed.has(m.id)) : null
     milestones = rm ? rm.output.milestones.map(m => {
-      const r = [...results].reverse().find(x => x.milestone === m.id)
-      const state = r ? (r.gatePassed ? 'passed' : `failed (${r.terminationReason})`) : current === m.id && run.status === 'running' ? 'in progress' : 'pending'
+      const last = [...results].reverse().find(e => e.output.result.milestone === m.id)
+      const r = last && last.output.result
+      let state = 'pending'
+      if (passed.has(m.id)) state = 'passed'
+      else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
+      else if (r) state = `failed (${r.terminationReason})`
       return { id: m.id, title: m.title, state }
     }) : []
   }
-  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result, durationMs, milestones }
+  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+}
+
+const STALE_MS = 30 * 60 * 1000
+
+function when(iso, now) {
+  if (!iso) return ''
+  const mins = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
+  const ago = mins < 1 ? 'just now' : mins < 120 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`
+  return `${iso.slice(0, 16).replace('T', ' ')} UTC, ${ago}`
 }
 
 export function status(runId, cwd, { asJson = false } = {}) {
@@ -659,17 +798,28 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (!d) return 'No areteloop runs in this repository yet.'
   if (asJson) return JSON.stringify(d, null, 2)
   const { run, result } = d
+  const now = Date.now()
   const lines = []
   lines.push(`areteloop run ${run.runId} (plugin ${run.pluginVersion})`)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
+  const att = d.attempt
+  lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
+  if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)
   lines.push(`Mode: ${run.mode}`)
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
-  if (run.specPath) lines.push(`Specification: ${run.specPath}`)
-  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}`)
+  if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
+  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
+  if (run.status === 'running') {
+    const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt].filter(Boolean).sort().pop()
+    if (lastAt && now - Date.parse(lastAt) > STALE_MS) {
+      lines.push(`Nothing has been recorded for ${Math.round((now - Date.parse(lastAt)) / 60000)} min. A long step can take this long; if the workflow is no longer running (see /workflows), run /areteloop:stop to mark the run stopped, or /areteloop:resume to continue it.`)
+    }
+  }
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(12)} ${m.title}`)
+    const w = Math.max(...d.milestones.map(m => m.state.length))
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
@@ -706,6 +856,10 @@ export function status(runId, cwd, { asJson = false } = {}) {
       lines.push('Next steps:')
       for (const s of result.nextSteps) lines.push(`  - ${s}`)
     }
+  }
+  if (!result && ['stopped_by_user', 'interrupted'].includes(run.terminationReason)) {
+    lines.push('Next steps:')
+    lines.push('  - Run /areteloop:resume to continue from the recorded evidence. Nothing on the run branch was changed or deleted.')
   }
   lines.push(`Evidence: ${d.dir}`)
   return lines.join('\n')
@@ -750,13 +904,18 @@ function main(argv) {
       return note(rest[0], rest[1], cwd)
     case 'finish':
       return finish(rest[0], () => { const t = readStdin().trim(); return t ? parseJSON(t, 'The workflow result') : null }, cwd)
+    case 'stop': {
+      // The run id comes on stdin, from the skill's quoted heredoc, or as an argument.
+      const id = rest[0] || readStdin().trim().split(/\s+/)[0] || undefined
+      return stop(id, cwd)
+    }
     case 'status': {
       const asJson = rest.includes('--json')
       const id = rest.find(a => !a.startsWith('--'))
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
+      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId]')
   }
 }
 

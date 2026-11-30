@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, splitArgs } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -293,13 +293,14 @@ test('every skill that injects the procedure does it through the state script, n
 
 test('raw arguments are parsed into requirement and flags by the script', () => {
   assert.deepEqual(parseUserArgs('all', '"Add a --json flag to export" --mode plan --max-iterations 3 --model builder=sonnet --model judge=opus'), {
-    phase: 'all', requirement: 'Add a --json flag to export', words: ['Add a --json flag to export'], flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
+    phase: 'all', requirement: 'Add a --json flag to export', flags: { mode: 'plan', limits: { maxIterations: 3 }, models: { builder: 'sonnet', judge: 'opus' } },
   })
   const rm = parseUserArgs('roadmap', 'docs/SPEC.md --auto --max-milestones 4')
   assert.equal(rm.auto, true)
   assert.equal(rm.flags.limits.maxMilestones, 4)
-  assert.deepEqual(rm.words, ['docs/SPEC.md'])
-  assert.throws(() => parseUserArgs('roadmap', 'x --auto=yes'), /Unknown option --auto/)
+  assert.equal(rm.requirement, 'docs/SPEC.md')
+  assert.equal(parseUserArgs('roadmap', '--auto --mode pr docs/SPEC.md').requirement, 'docs/SPEC.md')
+  assert.throws(() => parseUserArgs('roadmap', 'x --auto=yes'), /--auto takes no value/)
   assert.equal(parseUserArgs('all', "Don't break the API, add caching").requirement, "Don't break the API, add caching")
   assert.equal(parseUserArgs('all', 'Add x --max-parallel=2').flags.limits.maxParallel, 2)
   assert.equal(parseUserArgs('review', '--base main').base, 'main')
@@ -307,10 +308,28 @@ test('raw arguments are parsed into requirement and flags by the script', () => 
   assert.equal(r.runId, '20261129-000000-abcd')
   assert.equal(r.clarifications, 'use Redis, not Memcached')
   assert.throws(() => parseUserArgs('all', 'x --max-iterations three'), /whole number/)
-  assert.throws(() => parseUserArgs('all', 'x --force'), /Unknown option --force/)
+  assert.throws(() => parseUserArgs('all', 'x --max-iterations'), /needs a value/)
+  assert.throws(() => parseUserArgs('all', '--force x'), /Unknown option --force/)
   assert.throws(() => parseUserArgs('all', 'x --model sonnet'), /ROLE=MODEL/)
   assert.throws(() => parseUserArgs('resume', '--run ../../x'), /Unknown run id/)
-  assert.deepEqual(splitArgs(`'single quoted' "double" plain`), ['single quoted', 'double', 'plain'])
+})
+
+test('text between the flags is kept byte for byte, including options, quotes and line breaks', () => {
+  // Found in real runs (issue #1): an answer mentioning a Playwright option failed as an unknown
+  // option, and quotes and line breaks in a requirement were dropped or collapsed.
+  const answer = 'Playwright checks must use --project=unauthenticated, and pass --grep @smoke too.'
+  assert.equal(parseUserArgs('resume', answer).clarifications, answer)
+  assert.equal(parseUserArgs('resume', `--run 20261129-000000-abcd ${answer}`).clarifications, answer)
+  const korean = '사용자 요청: 버튼 문구를 "단골로"로 바꾸고,\n배너는 "오늘 밤, 산에 불이 켜져요"로 업데이트해줘.\n\n두 번째 문단.'
+  assert.equal(parseUserArgs('roadmap', korean).requirement, korean)
+  assert.equal(parseUserArgs('roadmap', `--auto ${korean}\n--mode pr`).requirement, korean)
+  const check = `Use this check instead: grep -q 'addEventListener("push"' public/sw.js`
+  assert.equal(parseUserArgs('resume', check).clarifications, check)
+  // A flag-like word in the middle is text; only the start and the end are read as flags.
+  assert.equal(parseUserArgs('all', 'Add --dry-run to the deploy script --mode plan').requirement, 'Add --dry-run to the deploy script')
+  // Quotes are removed only when one pair wraps the whole text.
+  assert.equal(parseUserArgs('all', `'Rename "a" to "b"'`).requirement, 'Rename "a" to "b"')
+  assert.equal(parseUserArgs('all', '"a" and "b"').requirement, '"a" and "b"')
 })
 
 test('the prepare CLI takes the phase and raw arguments, with no JSON from the model', () => {
@@ -371,7 +390,7 @@ test('roadmap prepare detects a spec file inside the repository and names the ro
       assert.equal(b.auto, true)
       assert.match(b.repo.runBranch, /^areteloop\//)
       assert.throws(() => prepare(parseUserArgs('roadmap', 'docs/MISSING.md'), r.dir), /does not exist/)
-      assert.throws(() => prepare(parseUserArgs('roadmap', '/etc/hosts'), r.dir), /inside the repository/)
+      assert.throws(() => prepare(parseUserArgs('roadmap', '/etc/hosts'), r.dir), /must be a text document/)
       const t = prepare(parseUserArgs('roadmap', 'Build a todo CLI with add and list'), r.dir)
       assert.equal(t.specPath, undefined)
       assert.equal(t.requirement, 'Build a todo CLI with add and list')
@@ -379,6 +398,29 @@ test('roadmap prepare detects a spec file inside the repository and names the ro
     const normal = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
     assert.equal(normal.workflow, 'areteloop:loop')
   } finally { r.cleanup() }
+})
+
+test('a specification file outside the repository is copied into the run, so resume does not need it', () => {
+  // Issue #9: a Claude Code plan in ~/.claude/plans was refused.
+  const r = tempRepo()
+  const outside = mkdtempSync(join(tmpdir(), 'areteloop-plan-'))
+  try {
+    const plan = join(outside, 'my plan.md')
+    writeFileSync(plan, '# Plan\n\nAdd "export" with api_key=supersecretvalue123\n')
+    const a = prepare(parseUserArgs('roadmap', `"${plan}" start with export`), r.dir)
+    assert.equal(a.requirement, 'start with export')
+    assert.ok(a.specPath.endsWith(`/areteloop/runs/${a.runId}/spec.md`), a.specPath)
+    const copy = readFileSync(a.specPath, 'utf8')
+    assert.match(copy, /Add "export"/)
+    assert.doesNotMatch(copy, /supersecretvalue123/, 'the copy is redacted')
+    assert.equal(statusData(a.runId, r.dir).run.specSource, realpathSync(plan))
+    assert.equal(sh(r.dir, 'git', ['status', '--porcelain']), '', 'the copy does not dirty the tree')
+    rmSync(plan)
+    finish(a.runId, { status: 'planned', terminationReason: 'roadmap_only' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).specPath, a.specPath)
+    writeFileSync(join(outside, 'data.json'), '{}')
+    assert.throws(() => prepare(parseUserArgs('roadmap', join(outside, 'data.json')), r.dir), /must be a text document/)
+  } finally { r.cleanup(); rmSync(outside, { recursive: true, force: true }) }
 })
 
 test('roadmap resume skips passed milestones, carries their checks, and retries a failed one with a full budget', () => {
@@ -407,7 +449,8 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     assert.equal(res.resumeMilestone.iterationsUsed, undefined)
     assert.match(res.repo.runBranch, /^areteloop\//, 'implementing the roadmap creates the run branch')
     const text = statusData(a.runId, r.dir).milestones
-    assert.deepEqual(text.map(m => m.state), ['passed', 'failed (max_iterations)', 'pending'])
+    // While the resume runs, M2 is being retried; its earlier failure is not its current state (issue #11).
+    assert.deepEqual(text.map(m => m.state), ['passed', 'retrying (last attempt: max_iterations)', 'pending'])
   } finally { r.cleanup() }
 })
 
@@ -513,7 +556,7 @@ test('resume args stay small: baselines carry no output excerpts and the JSON is
   } finally { r.cleanup() }
 })
 
-test('only run, roadmap, resume and status can be started from conversation, and only for areteloop', () => {
+test('only run, roadmap, resume, status and stop can be started from conversation, and only for areteloop', () => {
   const dir = fileURLToPath(new URL('../plugin/skills/', import.meta.url))
   const open = []
   for (const name of readdirSync(dir)) {
@@ -525,7 +568,157 @@ test('only run, roadmap, resume and status can be started from conversation, and
     assert.match(description, /areteloop/, name)
     if (name !== 'status') assert.match(description, /Never use it for a request that does not mention areteloop/, name)
   }
-  assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status'])
+  assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status', 'stop'])
+})
+
+test('build worktrees and worktree branches a run leaves behind are removed when it ends or resumes', () => {
+  // Found in a real roadmap run (issue #6): a failed lane's worktree and branch stayed after the run.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    note(a.runId, 'workflowRunId=wf_be7fbcc8-eca', r.dir)
+    const add = (name, extra = () => {}) => {
+      const path = join(r.dir, '.claude', 'worktrees', name)
+      sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', `worktree-${name}`, path, 'HEAD'])
+      extra(path)
+      return path
+    }
+    // An unmerged lane with a commit, one with untracked files, and one that is locked.
+    add('wf_be7fbcc8-eca-5', p => { writeFileSync(join(p, 'a.txt'), 'a'); sh(p, 'git', ['add', 'a.txt']); sh(p, 'git', ['commit', '-qm', 'lane']) })
+    add('wf_be7fbcc8-eca-6', p => writeFileSync(join(p, 'untracked.txt'), 'x'))
+    add('wf_be7fbcc8-eca-7', () => sh(r.dir, 'git', ['worktree', 'lock', join(r.dir, '.claude', 'worktrees', 'wf_be7fbcc8-eca-7')]))
+    // A lane recorded by a builder of a workflow whose id was never noted.
+    const recorded = add('wf_aa11bb22-ccc-3')
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'failed', worktreePath: recorded, branch: 'worktree-wf_aa11bb22-ccc-3', completedTaskIds: [] } })
+    // Not this run's: another workflow's worktree, a branch left without a worktree by it, and the user's own.
+    add('wf_99999999-zzz-1')
+    sh(r.dir, 'git', ['branch', 'worktree-wf_99999999-zzz-2'])
+    sh(r.dir, 'git', ['branch', 'worktree-wf_be7fbcc8-eca-9'])
+    const mine = join(r.dir, '..', `${basename(r.dir)}-mine`)
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'my-feature', mine, 'HEAD'])
+    try {
+      finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+      const left = sh(r.dir, 'git', ['worktree', 'list'])
+      for (const n of ['wf_be7fbcc8-eca-5', 'wf_be7fbcc8-eca-6', 'wf_be7fbcc8-eca-7', 'wf_aa11bb22-ccc-3']) {
+        assert.doesNotMatch(left, new RegExp(n), n)
+        assert.ok(!existsSync(join(r.dir, '.claude', 'worktrees', n)), n)
+      }
+      assert.match(left, /wf_99999999-zzz-1/)
+      assert.match(left, /-mine /)
+      const branches = sh(r.dir, 'git', ['branch', '--list'])
+      assert.doesNotMatch(branches, /worktree-wf_be7fbcc8|worktree-wf_aa11bb22/)
+      assert.match(branches, /worktree-wf_99999999-zzz-1/)
+      assert.match(branches, /worktree-wf_99999999-zzz-2/)
+      assert.match(branches, /my-feature/)
+      // Resume cleans up what an interrupted attempt left, before it starts.
+      note(a.runId, 'workflowRunId=wf_cc33dd44-eee', r.dir)
+      add('wf_cc33dd44-eee-2')
+      prepare({ phase: 'resume' }, r.dir)
+      assert.doesNotMatch(sh(r.dir, 'git', ['worktree', 'list']), /wf_cc33dd44/)
+      assert.deepEqual(cleanupWorktrees(r.dir, a.runId), [])
+    } finally { rmSync(mine, { recursive: true, force: true }) }
+  } finally { r.cleanup() }
+})
+
+test('a run whose workflow was stopped can be marked stopped, and resume closes an interrupted attempt', () => {
+  // Issue #11: after TaskStop, or when the session ended, status said "running" forever.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { at: new Date().toISOString(), role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    const out = execFileSync('node', [STATE, 'stop'], { cwd: r.dir, input: `${a.runId}\n`, encoding: 'utf8', env })
+    assert.match(out, /is marked stopped/)
+    assert.match(out, /^Status: stopped \(stopped_by_user\)$/m)
+    assert.match(out, /Run \/areteloop:resume to continue/)
+    const run = statusData(a.runId, r.dir).run
+    assert.equal(run.history[0].terminationReason, 'stopped_by_user')
+    assert.ok(run.history[0].endedAt)
+    assert.match(stop(a.runId, r.dir), /is not running/)
+    // A resume whose workflow then disappears is closed as interrupted by the next resume.
+    prepare({ phase: 'resume' }, r.dir)
+    const step = new Date(Date.now() + 1000).toISOString()
+    addEvent(r.dir, a.runId, { at: step, role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [] } })
+    prepare({ phase: 'resume' }, r.dir)
+    const h = statusData(a.runId, r.dir).run.history
+    assert.equal(h.length, 3)
+    assert.equal(h[1].terminationReason, 'interrupted')
+    assert.equal(h[1].endedAt, step, 'closed at its last recorded step')
+    assert.equal(h[2].endedAt, undefined)
+    assert.throws(() => stop('../x', r.dir), /Unknown run id/)
+  } finally { r.cleanup() }
+})
+
+test('status shows an earlier attempt\'s result as earlier, and warns when a running run has gone quiet', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', detail: 'Milestone M1 did not pass its quality gate', unresolved: ['check t failed'] }, r.dir)
+    let text = status(a.runId, r.dir)
+    assert.match(text, /^Detail: Milestone M1 did not pass/m)
+    prepare({ phase: 'resume' }, r.dir)
+    text = status(a.runId, r.dir)
+    assert.match(text, /^Status: running$/m)
+    assert.match(text, /^Current attempt: resume, started \d{4}-\d\d-\d\d \d\d:\d\d UTC, just now$/m)
+    assert.match(text, /^Previous attempt \(all\) ended stopped \(milestone_failed\); its details are no longer current\.$/m)
+    assert.doesNotMatch(text, /Detail:|Unresolved:|check t failed/)
+    assert.doesNotMatch(text, /Nothing has been recorded/)
+    // Two hours without a recorded step.
+    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    const run = JSON.parse(readFileSync(path, 'utf8'))
+    run.history.at(-1).startedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+    writeFileSync(path, JSON.stringify(run))
+    text = status(a.runId, r.dir)
+    assert.match(text, /Nothing has been recorded for 120 min\..*\/areteloop:stop/)
+  } finally { r.cleanup() }
+})
+
+test('build worktrees and worktree branches a run leaves behind are removed when it ends or resumes', () => {
+  // Found in a real roadmap run (issue #6): a failed lane's worktree and branch stayed after the run.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    note(a.runId, 'workflowRunId=wf_be7fbcc8-eca', r.dir)
+    const add = (name, extra = () => {}) => {
+      const path = join(r.dir, '.claude', 'worktrees', name)
+      sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', `worktree-${name}`, path, 'HEAD'])
+      extra(path)
+      return path
+    }
+    // An unmerged lane with a commit, one with untracked files, and one that is locked.
+    add('wf_be7fbcc8-eca-5', p => { writeFileSync(join(p, 'a.txt'), 'a'); sh(p, 'git', ['add', 'a.txt']); sh(p, 'git', ['commit', '-qm', 'lane']) })
+    add('wf_be7fbcc8-eca-6', p => writeFileSync(join(p, 'untracked.txt'), 'x'))
+    add('wf_be7fbcc8-eca-7', () => sh(r.dir, 'git', ['worktree', 'lock', join(r.dir, '.claude', 'worktrees', 'wf_be7fbcc8-eca-7')]))
+    // A lane recorded by a builder of a workflow whose id was never noted.
+    const recorded = add('wf_aa11bb22-ccc-3')
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'failed', worktreePath: recorded, branch: 'worktree-wf_aa11bb22-ccc-3', completedTaskIds: [] } })
+    // Not this run's: another workflow's worktree, a branch left without a worktree by it, and the user's own.
+    add('wf_99999999-zzz-1')
+    sh(r.dir, 'git', ['branch', 'worktree-wf_99999999-zzz-2'])
+    sh(r.dir, 'git', ['branch', 'worktree-wf_be7fbcc8-eca-9'])
+    const mine = join(r.dir, '..', `${basename(r.dir)}-mine`)
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'my-feature', mine, 'HEAD'])
+    try {
+      finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+      const left = sh(r.dir, 'git', ['worktree', 'list'])
+      for (const n of ['wf_be7fbcc8-eca-5', 'wf_be7fbcc8-eca-6', 'wf_be7fbcc8-eca-7', 'wf_aa11bb22-ccc-3']) {
+        assert.doesNotMatch(left, new RegExp(n), n)
+        assert.ok(!existsSync(join(r.dir, '.claude', 'worktrees', n)), n)
+      }
+      assert.match(left, /wf_99999999-zzz-1/)
+      assert.match(left, /-mine /)
+      const branches = sh(r.dir, 'git', ['branch', '--list'])
+      assert.doesNotMatch(branches, /worktree-wf_be7fbcc8|worktree-wf_aa11bb22/)
+      assert.match(branches, /worktree-wf_99999999-zzz-1/)
+      assert.match(branches, /worktree-wf_99999999-zzz-2/)
+      assert.match(branches, /my-feature/)
+      // Resume cleans up what an interrupted attempt left, before it starts.
+      note(a.runId, 'workflowRunId=wf_cc33dd44-eee', r.dir)
+      add('wf_cc33dd44-eee-2')
+      prepare({ phase: 'resume' }, r.dir)
+      assert.doesNotMatch(sh(r.dir, 'git', ['worktree', 'list']), /wf_cc33dd44/)
+      assert.deepEqual(cleanupWorktrees(r.dir, a.runId), [])
+    } finally { rmSync(mine, { recursive: true, force: true }) }
+  } finally { r.cleanup() }
 })
 
 test('prepare prints only a small reference; the full args are stored with the run for the hook', () => {
