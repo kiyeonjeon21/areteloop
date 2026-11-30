@@ -119,7 +119,7 @@ They list the files first, and refuse when secrets (`.env`, keys, credentials) o
 - It refuses to start a code-changing phase on a dirty working tree. Commit or stash your changes first; areteloop never does either for you.
 - It creates `areteloop/<run id>` from your current HEAD and switches to it. Your original branch is untouched.
 - It keeps run state in `.git/areteloop/`, inside your git directory, so it never appears in your working tree or in commits.
-- Parallel builders use worktrees in `.claude/worktrees/`, which it adds to `.git/info/exclude`. Your `.gitignore` is not changed.
+- Parallel builders use worktrees in `.claude/worktrees/`, which it adds to `.git/info/exclude`. Your `.gitignore` is not changed. Worktrees and `worktree-*` branches a run leaves behind (for example from a lane that failed) are removed when the run ends or is resumed; other worktrees are never touched.
 - When the run ends you stay on the run branch. Return with `git switch <your branch>`.
 - It never merges, force-pushes, tags, releases or deploys.
 

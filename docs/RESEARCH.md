@@ -93,6 +93,8 @@ The spike scripts are not part of this repository; their results are recorded be
 - **verified** `git reset --keep <sha>` inside a fresh worktree moves its branch to the run's current commit, and a commit made there is reachable from the main repository for merging.
 - **docs** The docs do not say how a worktree subagent's branch is handed back to the caller. areteloop has the builder report `branch` and `worktreePath` in its structured output.
 - **verified** `.claude/worktrees/` appears as untracked in `git status` unless excluded. areteloop adds it to `.git/info/exclude`.
+- **verified** A worktree's id is `<workflow run id>-<agent number>`, for example `wf_be7fbcc8-eca-5` on branch `worktree-wf_be7fbcc8-eca-5`. Agents in a workflow started with `workflow()` inside another one use the outer workflow's run id. Seen in the recorded builder outputs of a real roadmap run with 0.2.1 (2026-11-30).
+- **verified** A lane whose worktree has commits but was never merged (a failed or interrupted lane) stays after the workflow ends, with its `worktree-*` branch; `git worktree prune` does not remove it while the directory exists ([#6](https://github.com/kiyeonjeon21/areteloop/issues/6)).
 
 ## Headless execution
 

@@ -352,6 +352,8 @@ function resumeRun(input, facts, config) {
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
+  // Earlier attempts have ended, so their leftover build worktrees can go.
+  cleanupWorktrees(root, id)
   if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
     // Never let the switch replace the user's ignored files.
@@ -593,7 +595,49 @@ export function finalizeRun(root, runId, result) {
   run.terminationReason = kept.terminationReason
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
+  cleanupWorktrees(root, runId)
   return true
+}
+
+// ---------------------------------------------------------------------------
+// Build worktrees
+// ---------------------------------------------------------------------------
+
+const WORKFLOW_ID = /^wf_[A-Za-z0-9-]{6,80}$/
+
+// The worktrees and worktree-* branches that this run's workflows created for parallel builders.
+// Claude Code names them <workflow run id>-<agent number> in .claude/worktrees/; a nested
+// milestone loop uses its parent's id. A merged lane is removed by the workflow itself, so what
+// is left is a lane that failed, conflicted or was interrupted, and the workflow rebuilt that
+// work in the main tree. Other workflows' and the user's own worktrees are never touched.
+export function cleanupWorktrees(root, runId) {
+  const run = readJSON(join(runDir(root, runId), 'run.json'))
+  if (!run) return []
+  const ids = new Set((run.history || []).map(h => h.workflowRunId).filter(id => WORKFLOW_ID.test(String(id || ''))))
+  for (const e of events(root, runId)) {
+    const m = e.role === 'builder' && /\/\.claude\/worktrees\/(wf_[A-Za-z0-9-]+)-\d+$/.exec(String((e.output && e.output.worktreePath) || ''))
+    if (m && WORKFLOW_ID.test(m[1])) ids.add(m[1])
+  }
+  if (!ids.size) return []
+  const ours = name => [...ids].some(id => name.startsWith(`${id}-`) && /^\d+$/.test(name.slice(id.length + 1)))
+  const base = join(realpathSync(root), '.claude', 'worktrees')
+  const removed = []
+  const listed = git(['worktree', 'list', '--porcelain'], root, { allowFail: true }) || ''
+  for (const block of listed.split('\n\n')) {
+    const path = (/^worktree (.+)$/m.exec(block) || [])[1]
+    if (!path || !existsSync(path)) continue
+    const real = realpathSync(path)
+    const name = real.slice(base.length + 1)
+    if (!real.startsWith(base + sep) || name.includes(sep) || !ours(name)) continue
+    // Twice --force: a worktree an interrupted agent left locked is still this run's own.
+    if (git(['worktree', 'remove', '--force', '--force', real], root, { allowFail: true }) !== null) removed.push(`.claude/worktrees/${name}`)
+  }
+  git(['worktree', 'prune'], root, { allowFail: true })
+  const branches = git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/worktree-wf_*'], root, { allowFail: true }) || ''
+  for (const b of branches.split('\n').filter(Boolean)) {
+    if (ours(b.slice('worktree-'.length)) && git(['branch', '-D', b], root, { allowFail: true }) !== null) removed.push(b)
+  }
+  return removed
 }
 
 export function note(runId, pair, cwd) {
