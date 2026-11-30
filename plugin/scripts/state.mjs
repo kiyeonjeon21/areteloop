@@ -519,6 +519,21 @@ function workflowArgs(run, phase, facts, extra) {
   }
 }
 
+// The full workflow args (specification, plan, baseline, roadmap) can be tens of kilobytes on a
+// resume. Instead of having the main session copy them into the Workflow call, they are stored
+// with the run, and the session passes a small reference that the plugin's PreToolUse hook
+// replaces with them (hook.mjs expandWorkflowArgs). The reference names the attempt, so a stale
+// one is never expanded.
+export function storeWorkflowArgs(args) {
+  const root = args.repo.root
+  const run = readJSON(join(runDir(root, args.runId), 'run.json'))
+  const attempt = run ? run.history.length : 0
+  writeJSON(join(runDir(root, args.runId), 'args.json'), { attempt, workflow: args.workflow, args })
+  const out = { workflow: args.workflow, runId: args.runId, mode: args.mode, args: { areteloopArgs: { runId: args.runId, attempt } } }
+  if (args.repo.runBranch) out.runBranch = args.repo.runBranch
+  return out
+}
+
 function resolveBase(root, base, facts) {
   if (base) {
     const sha = git(['rev-parse', '--verify', '-q', `${base}^{commit}`], root, { allowFail: true })
@@ -884,8 +899,7 @@ function main(argv) {
       return readFileSync(fileURLToPath(new URL('../references/procedure.md', import.meta.url)), 'utf8').trimEnd()
     case 'prepare':
       if (!PHASES.includes(rest[0])) throw new UserError(`prepare needs a phase: ${PHASES.join(', ')}.`)
-      // Compact on purpose: the model passes this JSON to the Workflow tool unchanged.
-      return JSON.stringify(prepare(parseUserArgs(rest[0], readStdin()), cwd))
+      return JSON.stringify(storeWorkflowArgs(prepare(parseUserArgs(rest[0], readStdin()), cwd)))
     case 'note':
       return note(rest[0], rest[1], cwd)
     case 'finish':

@@ -44,11 +44,13 @@ ARETELOOP_ARGS
 ```
 
 If the command exits with an error, show its message to the user and stop.
-Otherwise its output is the workflow args JSON.
+Otherwise it prints one short line of JSON with `workflow`, `runId`, `mode`, `runBranch` (once a branch exists) and `args`.
+The full run context is stored with the run; `args` is only a reference to it.
 
 ## 4. Start the workflow
 
-Call the Workflow tool with `name` set to the `workflow` value in the args JSON (`areteloop:loop` or `areteloop:milestones`) and `args` set to the args JSON object, unchanged.
+Call the Workflow tool with `name` set to the `workflow` value (`areteloop:loop` or `areteloop:milestones`) and `args` set to the `args` object from that output, unchanged.
+The plugin replaces the reference with the stored run context when the call is made; do not read or rebuild the context yourself.
 
 If the Workflow tool is not available, tell the user that areteloop needs Claude Code dynamic workflows: enable "Dynamic workflows" in `/config` (or set `enableWorkflows: true`), and that headless runs need `Workflow(areteloop:loop)` (and `Workflow(areteloop:milestones)` for roadmaps) in their allowed tools. Then stop. Do not run the phases by hand.
 
@@ -59,7 +61,7 @@ node <STATE> note <runId> workflowRunId=<the Workflow run id>
 ```
 
 Tell the user in one line that the run started, with its run id and that `/workflows` shows live progress.
-Name a run branch only if the args JSON has `repo.runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
+Name a run branch only if the output has `runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
 ## 5. Finish
 

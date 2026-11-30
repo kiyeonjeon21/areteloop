@@ -109,6 +109,12 @@ Plugin `userConfig` was not used: its values are not visible to the skill's scri
 
 **Rejected.** Writing the report from the main session: it costs a later-turn command that asks for permission in the default mode, and it is lost if the session ends first.
 
+The same holds for the workflow args.
+`prepare` stores them in the run's `args.json` and prints only a reference, `{areteloopArgs: {runId, attempt}}`, which the main session passes to the Workflow tool.
+The plugin's `PreToolUse` hook replaces the reference with the stored args through `updatedInput`, without a permission decision, so the user's permission rules still decide the call.
+Before, a resume made the main session read and re-type 60 to 75 KB of JSON ([#10](https://github.com/kiyeonjeon21/areteloop/issues/10)), costing tens of thousands of tokens and risking a silent difference.
+A reference the hook did not expand (stale attempt, other run, hooks disabled) reaches the workflow unchanged, and the workflow stops with `invalid_args` before dispatching anything.
+
 ## Resume uses recorded evidence
 
 **Choice.** `/areteloop:resume` rebuilds workflow args from `events.jsonl`: the specification (unless it still had open questions), the plan, the baseline, tasks finished in the main tree, and the number of iterations used.

@@ -85,6 +85,9 @@ The spike scripts are not part of this repository; their results are recorded be
 - **verified** The `StructuredOutput` tool call is visible to `PreToolUse` and `PostToolUse` hooks, and `tool_input` holds the full validated object. areteloop records evidence from it.
 - **docs** A `PreToolUse` hook can return `permissionDecision: "deny"`; deny wins over every allow. Deny and ask rules are evaluated regardless of what a hook returns.
 - **docs** Exit code 2 blocks; other non-zero exit codes are non-blocking errors.
+- **docs** A `PreToolUse` hook can return `updatedInput`, which replaces the whole tool input; permission rules are evaluated against the returned input. Without a `permissionDecision` the call continues through the normal permission flow ([hooks](https://code.claude.com/docs/en/hooks)).
+- **verified** A plugin `PreToolUse` hook with matcher `Workflow` fires for the main session's Workflow call, with `tool_input` `{name, args}`. Returning `updatedInput` with new `args` and no `permissionDecision` changed the args the workflow received (`claude -p` with an allow rule). Without an allow rule, in default permission mode, the same call was still refused, and the denial showed the replaced input (Claude Code 2.1.332, 2026-11-30).
+- **verified** With this, `/areteloop:run --mode plan` ran end to end in default permission mode: the session passed a 60-byte reference, and the plan run finished.
 
 ## Worktrees
 
@@ -144,7 +147,7 @@ areteloop's differentiators:
 - **verified** A plugin workflow and a skill with the same name share one slash command, and typing it starts the workflow directly, without the skill.
 - **verified** When the guard blocked a planned check, testers sometimes ran an equivalent variant and reported it under the check's name. The tester now has to report such a check as an error.
 - **verified** The Bash tool result seen by `PostToolUse` hooks has `stdout`, `stderr` and `interrupted`, but no exit code, so a hook cannot cross-check reported exit codes.
-- **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Resume args are now compact.
+- **verified** Large `prepare` output (over 300 lines) is moved by Claude Code into a file that the session reads back before calling the Workflow tool. Since 0.2.2 `prepare` prints only a reference; see Hooks.
 
 ## Learned while building v0.2.1
 

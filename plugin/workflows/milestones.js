@@ -359,6 +359,7 @@ function validSpecPath(path, runId) {
 function validateArgs(a) {
   const p = []
   if (!a || typeof a !== 'object') return ['args must be an object']
+  if (a.areteloopArgs) return ['the run context was not loaded: the areteloop plugin hook did not replace the args reference (are plugin hooks disabled?)']
   if (typeof a.runId !== 'string' || !SAFE_ID.test(a.runId)) p.push('runId is missing or unsafe')
   if (!MODES.includes(a.mode)) p.push(`mode must be one of ${MODES.join(', ')}`)
   if (!a.roadmap && !a.specPath && (typeof a.requirement !== 'string' || !a.requirement.trim())) p.push('a specification path or requirement is required')

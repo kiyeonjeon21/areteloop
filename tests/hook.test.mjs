@@ -4,7 +4,8 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record } from '../plugin/scripts/hook.mjs'
+import { decide, record, expandWorkflowArgs } from '../plugin/scripts/hook.mjs'
+import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -314,4 +315,29 @@ test('read-only roles may pipe through tee or redirect to terminal streams, neve
   for (const c of ['npm test | tee out.log', 'npm test | tee /dev/stderr out.log', 'npm test > /dev/sda', 'tee -a notes.txt < x', 'npm test > ./dev/stdout']) {
     assert.ok(denied(bash('tester', c)), c)
   }
+})
+
+test('the hook replaces the main session\'s Workflow args reference with the stored run context, and nothing else', () => {
+  const r = tempRepo()
+  try {
+    const full = JSON.parse(JSON.stringify(prepare({ phase: 'all', requirement: 'Add sum' }, r.dir)))
+    const ref = storeWorkflowArgs(full)
+    const call = (name, args, cwd = r.dir) => expandWorkflowArgs({ hook_event_name: 'PreToolUse', tool_name: 'Workflow', tool_input: { name, args }, cwd })
+    const d = call('areteloop:loop', ref.args)
+    assert.deepEqual(d.hookSpecificOutput.updatedInput, { name: 'areteloop:loop', args: full })
+    assert.equal(d.hookSpecificOutput.permissionDecision, undefined, 'the user\'s permission rules still decide')
+    assert.deepEqual(call('areteloop:loop', JSON.stringify(ref.args)).hookSpecificOutput.updatedInput.args, full)
+    // Left alone: another workflow, the other areteloop workflow, a stale attempt, an unsafe id, plain args.
+    assert.equal(call('other:loop', ref.args), null)
+    assert.equal(call('areteloop:milestones', ref.args), null)
+    assert.equal(call('areteloop:loop', { areteloopArgs: { runId: full.runId, attempt: 99 } }), null)
+    assert.equal(call('areteloop:loop', { areteloopArgs: { runId: '../x', attempt: 1 } }), null)
+    assert.equal(call('areteloop:loop', full), null)
+    // Through the hook process, as Claude Code runs it.
+    const out = execFileSync('node', [HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Workflow', tool_input: { name: 'areteloop:loop', args: ref.args }, cwd: r.dir }), encoding: 'utf8' })
+    assert.equal(JSON.parse(out).hookSpecificOutput.updatedInput.args.requirement, 'Add sum')
+    // The hook is registered for Workflow calls.
+    const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
+    assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)Workflow(\||$)/)
+  } finally { r.cleanup() }
 })
