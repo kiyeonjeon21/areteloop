@@ -4,6 +4,17 @@
 
 All notable changes to this project are listed here.
 
+## [0.3.0] - 2026-11-30
+
+### Features
+
+- Limit a run's time and output tokens, estimate roadmaps, and report cost per milestone (#19)
+- Put what users will notice into the gate, and explore open-ended requests first (#20)
+
+### Documentation
+
+- Record the 0.3.0 runs, and set version 0.3.0
+
 ## [0.2.2] - 2026-11-30
 
 ### Bug fixes
