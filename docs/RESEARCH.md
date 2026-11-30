@@ -157,6 +157,12 @@ areteloop's differentiators:
 - **verified** Claude writes the skill's `args` before the skill's body is loaded, so guidance about arguments must be in the description.
 - **verified** In `claude -p`, starting a skill needs `Skill(<plugin>:<skill>)` in the allow rules; in the default interactive mode, Claude asks "Use skill ...?" with the skill's description.
 
+## Learned while building v0.3
+
+- **verified** With no budget directive, `budget.total` is `null` and `budget.remaining()` is `Infinity`, but `budget.spent()` still counts the turn's output tokens: 0 before any agent, then 104 and 432 after two small agents (Claude Code 2.1.332, 2026-12-01).
+- **docs** `budget.spent()` counts output tokens for the whole turn, across the main session and all workflows, and child workflows share the pool. It restarts with every turn, so each resume starts from 0.
+- **verified** `SubagentStop` hook input for a workflow agent started without `agentType` has `agent_type: "workflow-subagent"` and an `agent_transcript_path`; areteloop does not use it, because the transcript format is not documented.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

@@ -765,3 +765,71 @@ test('resume passes the new answer as guidance, and a revision of the checks nei
     assert.equal(prepare({ phase: 'resume' }, r.dir).guidance, undefined)
   } finally { r.cleanup() }
 })
+
+test('budget flags are parsed and validated, and prepare shows the limits', () => {
+  const a = parseUserArgs('roadmap', '--max-minutes 120 --max-tokens 2m docs/SPEC.md')
+  assert.deepEqual(a.flags.limits, { maxMinutes: 120, maxTokens: 2000000 })
+  assert.equal(parseUserArgs('all', 'x --max-tokens 500k').flags.limits.maxTokens, 500000)
+  assert.throws(() => parseUserArgs('all', '--max-tokens lots x'), /--max-tokens takes a number/)
+  assert.throws(() => parseUserArgs('all', '--max-minutes 1.5 x'), /whole number/)
+  const r = tempRepo()
+  try {
+    assert.throws(() => prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxMinutes: 9999 }, models: {} } }, r.dir), /maxMinutes must be an integer from 1 to 2880/)
+    const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '--max-minutes 90 Add sum', encoding: 'utf8', env }))
+    assert.deepEqual(out.budget, { maxMinutes: 90 })
+  } finally { r.cleanup() }
+})
+
+test('tokens of earlier attempts reach the next one, and status reports time, tokens and per-milestone cost', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare({ ...parseUserArgs('roadmap', '--max-minutes 120 --max-tokens 1m Build a todo CLI') }, r.dir) } finally { process.chdir(cwd) }
+    const t = m => new Date(Date.now() - m * 60000).toISOString()
+    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    const run = JSON.parse(readFileSync(path, 'utf8'))
+    run.history[0].startedAt = t(60)
+    writeFileSync(path, JSON.stringify(run))
+    addEvent(r.dir, a.runId, { at: t(50), role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }] } })
+    addEvent(r.dir, a.runId, { at: t(40), role: 'definer', phase: 'define', iteration: 0, milestone: 'M1', output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { at: t(30), role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { checks: [] } })
+    addEvent(r.dir, a.runId, { at: t(28), role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [], tokens: 120000, tokensSpent: 150000 } } })
+    addEvent(r.dir, a.runId, { at: t(27), role: 'recorder', phase: 'budget', iteration: 0, output: { withinTime: true, tokensSpent: 160000 } })
+    // The attempt is interrupted after the budget check; a resume follows.
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.tokensBefore, 160000, 'the highest total the interrupted attempt recorded')
+    const d = statusData(a.runId, r.dir)
+    assert.equal(d.budget.tokens, 160000)
+    assert.deepEqual(d.milestones.map(m => [m.id, m.minutes, m.agents, m.tokens]), [['M1', 12, 2, 120000], ['M2', null, null, null]])
+    const text = status(a.runId, r.dir)
+    assert.match(text, /^Time working: \d+ min of 120, across 2 attempt\(s\)$/m)
+    assert.match(text, /^Output tokens recorded: 160k of 1\.0m/m)
+    assert.match(text, /M1 +passed +one +\(12 min, 2 agent outputs, 120k output tokens\)/)
+    // The estimate for a new roadmap in this repository comes from that passed milestone.
+    finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)
+    process.chdir(r.dir)
+    let b
+    try { b = prepare(parseUserArgs('roadmap', 'Another CLI'), r.dir) } finally { process.chdir(cwd) }
+    assert.deepEqual(b.estimate, { milestones: 1, minutes: [12, 12], agents: [2, 2], tokens: [120000, 120000] })
+  } finally { r.cleanup() }
+})
+
+test('a milestone paused at the budget keeps its iteration count on resume', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }] } })
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M1', output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M1', output: { tasks: [{ id: 'T1' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: false, terminationReason: 'budget_reached' } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)
+    assert.equal(statusData(a.runId, r.dir).milestones[0].state, 'paused (budget_reached)')
+    assert.equal(prepare({ phase: 'resume' }, r.dir).resumeMilestone.iterationsUsed, 2)
+  } finally { r.cleanup() }
+})

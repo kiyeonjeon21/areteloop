@@ -9,7 +9,7 @@ export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper']
 export const MODES = ['plan', 'local', 'pr']
-export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20] }
+export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 // Paths areteloop itself creates in the working tree; they never count as user changes.
 export const OWN_PATHS = ['.claude/worktrees/']
 

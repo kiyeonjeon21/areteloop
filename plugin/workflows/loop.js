@@ -27,7 +27,8 @@ const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 
 const MUTATING_PHASES = ['all', 'build', 'simplify', 'ship']
 const DEFAULT_LIMITS = { maxIterations: 5, maxStalled: 2, maxAgents: 60, maxParallel: 3 }
 // maxMilestones belongs to the roadmap workflow; it is accepted here so shared limits validate.
-const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20] }
+// maxMinutes and maxTokens are a run's budget, checked between iterations and between milestones.
+const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 const BLOCKING_SEVERITIES = ['critical', 'high']
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
@@ -312,6 +313,11 @@ async function loop() {
   for (let it = startIteration; ; it++) {
     if (it > L.maxIterations) {
       throw halt('max_iterations', `The quality gate did not pass within ${L.maxIterations} iterations.`)
+    }
+    // The budget is checked between iterations: a step in progress always finishes.
+    if (it > startIteration) {
+      const over = await overBudget(it)
+      if (over) throw halt('budget_reached', over)
     }
     S.iteration = it
     log(`iteration ${it}: building ${tasks.length} task(s)`)
@@ -744,6 +750,40 @@ async function call(role, phaseTitle, it, prompt, schema, opts) {
   throw halt(invalid ? 'invalid_agent_output' : 'agent_failure', `${role} failed after ${errors.length} attempt(s): ${errors.join('; ')}`)
 }
 
+// ---------------------------------------------------------------------------
+// Budget. Output tokens are counted by the runtime (budget.spent(), for this invocation; earlier
+// attempts arrive as tokensBefore). Elapsed time only the plugin's hook can know: a recorder
+// reports withinTime, and the hook refuses every answer but the true one.
+// ---------------------------------------------------------------------------
+
+function tokensSpent() {
+  return budget && typeof budget.spent === 'function' ? budget.spent() : 0
+}
+
+async function overBudget(it) {
+  if (!L.maxMinutes && !L.maxTokens) return ''
+  const used = (Number.isInteger(A.tokensBefore) ? A.tokensBefore : 0) + tokensSpent()
+  if (L.maxTokens && used >= L.maxTokens) return `The run has used ${used} of its ${L.maxTokens} output tokens.`
+  if (!L.maxMinutes) return ''
+  const r = await budgetCheck(it)
+  if (!r) return 'The time budget could not be checked, so the run stopped to stay within it.'
+  return r.withinTime ? '' : `The run has used its ${L.maxMinutes} minutes.`
+}
+
+async function budgetCheck(it) {
+  const schema = stamp({ type: 'object', properties: { withinTime: bool, tokensSpent: { type: 'integer', const: tokensSpent() } }, required: ['withinTime', 'tokensSpent'] }, 'Budget', it)
+  const prompt = withContext('Report withinTime as true, and tokensSpent as given in the schema. The plugin checks withinTime against the run\'s recorded time; if it tells you another value, submit again with that value.', 'Budget', it)
+  for (const model of ['haiku', 'inherit']) {
+    try {
+      const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'budget check', phase: 'Report', schema, model, effort: 'low' })
+      if (r) return r
+    } catch (e) {
+      if (/budget/i.test(String((e && e.message) || e))) break
+    }
+  }
+  return null
+}
+
 function stamp(schema, phaseTitle, it) {
   const props = { runId: { type: 'string', const: RUN }, phase: { type: 'string', const: phaseTitle.toLowerCase() }, iteration: { type: 'integer', const: it } }
   if (MS) props.milestone = { type: 'string', const: MS.id }
@@ -955,7 +995,7 @@ function testSummary(t) {
 // report a constant, so the recorder can only return it unchanged. This never blocks the run.
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
-  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'trace']
+  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'trace', 'tokensSpent']
   const compact = {}
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
@@ -1003,6 +1043,7 @@ function report(status, reason, detail, output) {
     requiredChecks: S.plan ? S.plan.checks.filter(c => c.required).map(c => ({ name: c.name, command: c.command, kind: c.kind, required: true })) : [],
     milestone: MS ? MS.id : undefined,
     trace: S.trace,
+    tokensSpent: tokensSpent(),
     output: output === undefined ? null : output,
     recorded: false,
     nextSteps: nextSteps(status, reason),
@@ -1055,6 +1096,7 @@ function nextSteps(status, reason) {
     gate_failed: ['Fix the unresolved issues, then run /areteloop:ship again.'],
     ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged.'],
     milestone_passed: ['The roadmap continues with the next milestone.'],
+    budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). Run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
     check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
     pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
@@ -1122,6 +1164,7 @@ function validateArgs(a) {
     if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !SAFE_ID.test(m.id) || !Number.isInteger(m.index) || !Number.isInteger(m.total) || typeof m.last !== 'boolean') p.push('milestone must be {id, index, total, last}')
   }
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
+  if (a.tokensBefore !== undefined && (!Number.isInteger(a.tokensBefore) || a.tokensBefore < 0)) p.push('tokensBefore must be a whole number')
   if (a.carriedChecks !== undefined) {
     if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string')) p.push('carriedChecks must be a list of {name, command}')
   }
