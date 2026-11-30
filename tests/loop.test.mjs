@@ -658,3 +658,34 @@ test('a single run stops at its output token limit between iterations and report
   assert.equal(result.terminationReason, 'budget_reached')
   assert.ok(result.tokensSpent >= 5000)
 })
+
+// ---------------------------------------------------------------------------
+// What users notice (issue #4)
+// ---------------------------------------------------------------------------
+
+const uvSpec = () => spec({ userVisibleChanges: [{ id: 'UV-1', description: 'a new project opens with its start controls enabled', howToObserve: 'open the editor on a new project' }, { id: 'UV-2', description: 'the request form confirms it was sent', howToObserve: 'submit the form' }], noUserVisibleChangeReason: '' })
+const uvVerdict = (statuses, v = 'PASS') => verdict(v, { userVisible: statuses.map((status, i) => ({ id: `UV-${i + 1}`, status, evidence: 'opened it' })) })
+
+test('passing tests are not enough: an unmet user-visible change keeps the gate closed even on a PASS verdict', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ definer: uvSpec(), judge: uvVerdict(['met', 'unmet']), shipper: never('shipper') }))
+  assert.equal(result.gatePassed, false)
+  assert.ok(result.unresolved.some(u => /user-visible change UV-2 unmet: the request form/.test(u)))
+})
+
+test('a user-visible change the judge did not check keeps the gate closed', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ definer: uvSpec(), judge: uvVerdict(['met']), shipper: never('shipper') }))
+  assert.ok(result.unresolved.some(u => /UV-2 not checked/.test(u)))
+})
+
+test('every user-visible change met, and the judge is told to check them the way a user would', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({ definer: uvSpec(), judge: uvVerdict(['met', 'met']) }))
+  assert.equal(result.status, 'ready')
+  assert.match(calls.find(c => c.role === 'judge').prompt, /Check every entry of userVisibleChanges the way a user would/)
+  assert.deepEqual(result.summary.userVisibleChanges, ['UV-1 met: a new project opens with its start controls enabled', 'UV-2 met: the request form confirms it was sent'])
+})
+
+test('work with nothing for users to notice passes on its tests and criteria', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy())
+  assert.equal(result.status, 'ready')
+  assert.doesNotMatch(calls.find(c => c.role === 'judge').prompt, /userVisibleChanges the way a user would/)
+})

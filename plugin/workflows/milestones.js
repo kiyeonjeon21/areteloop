@@ -35,10 +35,17 @@ const ROADMAP = obj({
       goal: { type: 'string', description: 'the observable behavior this milestone delivers' },
       scope: strs,
       acceptanceOutline: { type: 'array', items: str, description: 'how an independent judge can tell this milestone is done' },
+      userOutcome: { type: 'string', description: 'what a user of the product will notice once this milestone ships; empty only for purely internal work' },
       dependsOn: { type: 'array', items: str, description: 'ids of earlier milestones this one builds on' },
     }),
   },
   questions: { type: 'array', items: str, description: 'only questions without which the roadmap would be wrong; empty otherwise' },
+  openEnded: { type: 'boolean', description: 'true when the request asks to improve something without saying what (for example "improve the site"), so the problems to fix had to be found first' },
+  problems: {
+    type: 'array',
+    description: 'for an open-ended request: the problems you found by using the product as a user, most harmful first; empty otherwise',
+    items: obj({ id: { type: 'string', description: 'P1, P2, ...' }, description: str, impact: { type: 'string', description: 'who is affected and how badly' }, evidence: { type: 'string', description: 'what you did and what you saw' } }),
+  },
 })
 
 // ---------------------------------------------------------------------------
@@ -96,9 +103,20 @@ async function main() {
     phase('Roadmap')
     S.roadmap = await makeRoadmap()
     if (S.roadmap.questions.length) throw halt('needs_clarification', S.roadmap.questions.join('\n'))
+    // An open-ended request stops at its list of problems even with --auto: hours of work on the
+    // wrong problems is the costliest mistake, and only the user knows which ones matter.
+    if (S.roadmap.openEnded) {
+      return report('planned', 'roadmap_only', `The request is open-ended, so the product was explored first: ${S.roadmap.problems.length} problem(s) found and ${S.roadmap.milestones.length} milestone(s) proposed; no files were changed. ${estimateText(S.roadmap.milestones.length)}`)
+    }
     if (!A.auto || MODE === 'plan') {
       return report('planned', 'roadmap_only', `The specification was split into ${S.roadmap.milestones.length} milestone(s); no files were changed. ${estimateText(S.roadmap.milestones.length)}`)
     }
+  } else if (A.guidance && !S.passed.size && !A.resumeMilestone) {
+    // The user answered the proposed roadmap before any milestone was built: rebuild it from their choice.
+    phase('Roadmap')
+    S.roadmap = await makeRoadmap(S.roadmap)
+    S.guidanceUsed = true
+    if (S.roadmap.questions.length) throw halt('needs_clarification', S.roadmap.questions.join('\n'))
   }
   if (!REPO.runBranch) throw halt('invalid_args', 'Implementing a roadmap needs a run branch.')
   if (!REPO.clean) throw halt('dirty_worktree', 'The working tree has uncommitted changes. areteloop never overwrites them: commit or stash them yourself, then start again.')
@@ -135,7 +153,7 @@ async function main() {
   return report(last.status, last.terminationReason, last.detail)
 }
 
-async function makeRoadmap() {
+async function makeRoadmap(previous) {
   const prompt = [
     `areteloop run ${RUN}, phase roadmap, iteration 0. Report "run" exactly as {"runId": "${RUN}", "phase": "roadmap", "iteration": 0}.`,
     `Repository root: ${REPO.root}`,
@@ -145,6 +163,8 @@ async function makeRoadmap() {
     A.specPath ? `The specification is in the file ${A.specPath}${A.specPath.startsWith('/') ? ' (a copy of the user\'s document, kept with the run; open it with the Read tool)' : ' in the repository'}. Read it in full.` : '',
     A.requirement ? section('Requirement (from the user)', A.requirement) : '',
     A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
+    previous ? section('The roadmap you proposed before', json({ problems: previous.problems, milestones: previous.milestones.map(m => ({ id: m.id, title: m.title, goal: m.goal, userOutcome: m.userOutcome })) })) : '',
+    previous ? section('The user\'s answer to it: build the roadmap from this choice, and set openEnded to false', A.guidance) : '',
   ].join('\n')
   const schema = stamp(ROADMAP, 'roadmap', 0)
   const r = await callAgent('roadmapper', prompt, schema, 'Roadmap', 'roadmap')
@@ -191,6 +211,7 @@ function milestoneRequirement(m) {
   return [
     `Implement milestone ${m.id} of a larger roadmap: ${m.title}.`,
     `Goal: ${m.goal}`,
+    m.userOutcome ? `What a user will notice when it ships (make this true, and list it in userVisibleChanges): ${m.userOutcome}` : '',
     m.scope.length ? `Scope:\n${m.scope.map(s => `- ${s}`).join('\n')}` : '',
     m.acceptanceOutline.length ? `It is done when:\n${m.acceptanceOutline.map(s => `- ${s}`).join('\n')}` : '',
     done.length ? `Already built on this branch, and must keep working:\n${done.map(x => `- ${x.id}: ${x.title}`).join('\n')}` : '',
@@ -306,7 +327,8 @@ function report(status, reason, detail) {
     milestones,
     summary: {
       roadmap: S.roadmap ? S.roadmap.summary : '',
-      milestoneGoals: S.roadmap ? S.roadmap.milestones.map(m => `${m.id}: ${m.goal}`) : [],
+      milestoneGoals: S.roadmap ? S.roadmap.milestones.map(m => `${m.id}: ${m.goal}${m.userOutcome ? ` (users will notice: ${m.userOutcome})` : ''}`) : [],
+      problems: S.roadmap && S.roadmap.openEnded ? S.roadmap.problems.map(p => `${p.id}: ${p.description} (${p.impact})`) : [],
       questions: S.roadmap ? S.roadmap.questions : [],
       verification: last && last.summary ? last.summary.verification : [],
       verdict: last && last.summary ? last.summary.verdict : '',
@@ -322,7 +344,9 @@ function report(status, reason, detail) {
 
 function nextSteps(status, reason) {
   const steps = {
-    roadmap_only: ['Review the milestones, then run /areteloop:resume to build them in order, each behind its own quality gate.'],
+    roadmap_only: S.roadmap && S.roadmap.openEnded
+      ? ['Read the problems and the proposed milestones. Run /areteloop:resume with the problems to fix (for example "P1 and P3 only"), and the roadmap is rebuilt from your choice; /areteloop:resume without an answer builds it as proposed.']
+      : ['Review the milestones, then run /areteloop:resume to build them in order, each behind its own quality gate.'],
     milestone_failed: ['Read the failed milestone\'s unresolved issues. Fix them by hand or adjust the specification, then run /areteloop:resume to retry from that milestone.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],

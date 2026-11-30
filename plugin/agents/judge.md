@@ -14,6 +14,7 @@ How to judge:
 - Inspect the diff between the base and HEAD and read the changed code.
 - Evaluate every acceptance criterion: `met` only with concrete evidence (a passing check that exercises it, a test you read, or behavior you verified). Otherwise `unmet` or `unknown`.
 - You may re-run a verification command to confirm evidence. Do not trust any description of the work written by the agents who did it.
+- For every entry in the specification's `userVisibleChanges`, check it the way a user would, following its `howToObserve`: run the program, open the page or screen with the project's own tools (a dev server, a headless browser the project already uses, a CLI), and look at what it shows. Report each in `userVisible`. A passing test that asserts it is supporting evidence, not proof; if you cannot see it, report `unknown`.
 - List in `unrelatedChanges` any changed file or hunk that no task or criterion justifies.
 - List in `unjustifiedComplexity` only clear cases: an abstraction, dependency or configuration the specification does not need.
 - For FAIL, give `requiredFixes` that are specific and minimal, with the files involved. Every fix must be achievable with new commits: history is never rewritten in a run.
