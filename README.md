@@ -124,7 +124,7 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-11-30:
 
-- Deterministic tests (`npm test`, 128 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- Deterministic tests (`npm test`, 151 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
@@ -145,9 +145,10 @@ With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-11-30:
 | 10 | 0.1.0 | `pr` mode against a private GitHub repository | Passed the gate in one iteration for $1.59. The shipper pushed the run branch and opened a real draft pull request against `main`, whose body lists every acceptance criterion with its command and exit code. |
 | 11 | 0.2.0 dev | Roadmap on an empty directory with only `docs/SPEC.md`, interactive, auto mode | areteloop offered and created the initial commit, split the spec into three milestones, and stopped. `/areteloop:resume` built them. Two retries exposed design flaws that are now fixed: a first-milestone check asserting a later feature was absent was carried forward, and the guard blocked `tee /dev/stderr`, after which testers substituted variants. The third resume passed all three milestones; the resulting CLI meets its specification and has 41 passing tests. |
 | 12 | 0.2.1 | Conversational requests | Headless: a Korean request mentioning areteloop started `run` with `--mode plan`; a request without areteloop did not start it; status, roadmap (on an empty directory) and resume requests chose the right command. Interactive, default mode: Claude asked "Use skill areteloop:run?" first, and declining left nothing behind. Interactive, auto mode: one sentence ran the whole loop to a passing gate in about three minutes. |
+| 13 | 0.2.2 dev | Two independent helpers, local mode, headless in auto mode, `--plugin-dir` | `prepare` printed only the small args reference and the hook expanded it. Two builders ran in parallel worktrees, both lanes were merged, and the gate passed in one iteration in under five minutes ($1.89). No worktree or `worktree-*` branch was left, and none of the five commits had a co-author trailer; the builders never tried to add one, so the guard's refusal of such a commit was not exercised. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
-In runs 6 and 9 to 12, where commit messages were checked, no commit carried a co-author trailer.
+In runs 6, 9 to 12 and 13, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
