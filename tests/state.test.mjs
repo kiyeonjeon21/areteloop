@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -565,4 +565,53 @@ test('only run, roadmap, resume and status can be started from conversation, and
     if (name !== 'status') assert.match(description, /Never use it for a request that does not mention areteloop/, name)
   }
   assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status'])
+})
+
+test('build worktrees and worktree branches a run leaves behind are removed when it ends or resumes', () => {
+  // Found in a real roadmap run (issue #6): a failed lane's worktree and branch stayed after the run.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    note(a.runId, 'workflowRunId=wf_be7fbcc8-eca', r.dir)
+    const add = (name, extra = () => {}) => {
+      const path = join(r.dir, '.claude', 'worktrees', name)
+      sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', `worktree-${name}`, path, 'HEAD'])
+      extra(path)
+      return path
+    }
+    // An unmerged lane with a commit, one with untracked files, and one that is locked.
+    add('wf_be7fbcc8-eca-5', p => { writeFileSync(join(p, 'a.txt'), 'a'); sh(p, 'git', ['add', 'a.txt']); sh(p, 'git', ['commit', '-qm', 'lane']) })
+    add('wf_be7fbcc8-eca-6', p => writeFileSync(join(p, 'untracked.txt'), 'x'))
+    add('wf_be7fbcc8-eca-7', () => sh(r.dir, 'git', ['worktree', 'lock', join(r.dir, '.claude', 'worktrees', 'wf_be7fbcc8-eca-7')]))
+    // A lane recorded by a builder of a workflow whose id was never noted.
+    const recorded = add('wf_aa11bb22-ccc-3')
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'failed', worktreePath: recorded, branch: 'worktree-wf_aa11bb22-ccc-3', completedTaskIds: [] } })
+    // Not this run's: another workflow's worktree, a branch left without a worktree by it, and the user's own.
+    add('wf_99999999-zzz-1')
+    sh(r.dir, 'git', ['branch', 'worktree-wf_99999999-zzz-2'])
+    sh(r.dir, 'git', ['branch', 'worktree-wf_be7fbcc8-eca-9'])
+    const mine = join(r.dir, '..', `${basename(r.dir)}-mine`)
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'my-feature', mine, 'HEAD'])
+    try {
+      finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+      const left = sh(r.dir, 'git', ['worktree', 'list'])
+      for (const n of ['wf_be7fbcc8-eca-5', 'wf_be7fbcc8-eca-6', 'wf_be7fbcc8-eca-7', 'wf_aa11bb22-ccc-3']) {
+        assert.doesNotMatch(left, new RegExp(n), n)
+        assert.ok(!existsSync(join(r.dir, '.claude', 'worktrees', n)), n)
+      }
+      assert.match(left, /wf_99999999-zzz-1/)
+      assert.match(left, /-mine /)
+      const branches = sh(r.dir, 'git', ['branch', '--list'])
+      assert.doesNotMatch(branches, /worktree-wf_be7fbcc8|worktree-wf_aa11bb22/)
+      assert.match(branches, /worktree-wf_99999999-zzz-1/)
+      assert.match(branches, /worktree-wf_99999999-zzz-2/)
+      assert.match(branches, /my-feature/)
+      // Resume cleans up what an interrupted attempt left, before it starts.
+      note(a.runId, 'workflowRunId=wf_cc33dd44-eee', r.dir)
+      add('wf_cc33dd44-eee-2')
+      prepare({ phase: 'resume' }, r.dir)
+      assert.doesNotMatch(sh(r.dir, 'git', ['worktree', 'list']), /wf_cc33dd44/)
+      assert.deepEqual(cleanupWorktrees(r.dir, a.runId), [])
+    } finally { rmSync(mine, { recursive: true, force: true }) }
+  } finally { r.cleanup() }
 })
