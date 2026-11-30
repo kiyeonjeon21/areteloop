@@ -183,6 +183,17 @@ Resume answers used to be stored without reaching a stored plan; now they revise
 
 **Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
 
+## Budgets are checked at boundaries, and time comes from the hook
+
+**Choice.** `--max-minutes` and `--max-tokens` limit a whole run, across attempts. Both are checked before each milestone and between iterations. Tokens come from the runtime's `budget.spent()` plus what earlier attempts recorded. Time comes from a recorder's `withinTime` answer, which the hook accepts only when it matches the run's recorded times.
+
+**Why.** A roadmap run took 5.4 hours and about 4.7 million subagent tokens with no estimate, limit or progress, while the user worried about a weekly usage limit ([#5](https://github.com/kiyeonjeon21/areteloop/issues/5)).
+Stopping at a boundary keeps every recorded step usable by resume.
+The workflow cannot read a clock, and asking an agent for the time would be a claim; the hook already proved that refusing a structured output makes an agent submit the correct one, so the answer is computed in code and only carried by the agent.
+
+**Rejected.** One workflow call per milestone, so the session could post progress in between: the order of milestones would move from code into the prompt, and each call could ask for permission again.
+A total-agent cap instead of tokens: the runtime reports output tokens directly, which is closer to what users pay for.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

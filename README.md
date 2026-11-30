@@ -109,6 +109,7 @@ Optional.
 | Max agent invocations per run or milestone | 60 |
 | Max parallel builders | 3 |
 | Max milestones per roadmap | 8 |
+| Time and output token limits for a whole run (`--max-minutes`, `--max-tokens`) | none |
 | Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: tester, shipper. |
 | AI co-author trailer in agents' commits | refused (`allowCoAuthorTrailer: true` allows it) |
 
@@ -158,8 +159,8 @@ Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 - A roadmap stops at the first milestone that fails its gate; it does not re-plan the remaining milestones. Fix the cause or the specification, then resume.
 - The tester reports exit codes in its structured output. The plugin hook cannot cross-check them, because Claude Code's Bash tool result carries no exit code. The judge re-runs checks itself, and the tester must report a check it cannot run exactly as an error.
 - Shell command filtering in the guard is pattern-based and best-effort, and it cannot see what a test script or `node -e` snippet does inside. Agent tool allowlists and your own permission rules are the primary controls.
-- No wall-clock timeout inside the workflow (the runtime offers none); limits are iterations, agent invocations and the token budget. Use an outer timeout for headless runs.
-- Cost and token usage are not recorded per run, because the workflow runtime does not expose them. `claude -p --output-format json` reports the session total.
+- `--max-minutes` and `--max-tokens` are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. Token counts are output tokens as the workflow runtime reports them; input tokens are not counted.
+- Progress is not posted into the conversation while a workflow runs (Claude Code shows the result when it ends). Watch `/workflows`, or ask for `/areteloop:status`, which shows each milestone's time, agent outputs and tokens.
 - End-to-end runs were on macOS; on Linux only the deterministic tests were run.
 
 ## Distribution

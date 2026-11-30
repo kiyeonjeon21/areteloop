@@ -64,6 +64,7 @@ const MODE = A.mode
 const REPO = A.repo
 const MAX_MILESTONES = (A.limits && A.limits.maxMilestones) || DEFAULT_MAX_MILESTONES
 const MODELS = A.models || {}
+const LIMITS = A.limits || {}
 
 const S = {
   roadmap: A.roadmap || null,
@@ -72,6 +73,7 @@ const S = {
   carriedChecks: Array.isArray(A.carriedChecks) ? A.carriedChecks.slice() : [],
   passed: new Set((A.passedMilestones || []).map(m => m.id)),
   last: null,
+  stats: [],
 }
 
 let RESULT
@@ -95,7 +97,7 @@ async function main() {
     S.roadmap = await makeRoadmap()
     if (S.roadmap.questions.length) throw halt('needs_clarification', S.roadmap.questions.join('\n'))
     if (!A.auto || MODE === 'plan') {
-      return report('planned', 'roadmap_only', `The specification was split into ${S.roadmap.milestones.length} milestone(s); no files were changed.`)
+      return report('planned', 'roadmap_only', `The specification was split into ${S.roadmap.milestones.length} milestone(s); no files were changed. ${estimateText(S.roadmap.milestones.length)}`)
     }
   }
   if (!REPO.runBranch) throw halt('invalid_args', 'Implementing a roadmap needs a run branch.')
@@ -106,15 +108,25 @@ async function main() {
   for (let i = 0; i < ms.length; i++) {
     const m = ms[i]
     if (S.passed.has(m.id)) continue
+    // The budget is checked between milestones: a milestone in progress always finishes.
+    const over = await overBudget()
+    if (over) throw halt('budget_reached', `${over} Stopped before milestone ${m.id}; the milestones that passed are kept.`)
     log(`milestone ${m.id} (${i + 1} of ${ms.length}): ${m.title}`)
+    const tokensAtStart = tokensSpent()
     const res = await runMilestone(m, i, ms.length)
     S.last = res
-    await recordMilestone(m, res)
+    const stat = { id: m.id, tokens: tokensSpent() - tokensAtStart, agentCalls: res && Number.isInteger(res.agentCalls) ? res.agentCalls : 0, iterations: res && Number.isInteger(res.iterations) ? res.iterations : 0 }
+    S.stats.push(stat)
+    await recordMilestone(m, res, stat)
+    if (res && res.terminationReason === 'budget_reached') {
+      throw halt('budget_reached', `Milestone ${m.id} paused at the budget: ${res.detail} The milestones that passed are kept, and resume continues this one from its evidence.`)
+    }
     if (!res || res.gatePassed !== true) {
       const why = res ? `${res.terminationReason}${res.detail ? `: ${res.detail}` : ''}` : 'the milestone workflow returned nothing'
       throw halt('milestone_failed', `Milestone ${m.id} (${m.title}) did not pass its quality gate: ${why}`)
     }
     S.passed.add(m.id)
+    log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
   }
@@ -150,6 +162,7 @@ async function runMilestone(m, index, total) {
     requirement: milestoneRequirement(m),
     clarifications: A.clarifications || undefined,
     limits: childLimits(),
+    tokensBefore: Number.isInteger(A.tokensBefore) ? A.tokensBefore : 0,
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
     milestone: { id: m.id, title: m.title, index, total, last: index === total - 1 },
@@ -218,8 +231,12 @@ async function callAgent(role, prompt, schema, phaseTitle, label) {
 }
 
 // Each milestone's outcome is recorded as evidence, so resume knows which milestones passed.
-async function recordMilestone(m, res) {
+async function recordMilestone(m, res, stat) {
   const result = {
+    tokens: stat.tokens,
+    tokensSpent: tokensSpent(),
+    agentCalls: stat.agentCalls,
+    iterations: stat.iterations,
     milestone: m.id,
     title: m.title,
     status: res ? res.status : 'stopped',
@@ -233,7 +250,7 @@ async function recordMilestone(m, res) {
 }
 
 async function recordReport(result) {
-  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'nextSteps', 'summary', 'milestones']
+  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'nextSteps', 'summary', 'milestones', 'tokensSpent', 'milestoneStats']
   const compact = {}
   for (const k of keys) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
@@ -295,6 +312,8 @@ function report(status, reason, detail) {
       verdict: last && last.summary ? last.summary.verdict : '',
     },
     ship: last ? last.ship : null,
+    tokensSpent: tokensSpent(),
+    milestoneStats: S.stats,
     unresolved: last && Array.isArray(last.unresolved) ? last.unresolved : [],
     nextSteps: nextSteps(status, reason),
     recorded: false,
@@ -310,6 +329,7 @@ function nextSteps(status, reason) {
     quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
+    budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
   }
   return steps[reason] || (S.last && S.last.nextSteps) || []
 }
@@ -317,6 +337,46 @@ function nextSteps(status, reason) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Budget and estimate (the same rules as in loop.js)
+// ---------------------------------------------------------------------------
+
+function tokensSpent() {
+  return budget && typeof budget.spent === 'function' ? budget.spent() : 0
+}
+
+async function overBudget() {
+  if (!LIMITS.maxMinutes && !LIMITS.maxTokens) return ''
+  const used = (Number.isInteger(A.tokensBefore) ? A.tokensBefore : 0) + tokensSpent()
+  if (LIMITS.maxTokens && used >= LIMITS.maxTokens) return `The run has used ${used} of its ${LIMITS.maxTokens} output tokens.`
+  if (!LIMITS.maxMinutes) return ''
+  const schema = stamp({ type: 'object', properties: { withinTime: { type: 'boolean' }, tokensSpent: { type: 'integer', const: tokensSpent() } }, required: ['withinTime', 'tokensSpent'] }, 'budget', 0)
+  const prompt = `areteloop run ${RUN}, phase budget. Report "run" exactly as {"runId": "${RUN}", "phase": "budget", "iteration": 0}. Report withinTime as true, and tokensSpent as given in the schema. The plugin checks withinTime against the run's recorded time; if it tells you another value, submit again with that value.`
+  for (const model of ['haiku', 'inherit']) {
+    try {
+      const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'budget check', phase: 'Report', schema, model, effort: 'low' })
+      if (r) return r.withinTime ? '' : `The run has used its ${LIMITS.maxMinutes} minutes.`
+    } catch (e) {
+      if (/budget/i.test(String((e && e.message) || e))) break
+    }
+  }
+  return 'The time budget could not be checked, so the run stopped to stay within it.'
+}
+
+// What milestones took in this repository before, as state.mjs measured them from evidence.
+function estimateText(count) {
+  const e = A.estimate
+  const ok = r => Array.isArray(r) && r.length === 2 && r.every(Number.isInteger)
+  if (!e || !Number.isInteger(e.milestones) || !ok(e.minutes)) return 'There are no earlier milestones in this repository to estimate the time from.'
+  const span = (r, unit, k = 1) => (r[0] === r[1] ? `${r[0] * k}` : `${r[0] * k} to ${r[1] * k}`) + unit
+  const parts = [
+    `Estimate from ${e.milestones} milestone(s) built in this repository before: ${span(e.minutes, ' minutes')} per milestone`,
+    ok(e.agents) ? `${span(e.agents, ' agent outputs')} each` : '',
+    ok(e.tokens) ? `${span(e.tokens, ' output tokens')} each` : '',
+  ].filter(Boolean)
+  return `${parts.join(', ')}; about ${span(e.minutes, ' minutes', count)} for these ${count}.`
+}
 
 function roadmapIssue(r) {
   if (r.questions.length) return ''
@@ -372,6 +432,7 @@ function validateArgs(a) {
   const r = a.repo
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
+  if (a.tokensBefore !== undefined && (!Number.isInteger(a.tokensBefore) || a.tokensBefore < 0)) p.push('tokensBefore must be a whole number')
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')
   return p

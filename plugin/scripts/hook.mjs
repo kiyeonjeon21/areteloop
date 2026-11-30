@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
-import { finalizeRun } from './state.mjs'
+import { finalizeRun, elapsedMs } from './state.mjs'
 
 export { decide }
 
@@ -40,6 +40,21 @@ export function expandWorkflowArgs(input) {
 const isDenied = d => !!(d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny')
 const asTester = (command, cwd) => decide({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_input: { command }, cwd })
 
+// The workflow cannot read a clock, so a budget check asks a recorder whether the run is still
+// within its time limit, and only the true answer, computed here from run.json, is accepted.
+// Without a time limit every answer is true.
+export function screenBudget(out, cwd) {
+  const runId = out.run.runId
+  if (typeof runId !== 'string' || !SAFE_ID.test(runId)) return deny('unknown run')
+  const root = mainRoot(cwd)
+  const run = root && readJSON(join(runDir(root, runId), 'run.json'))
+  if (!run) return deny(`run ${runId} was not found`)
+  const max = run.limits && run.limits.maxMinutes
+  const within = !max || elapsedMs(run) < max * 60000
+  if (out.withinTime === within) return null
+  return deny(`withinTime is ${within} for this run (${Math.floor(elapsedMs(run) / 60000)} of ${max} minutes used). Submit again with withinTime ${within}.`)
+}
+
 // Screens a plan and a test report against the guard before they are accepted. A denied
 // StructuredOutput makes the agent correct its output and submit it again (docs/RESEARCH.md).
 // - planner: every check must be a command the read-only tester is allowed to run;
@@ -48,6 +63,7 @@ export function screenOutput(input) {
   const role = String(input.agent_type || '')
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
+  if (role === 'areteloop:recorder' && out.run && out.run.phase === 'budget') return screenBudget(out, cwd)
   if (!Array.isArray(out.checks)) return null
   const bad = []
   if (role === 'areteloop:planner') {

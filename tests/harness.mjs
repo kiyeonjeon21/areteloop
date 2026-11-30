@@ -48,6 +48,7 @@ function makeRuntime(responders, budget) {
   const roleCounts = {}
   const workflows = []
   const agent = async (prompt, opts = {}) => {
+    if (budget && budget.tick) budget.tick()
     const role = (opts.agentType || '').replace(/^areteloop:/, '')
     roleCounts[role] = (roleCounts[role] || 0) + 1
     const ctx = { prompt, opts, role, call: calls.length, roleCall: roleCounts[role] - 1, calls }
@@ -199,7 +200,14 @@ export function happy(over = {}) {
     judge: verdict('PASS'),
     shipper: shipped(),
     // The recorder returns the schema's constants, as the real one is forced to.
-    recorder: ({ opts }) => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const])),
+    // A budget check's withinTime is not a constant: the plugin hook enforces it. Here it is true.
+    recorder: ({ opts }) => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const !== undefined ? v.const : k === 'withinTime' ? true : undefined])),
     ...over,
   }
+}
+
+// A runtime budget whose spent() grows by `perCall` output tokens with every agent call.
+export function countingBudget(perCall = 1000) {
+  let calls = 0
+  return { total: null, spent: () => calls * perCall, remaining: () => Infinity, tick: () => { calls++ } }
 }

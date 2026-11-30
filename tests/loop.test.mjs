@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   runLoop, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
-  noSimplify, verdict, shipped, sha, unrunnableCheck,
+  noSimplify, verdict, shipped, sha, unrunnableCheck, countingBudget,
 } from './harness.mjs'
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
@@ -638,4 +638,23 @@ test('property: a check that cannot run never leads to Ship', async () => {
     assert.ok(!calls.some(c => c.role === 'shipper'), kind)
     assert.ok(!calls.some(c => c.role === 'judge'), kind)
   }
+})
+
+test('a single run checks its time limit between iterations, never before the first', async () => {
+  const recorder = ctx => (ctx.opts.schema.properties.withinTime ? { withinTime: false, tokensSpent: ctx.opts.schema.properties.tokensSpent.const } : happy().recorder(ctx))
+  // Iteration 1 fails the gate; the check before iteration 2 says the time is up.
+  const { result, calls, recorded } = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy({ recorder, judge: [verdict('FAIL'), verdict('PASS')], shipper: never('shipper') }))
+  assert.equal(result.terminationReason, 'budget_reached')
+  assert.match(result.detail, /used its 30 minutes/)
+  assert.equal(recorded.filter(r => r.label === 'budget check').length, 1)
+  assert.equal(calls.filter(c => c.role === 'builder').length, 1, 'iteration 2 never built')
+  const ok = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy())
+  assert.equal(ok.result.status, 'ready')
+  assert.equal(ok.recorded.filter(r => r.label === 'budget check').length, 0, 'a run that passes in one iteration is never checked')
+})
+
+test('a single run stops at its output token limit between iterations and reports its tokens', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxTokens: 5000 } }), happy({ judge: verdict('FAIL'), shipper: never('shipper') }), { budget: countingBudget(1000) })
+  assert.equal(result.terminationReason, 'budget_reached')
+  assert.ok(result.tokensSpent >= 5000)
 })

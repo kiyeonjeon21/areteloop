@@ -4,7 +4,7 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } fr
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -366,4 +366,27 @@ test('a plan whose checks the tester could not run is sent back to the planner b
   assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny')
   const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
   assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)StructuredOutput(\||$)/)
+})
+
+test('a budget check is accepted only with the true answer, computed from every attempt of the run', () => {
+  // The workflow cannot read a clock; the hook knows the run's time from run.json.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxMinutes: 60 }, models: {} } }, r.dir)
+    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    const setHistory = h => { const run = JSON.parse(readFileSync(path, 'utf8')); run.history = h; writeFileSync(path, JSON.stringify(run)) }
+    const ago = m => new Date(Date.now() - m * 60000).toISOString()
+    const so = withinTime => screenOutput({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:recorder', tool_name: 'StructuredOutput', tool_input: { run: { runId: a.runId, phase: 'budget', iteration: 2 }, withinTime, tokensSpent: 10 }, cwd: r.dir })
+    // 10 minutes so far: within.
+    setHistory([{ phase: 'all', startedAt: ago(10) }])
+    assert.equal(so(true), null)
+    assert.match(so(false).hookSpecificOutput.permissionDecisionReason, /withinTime is true .*10 of 60 minutes/)
+    // 40 minutes in an earlier attempt (and a long pause, which does not count) plus 25 now: over.
+    setHistory([{ phase: 'all', startedAt: ago(300), endedAt: ago(260) }, { phase: 'resume', startedAt: ago(25) }])
+    assert.equal(so(false), null)
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /withinTime is false .*65 of 60 minutes/)
+    // Other recorder outputs and unknown runs.
+    assert.equal(screenOutput({ agent_type: 'areteloop:recorder', tool_input: { run: { runId: a.runId, phase: 'report' }, report: {} }, cwd: r.dir }), null)
+    assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', phase: 'budget' }, withinTime: true }, r.dir)))
+  } finally { r.cleanup() }
 })

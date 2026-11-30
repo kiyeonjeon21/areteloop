@@ -153,9 +153,9 @@ function newRunId() {
 // The user's raw command arguments
 // ---------------------------------------------------------------------------
 
-const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones' }
+const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens' }
 const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
-const FLAG_LIST = '--mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto'
+const FLAG_LIST = '--mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
 
 // Flags are read only at the start and at the end of the text. Everything between them is the
 // requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
@@ -208,7 +208,12 @@ export function parseUserArgs(phase, text) {
 
 function applyFlag(input, name, value) {
   if (name === '--mode') input.flags.mode = value
-  else if (LIMIT_FLAGS[name]) {
+  else if (name === '--max-tokens') {
+    // Output tokens; 500k and 2m are accepted.
+    const m = /^(\d+)([kKmM]?)$/.exec(value)
+    if (!m) throw new UserError('--max-tokens takes a number of output tokens, for example 500000, 500k or 2m.')
+    input.flags.limits.maxTokens = Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2].toLowerCase()] || 1)
+  } else if (LIMIT_FLAGS[name]) {
     if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
     input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
   } else if (name === '--model') {
@@ -494,13 +499,19 @@ function roadmapResume(run, evs) {
   if (next) {
     const mx = loopResume(evs.filter(e => e.milestone === next.id))
     // A milestone that already failed gets its full iteration budget again on retry.
-    if (results.some(r => r.milestone === next.id && r.gatePassed !== true)) delete mx.iterationsUsed
+    if (results.some(r => r.milestone === next.id && r.gatePassed !== true && r.terminationReason !== 'budget_reached')) delete mx.iterationsUsed
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
   }
   return extra
 }
 
 function workflowArgs(run, phase, facts, extra) {
+  const evs = events(run.repo.root, run.runId)
+  const budgetFacts = { tokensBefore: tokensBefore(run, evs) }
+  if (run.kind === 'roadmap') {
+    const est = estimate(run.repo.root)
+    if (est) budgetFacts.estimate = est
+  }
   return {
     // Which workflow the skill calls with these args.
     workflow: run.kind === 'roadmap' ? 'areteloop:milestones' : 'areteloop:loop',
@@ -521,8 +532,73 @@ function workflowArgs(run, phase, facts, extra) {
       hasRemote: facts.hasRemote,
       ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
     },
+    ...budgetFacts,
     ...extra,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Budget: time and output tokens used by a run across all its attempts
+// ---------------------------------------------------------------------------
+
+// Time a run has been working: closed attempts plus the open one. Time between attempts (a
+// stopped run waiting for resume) does not count.
+export function elapsedMs(run, now = Date.now()) {
+  let ms = 0
+  for (const h of run.history || []) {
+    const start = Date.parse(h.startedAt)
+    const end = h.endedAt ? Date.parse(h.endedAt) : now
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) ms += end - start
+  }
+  return ms
+}
+
+// Output tokens each attempt recorded. The workflow can count only its own invocation
+// (budget.spent()), so it records that running total with every milestone record, budget check
+// and final report; an attempt's tokens are the highest total it recorded.
+function tokensPerAttempt(run, evs) {
+  const hist = run.history || []
+  return hist.map((h, i) => {
+    const end = i + 1 < hist.length ? hist[i + 1].startedAt : null
+    let max = 0
+    for (const e of evs) {
+      if (e.role !== 'recorder' || !e.at || e.at < h.startedAt || (end && e.at >= end)) continue
+      const o = e.output || {}
+      const t = [o.tokensSpent, o.report && o.report.tokensSpent, o.result && o.result.tokensSpent].find(Number.isInteger)
+      if (t > max) max = t
+    }
+    return max
+  })
+}
+
+// Tokens of every attempt before the current one.
+function tokensBefore(run, evs) {
+  return tokensPerAttempt(run, evs).slice(0, -1).reduce((a, b) => a + b, 0)
+}
+
+// What earlier milestones in this repository took, from their recorded evidence: the time from
+// a milestone's first recorded step to its passing record, its agent outputs, and its tokens.
+export function milestoneStats(root, runId, evs) {
+  const stats = []
+  for (const rec of evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output && e.output.result && e.output.result.gatePassed === true)) {
+    const id = rec.output.result.milestone
+    const steps = evs.filter(e => e.milestone === id && e.at && e.at <= rec.at)
+    if (!steps.length || !rec.at) continue
+    const first = steps.reduce((m, e) => (e.at < m ? e.at : m), steps[0].at)
+    stats.push({ runId, id, minutes: Math.max(1, Math.round((Date.parse(rec.at) - Date.parse(first)) / 60000)), agents: steps.length, tokens: Number.isInteger(rec.output.result.tokens) ? rec.output.result.tokens : null })
+  }
+  return stats
+}
+
+export function estimate(root) {
+  const all = []
+  for (const id of listRuns(root)) all.push(...milestoneStats(root, id, events(root, id)))
+  if (!all.length) return null
+  const range = key => {
+    const v = all.map(s => s[key]).filter(Number.isInteger)
+    return v.length ? [Math.min(...v), Math.max(...v)] : null
+  }
+  return { milestones: all.length, minutes: range('minutes'), agents: range('agents'), tokens: range('tokens') }
 }
 
 // The full workflow args (specification, plan, baseline, roadmap) can be tens of kilobytes on a
@@ -536,6 +612,8 @@ export function storeWorkflowArgs(args) {
   const attempt = run ? run.history.length : 0
   writeJSON(join(runDir(root, args.runId), 'args.json'), { attempt, workflow: args.workflow, args })
   const out = { workflow: args.workflow, runId: args.runId, mode: args.mode, args: { areteloopArgs: { runId: args.runId, attempt } } }
+  const lim = args.limits || {}
+  if (lim.maxMinutes || lim.maxTokens) out.budget = { maxMinutes: lim.maxMinutes, maxTokens: lim.maxTokens }
   if (args.repo.runBranch) out.runBranch = args.repo.runBranch
   return out
 }
@@ -620,7 +698,7 @@ function completedFrom(evs) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace', 'tokensSpent', 'milestoneStats']
 
 // The report the workflow's recorder step returned, as recorded by the hook, if it is newer
 // than the start of the current phase invocation.
@@ -789,20 +867,27 @@ export function statusData(runId, cwd) {
     const passed = new Set(results.filter(e => e.output.result.gatePassed === true).map(e => e.output.result.milestone))
     // Milestones run in order, so a running roadmap is working on the first one not yet passed.
     const active = rm && running ? rm.output.milestones.find(m => !passed.has(m.id)) : null
+    const stats = milestoneStats(root, id, ev)
     milestones = rm ? rm.output.milestones.map(m => {
       const last = [...results].reverse().find(e => e.output.result.milestone === m.id)
       const r = last && last.output.result
       let state = 'pending'
       if (passed.has(m.id)) state = 'passed'
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
-      else if (r) state = `failed (${r.terminationReason})`
-      return { id: m.id, title: m.title, state }
+      else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
+      const st = stats.find(x => x.id === m.id)
+      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null }
     }) : []
   }
-  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  const budgetUse = { elapsedMs: elapsedMs(run), tokens: tokensPerAttempt(run, ev).reduce((a, b) => a + b, 0), maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
+  return { budget: budgetUse, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
 
 const STALE_MS = 30 * 60 * 1000
+
+function fmtTokens(n) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}m` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
+}
 
 function when(iso, now) {
   if (!iso) return ''
@@ -837,10 +922,14 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')
     const w = Math.max(...d.milestones.map(m => m.state.length))
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}`)
+    const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min, ${m.agents} agent outputs${m.tokens === null ? '' : `, ${fmtTokens(m.tokens)} output tokens`})`)
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${cost(m)}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
-  if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
+  const b = d.budget
+  const minutes = Math.round(b.elapsedMs / 60000)
+  if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)`)
+  if (b.tokens || b.maxTokens) lines.push(`Output tokens recorded: ${fmtTokens(b.tokens)}${b.maxTokens ? ` of ${fmtTokens(b.maxTokens)}` : ''} (counted at milestones, budget checks and reports)`)
   if (d.lastTest) {
     const at = d.lastTestAt
     lines.push(`Latest verification (${at.milestone ? `milestone ${at.milestone}, ` : ''}${at.phase === 'baseline' ? 'baseline before changes' : `${at.phase}, iteration ${at.iteration}`}):`)

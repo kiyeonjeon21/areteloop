@@ -68,6 +68,8 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--run ID` | active or latest run | Which run to resume or attach to. |
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
+| `--max-minutes N` | none | Stop when the run has worked this many minutes, counted over all its attempts (1-2880). |
+| `--max-tokens N` | none | Stop when the run has used this many output tokens over all its attempts; `500k` and `2m` work (1000 to 1000000000). |
 
 Flags are read only at the start and at the end of the arguments.
 Everything between them is your requirement or answer, kept exactly as you wrote it, with quotes and line breaks.
@@ -106,6 +108,21 @@ Headless runs need the skill in their allow rules, for example `--allowedTools "
 /areteloop:roadmap "A todo CLI with add, list and done" --auto --max-milestones 4
 /areteloop:status
 ```
+
+## Time and token limits
+
+Long roadmaps can run for hours.
+`--max-minutes 120` and `--max-tokens 2m` cap a run, and both count the whole run: every attempt, including earlier resumes, but not the time a stopped run waits.
+The limits are checked before each milestone and between iterations, never in the middle of a step, so nothing in progress is lost.
+A run that reaches a limit stops with `budget_reached`; passed milestones are kept, and `/areteloop:resume` continues where it stopped (raise the limit on resume if needed, for example `/areteloop:resume --max-minutes 240`).
+
+How the limits are measured:
+
+- Output tokens are counted by the workflow runtime, for the current attempt; earlier attempts' counts come from the evidence each attempt recorded. An attempt that was interrupted counts only up to its last record.
+- The workflow cannot read a clock. Before each milestone it asks a recorder agent whether the run is within its time, and the plugin's hook accepts only the true answer, computed from the run's recorded start and end times.
+
+When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
+`/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.
 
 ## Roadmaps
 
@@ -223,6 +240,7 @@ Termination reasons:
 | `no_verification_command` | No way to verify the work was found or set up. |
 | `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
 | `max_agents`, `budget_exhausted` | A resource limit was reached. |
+| `budget_reached` | The run reached `--max-minutes` or `--max-tokens`. Passed milestones are kept; resume continues. |
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option) after the planner revised it. Resume with the corrected command. |
