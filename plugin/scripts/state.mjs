@@ -10,6 +10,7 @@
 //   state.mjs finish <runId>            store the recorded final report, print the report
 //                                       (reads the result JSON on stdin only if none was recorded)
 //   state.mjs status [runId] [--json]   print a run report
+//   state.mjs stop [runId]              mark a run whose workflow is no longer running as stopped
 
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -368,6 +369,7 @@ function attach(run, phase, input, facts, config) {
   if (run.mode === 'plan') run.mode = 'local'
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
+  closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
   run.history.push({ phase, startedAt: new Date().toISOString() })
@@ -414,6 +416,7 @@ function resumeRun(input, facts, config) {
   }
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
+  closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
   run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
@@ -680,6 +683,37 @@ export function cleanupWorktrees(root, runId) {
   return removed
 }
 
+// An attempt whose workflow never recorded a result: it was cancelled, or the session ended or
+// the computer slept. It is closed at its last recorded step, or at `endedAt` for an explicit stop.
+function closeOpenAttempt(root, run, reason, endedAt) {
+  const last = run.history[run.history.length - 1]
+  if (!last || last.endedAt) return
+  const steps = events(root, run.runId).filter(e => e.at && e.at >= last.startedAt)
+  last.endedAt = endedAt || (steps.length ? steps[steps.length - 1].at : last.startedAt)
+  last.durationMs = Math.max(0, Date.parse(last.endedAt) - Date.parse(last.startedAt))
+  last.status = 'stopped'
+  last.terminationReason = reason
+}
+
+export function stop(runId, cwd) {
+  const root = mainRoot(cwd)
+  if (!root) throw new UserError('Not inside a git repository.')
+  const id = runId || readCurrent(root) || listRuns(root)[0]
+  if (!id) throw new UserError('There is no areteloop run in this repository.')
+  if (!SAFE_ID.test(id)) throw new UserError(`Unknown run id "${id}".`)
+  const path = join(runDir(root, id), 'run.json')
+  const run = readJSON(path)
+  if (!run) throw new UserError(`Run ${id} was not found.`)
+  if (run.status !== 'running') return `Run ${id} is not running (status ${run.status}); nothing was changed.`
+  closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
+  run.status = 'stopped'
+  run.terminationReason = 'stopped_by_user'
+  writeJSON(path, run)
+  if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
+  const removed = cleanupWorktrees(root, id)
+  return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
+}
+
 export function note(runId, pair, cwd) {
   const root = mainRoot(cwd)
   const m = /^(workflowRunId)=([A-Za-z0-9_-]{1,80})$/.exec(pair || '')
@@ -709,18 +743,39 @@ export function statusData(runId, cwd) {
   const lastTest = lastTestEvent
   const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
   const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
+  const attempt = run.history[run.history.length - 1]
+  const running = run.status === 'running'
+  // result.json belongs to the current attempt only if that attempt ended with it. Otherwise it
+  // describes an earlier attempt and must not be shown as the run's current detail.
+  const current = !!(result && attempt.endedAt && attempt.status === result.status && attempt.terminationReason === result.terminationReason)
+  const previous = result && !current ? [...run.history].reverse().find(h => h.endedAt && h.status === result.status && h.terminationReason === result.terminationReason) : null
   let milestones = null
   if (run.kind === 'roadmap') {
     const rm = [...ev].reverse().find(e => e.role === 'roadmapper')
-    const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result).map(e => e.output.result)
-    const current = lastEvent && lastEvent.milestone
+    const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result)
+    const passed = new Set(results.filter(e => e.output.result.gatePassed === true).map(e => e.output.result.milestone))
+    // Milestones run in order, so a running roadmap is working on the first one not yet passed.
+    const active = rm && running ? rm.output.milestones.find(m => !passed.has(m.id)) : null
     milestones = rm ? rm.output.milestones.map(m => {
-      const r = [...results].reverse().find(x => x.milestone === m.id)
-      const state = r ? (r.gatePassed ? 'passed' : `failed (${r.terminationReason})`) : current === m.id && run.status === 'running' ? 'in progress' : 'pending'
+      const last = [...results].reverse().find(e => e.output.result.milestone === m.id)
+      const r = last && last.output.result
+      let state = 'pending'
+      if (passed.has(m.id)) state = 'passed'
+      else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
+      else if (r) state = `failed (${r.terminationReason})`
       return { id: m.id, title: m.title, state }
     }) : []
   }
-  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result, durationMs, milestones }
+  return { run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+}
+
+const STALE_MS = 30 * 60 * 1000
+
+function when(iso, now) {
+  if (!iso) return ''
+  const mins = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
+  const ago = mins < 1 ? 'just now' : mins < 120 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`
+  return `${iso.slice(0, 16).replace('T', ' ')} UTC, ${ago}`
 }
 
 export function status(runId, cwd, { asJson = false } = {}) {
@@ -728,17 +783,28 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (!d) return 'No areteloop runs in this repository yet.'
   if (asJson) return JSON.stringify(d, null, 2)
   const { run, result } = d
+  const now = Date.now()
   const lines = []
   lines.push(`areteloop run ${run.runId} (plugin ${run.pluginVersion})`)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
+  const att = d.attempt
+  lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
+  if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)
   lines.push(`Mode: ${run.mode}`)
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
   if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
-  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}`)
+  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
+  if (run.status === 'running') {
+    const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt].filter(Boolean).sort().pop()
+    if (lastAt && now - Date.parse(lastAt) > STALE_MS) {
+      lines.push(`Nothing has been recorded for ${Math.round((now - Date.parse(lastAt)) / 60000)} min. A long step can take this long; if the workflow is no longer running (see /workflows), run /areteloop:stop to mark the run stopped, or /areteloop:resume to continue it.`)
+    }
+  }
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(12)} ${m.title}`)
+    const w = Math.max(...d.milestones.map(m => m.state.length))
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   if (d.durationMs) lines.push(`Duration: ${Math.round(d.durationMs / 1000)}s`)
@@ -775,6 +841,10 @@ export function status(runId, cwd, { asJson = false } = {}) {
       lines.push('Next steps:')
       for (const s of result.nextSteps) lines.push(`  - ${s}`)
     }
+  }
+  if (!result && ['stopped_by_user', 'interrupted'].includes(run.terminationReason)) {
+    lines.push('Next steps:')
+    lines.push('  - Run /areteloop:resume to continue from the recorded evidence. Nothing on the run branch was changed or deleted.')
   }
   lines.push(`Evidence: ${d.dir}`)
   return lines.join('\n')
@@ -820,13 +890,18 @@ function main(argv) {
       return note(rest[0], rest[1], cwd)
     case 'finish':
       return finish(rest[0], () => { const t = readStdin().trim(); return t ? parseJSON(t, 'The workflow result') : null }, cwd)
+    case 'stop': {
+      // The run id comes on stdin, from the skill's quoted heredoc, or as an argument.
+      const id = rest[0] || readStdin().trim().split(/\s+/)[0] || undefined
+      return stop(id, cwd)
+    }
     case 'status': {
       const asJson = rest.includes('--json')
       const id = rest.find(a => !a.startsWith('--'))
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json]')
+      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId]')
   }
 }
 

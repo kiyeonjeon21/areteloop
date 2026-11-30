@@ -151,7 +151,7 @@ Tasks finished only in a worktree are rebuilt, because their merge may not have 
 
 ## Starting from conversation, only by name
 
-**Choice.** `run`, `roadmap`, `resume` and `status` can be started by Claude, but their descriptions limit this to requests that mention areteloop, and say which flags to pass only when asked for. The step-by-step skills, including `ship`, keep `disable-model-invocation`.
+**Choice.** `run`, `roadmap`, `resume`, `status` and `stop` can be started by Claude, but their descriptions limit this to requests that mention areteloop, and say which flags to pass only when asked for. The step-by-step skills, including `ship`, keep `disable-model-invocation`.
 
 **Why.** Users want to say "areteloop로 만들어줘" without learning syntax, but an autonomous run that creates branches and commits must never start from an ordinary request.
 Claude writes a skill's arguments before it reads the skill, so the flag guidance has to be in the description: in testing, Claude invented a `--plan-only` flag until the description listed the real ones.

@@ -50,6 +50,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
 | `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
 | `/areteloop:status` | Report of the active or latest run | no |
+| `/areteloop:stop [run id]` | Mark a run stopped when its workflow is no longer running, and remove its leftover build worktrees | no |
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones; stops after the list unless `--auto` | not until resumed or `--auto` |
 | `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its recorded evidence | depends on the run |
 
@@ -75,7 +76,7 @@ An unknown option at the start is an error; a word in the middle that looks like
 
 ## Asking in your own words
 
-`run`, `roadmap`, `resume` and `status` can be started by Claude when you ask for areteloop by name, in any language:
+`run`, `roadmap`, `resume`, `status` and `stop` can be started by Claude when you ask for areteloop by name, in any language:
 
 | You say | Claude starts |
 |---|---|
@@ -84,6 +85,7 @@ An unknown option at the start is an error; a word in the middle that looks like
 | "build a todo CLI with areteloop" | `/areteloop:roadmap` |
 | "areteloop, carry on" or answers to its questions | `/areteloop:resume` |
 | "what is areteloop doing?" | `/areteloop:status` |
+| "stop the areteloop run" | `/areteloop:stop` |
 
 Claude announces the command it starts in one line and adds a flag only when your words ask for it: a plan only (`--mode plan`), a pull request (`--mode pr`), or building without stopping (`--auto`).
 Requests that do not mention areteloop never start it.
@@ -180,6 +182,12 @@ To start areteloop from a plain request in `-p`, also allow the skill, for examp
 
 `/areteloop:status` prints the run's status, termination reason, latest verification commands with exit codes, judge verdicts, unresolved issues and next steps.
 `/areteloop:status --json` prints everything as JSON.
+
+The report separates the current attempt from earlier ones.
+It shows when the current attempt started and when each step was recorded.
+A result from an earlier attempt is shown as one line, not as the current detail, and a milestone being retried shows `retrying (last attempt: <reason>)`.
+When a running run has recorded nothing for 30 minutes, the report says so.
+A long step can take that long, but if the workflow is gone (the session ended, the computer slept, or you stopped it), run `/areteloop:stop`; `/areteloop:resume` also closes an interrupted attempt before it starts the next one.
 The raw evidence is in `.git/areteloop/runs/<run id>/` (the report prints the exact path):
 
 - `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
@@ -201,6 +209,7 @@ Termination reasons:
 | `no_verification_command` | No way to verify the work was found or set up. |
 | `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
 | `max_agents`, `budget_exhausted` | A resource limit was reached. |
+| `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 
 ## Local development
