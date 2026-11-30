@@ -67,6 +67,16 @@ const SPEC = obj({
   constraints: strs,
   risks: strs,
   blockingQuestions: { type: 'array', items: str, description: 'only questions without which the work cannot be done correctly; empty otherwise' },
+  userVisibleChanges: {
+    type: 'array',
+    description: 'what a user of the product will notice once this ships, written from their side; empty only when nothing changes for users',
+    items: obj({
+      id: { type: 'string', description: 'UV-1, UV-2, ...' },
+      description: { type: 'string', description: 'the change as a user experiences it' },
+      howToObserve: { type: 'string', description: 'how the judge can see it the way a user would: the screen, page, command or output to open, and what it shows' },
+    }),
+  },
+  noUserVisibleChangeReason: { type: 'string', description: 'why nothing changes for users, when userVisibleChanges is empty (for example an internal refactoring); empty otherwise' },
 })
 
 const CHECK = obj({
@@ -169,6 +179,11 @@ const JUDGE = obj({
   requiredFixes: { type: 'array', items: obj({ title: str, details: str, files: strs }) },
   rootCause: { type: 'string', enum: ['none', 'implementation', 'requirements', 'architecture', 'environment'] },
   rationale: str,
+  userVisible: {
+    type: 'array',
+    description: 'one entry per user-visible change in the specification, checked the way a user would see it',
+    items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, evidence: { type: 'string', description: 'what you ran or opened, and what it showed' } }),
+  },
   confidence: { type: 'number', description: '0 to 1; advisory only' },
 })
 
@@ -568,6 +583,7 @@ async function simplifyAndVerify(it) {
 async function judgeRun(it) {
   const prompt = [
     `Judge whether the changes between ${REPO.baseSha} and HEAD satisfy the specification. Inspect the diff and the code yourself; do not rely on any agent's description of its own work.`,
+    S.spec && (S.spec.userVisibleChanges || []).length ? 'Check every entry of userVisibleChanges the way a user would see it, following its howToObserve, and report each in userVisible. Passing tests alone do not make one met.' : '',
     section('Specification', json(S.spec)),
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks.map(t => ({ id: t.id, title: t.title, files: t.files })) })) : '',
     section('Verification evidence (commands and exit codes)', json(testSummary(S.lastTest))),
@@ -652,6 +668,11 @@ function gateOf(ev, blocking, judge) {
       }
       for (const u of judge.unrelatedChanges) reasons.push(`unrelated change: ${u}`)
       for (const u of judge.unjustifiedComplexity) reasons.push(`unjustified complexity: ${u}`)
+      // Passing tests are not enough: what a user will notice must be seen to be true.
+      for (const uv of S.spec ? S.spec.userVisibleChanges || [] : []) {
+        const c = (judge.userVisible || []).find(x => x.id === uv.id)
+        if (!c || c.status !== 'met') reasons.push(`user-visible change ${uv.id} ${c ? c.status : 'not checked'}: ${uv.description}`)
+      }
       if (judge.verdict !== 'PASS') {
         reasons.push(`judge verdict ${judge.verdict}`)
         for (const f of judge.requiredFixes) reasons.push(`judge requires: ${f.title}`)
@@ -1054,6 +1075,10 @@ function summarize() {
   const t = S.lastTest
   return {
     acceptanceCriteria: S.spec ? S.spec.acceptanceCriteria.map(c => `${c.id}${c.required ? '' : ' (optional)'}: ${c.description}`) : [],
+    userVisibleChanges: S.spec ? (S.spec.userVisibleChanges || []).map(u => {
+      const c = S.lastJudge && (S.lastJudge.userVisible || []).find(x => x.id === u.id)
+      return `${u.id}${c ? ` ${c.status}` : ''}: ${u.description}`
+    }) : [],
     questions: S.spec ? S.spec.blockingQuestions : [],
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],

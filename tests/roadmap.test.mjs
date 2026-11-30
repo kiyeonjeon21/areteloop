@@ -5,12 +5,14 @@ import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipp
 const never = role => () => { throw new Error(`${role} must not be called`) }
 
 const milestone = (id, dependsOn = []) => ({
-  id, title: `title ${id}`, goal: `goal ${id}`, scope: [`scope ${id}`], acceptanceOutline: [`done ${id}`], dependsOn,
+  id, title: `title ${id}`, goal: `goal ${id}`, scope: [`scope ${id}`], acceptanceOutline: [`done ${id}`], userOutcome: '', dependsOn,
 })
 const roadmapOut = (ids = ['M1', 'M2', 'M3'], over = {}) => ({
   summary: 'three steps',
   milestones: ids.map((id, i) => milestone(id, i ? [ids[i - 1]] : [])),
   questions: [],
+  openEnded: false,
+  problems: [],
   ...over,
 })
 
@@ -99,7 +101,7 @@ test('invalid roadmaps are rejected before any milestone runs', async () => {
   const cases = [
     roadmapOut([]),
     roadmapOut(['M1', 'M1']),
-    { summary: 's', milestones: [milestone('M1', ['M2']), milestone('M2')], questions: [] },
+    { summary: 's', milestones: [milestone('M1', ['M2']), milestone('M2')], questions: [], openEnded: false, problems: [] },
     roadmapOut(['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9']),
     roadmapOut(['../x']),
   ]
@@ -319,4 +321,51 @@ test('a roadmap that stops after listing its milestones gives an estimate only f
   assert.match(withHistory.result.detail, /Estimate from 4 milestone\(s\) built in this repository before: 10 to 25 minutes per milestone, 9 to 14 agent outputs each, 40000 to 90000 output tokens each; about 30 to 75 minutes for these 3\./)
   const none = await runRoadmap(roadmapArgs({ auto: false }), milestoneResponders())
   assert.match(none.result.detail, /no earlier milestones in this repository to estimate/)
+})
+
+// ---------------------------------------------------------------------------
+// Open-ended requests and user outcomes (issue #4)
+// ---------------------------------------------------------------------------
+
+const openRoadmap = () => roadmapOut(['M1', 'M2'], {
+  openEnded: true,
+  problems: [
+    { id: 'P1', description: 'a new project opens with every start control greyed out', impact: 'every new user; looks hung', evidence: 'opened the editor on a new project' },
+    { id: 'P2', description: 'the request form gives no confirmation', impact: 'visitors think it failed', evidence: 'submitted the form' },
+  ],
+})
+
+test('an open-ended request stops at its list of problems even with --auto', async () => {
+  const { result, roles } = await runRoadmap(roadmapArgs({ auto: true }), milestoneResponders({ roadmapper: openRoadmap(), definer: never('definer') }))
+  assert.equal(result.terminationReason, 'roadmap_only')
+  assert.match(result.detail, /open-ended.*2 problem\(s\) found and 2 milestone\(s\) proposed/)
+  assert.deepEqual(result.summary.problems, ['P1: a new project opens with every start control greyed out (every new user; looks hung)', 'P2: the request form gives no confirmation (visitors think it failed)'])
+  assert.match(result.nextSteps[0], /P1 and P3 only/)
+  assert.deepEqual(roles, ['roadmapper'])
+})
+
+test('the user\'s choice on resume rebuilds the roadmap before anything is built, and is not passed on to builders', async () => {
+  const chosen = roadmapOut(['M1'])
+  let prompt = ''
+  const { result, workflows } = await runRoadmap(roadmapArgs({ roadmap: openRoadmap(), guidance: 'P1 only' }), milestoneResponders({ roadmapper: ctx => { prompt = ctx.prompt; return chosen } }))
+  assert.match(prompt, /The roadmap you proposed before[\s\S]*greyed out/)
+  assert.match(prompt, /The user's answer to it[\s\S]*P1 only/)
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1'])
+  assert.equal(workflows[0].args.guidance, undefined)
+})
+
+test('resume without an answer builds an open-ended roadmap as proposed, and a started roadmap is never rebuilt', async () => {
+  const asProposed = await runRoadmap(roadmapArgs({ roadmap: openRoadmap() }), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.equal(asProposed.result.status, 'ready')
+  const started = await runRoadmap(roadmapArgs({ roadmap: openRoadmap(), guidance: 'use the other button colour', passedMilestones: [{ id: 'M1' }] }), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.equal(started.result.status, 'ready')
+  assert.equal(started.workflows[0].args.guidance, 'use the other button colour')
+})
+
+test('a milestone\'s user outcome reaches its definer', async () => {
+  const rm = roadmapOut(['M1'])
+  rm.milestones[0].userOutcome = 'the start controls work on a new project'
+  const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: rm }))
+  assert.match(calls.find(c => c.role === 'definer').prompt, /What a user will notice when it ships .*: the start controls work on a new project/)
 })

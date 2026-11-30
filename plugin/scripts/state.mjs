@@ -879,11 +879,34 @@ export function statusData(runId, cwd) {
       return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null }
     }) : []
   }
+  const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
+  const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
+  const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
   const budgetUse = { elapsedMs: elapsedMs(run), tokens: tokensPerAttempt(run, ev).reduce((a, b) => a + b, 0), maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
-  return { budget: budgetUse, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  return { change, promisesUsers, budget: budgetUse, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
 
 const STALE_MS = 30 * 60 * 1000
+
+// Test files by the common conventions: test directories, *.test.* and *.spec.*, Go and Python test files.
+const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|e2e)\/|\.(test|spec)\.[A-Za-z0-9]+$|_test\.go$|(^|\/)test_[^/]+\.py$/
+
+// How much of a run's change is product code and how much is tests, from git. Shown in status
+// only: it is a signal for the reader, never a gate condition.
+export function diffSplit(root, base, head) {
+  const out = git(['diff', '--numstat', `${base}...${head}`], root, { allowFail: true })
+  if (out === null) return null
+  const split = { product: { added: 0, removed: 0, files: 0 }, tests: { added: 0, removed: 0, files: 0 } }
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [a, d, path] = line.split('\t')
+    if (a === '-' || !path) continue
+    const side = TEST_PATH.test(path) ? split.tests : split.product
+    side.added += Number(a)
+    side.removed += Number(d)
+    side.files++
+  }
+  return split
+}
 
 function fmtTokens(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}m` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
@@ -930,6 +953,14 @@ export function status(runId, cwd, { asJson = false } = {}) {
   const minutes = Math.round(b.elapsedMs / 60000)
   if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)`)
   if (b.tokens || b.maxTokens) lines.push(`Output tokens recorded: ${fmtTokens(b.tokens)}${b.maxTokens ? ` of ${fmtTokens(b.maxTokens)}` : ''} (counted at milestones, budget checks and reports)`)
+  if (d.change && (d.change.product.added || d.change.tests.added)) {
+    const c = d.change
+    const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))
+    lines.push(`Change: product code +${c.product.added} -${c.product.removed} in ${c.product.files} file(s), tests +${c.tests.added} -${c.tests.removed} in ${c.tests.files} file(s) (${share}% of added lines are tests)`)
+    if (d.promisesUsers && share > 70 && c.tests.added + c.product.added >= 50) {
+      lines.push('Most of this change is tests, although the specification promised changes users will notice. Check those changes in the judge\'s verdict before you merge.')
+    }
+  }
   if (d.lastTest) {
     const at = d.lastTestAt
     lines.push(`Latest verification (${at.milestone ? `milestone ${at.milestone}, ` : ''}${at.phase === 'baseline' ? 'baseline before changes' : `${at.phase}, iteration ${at.iteration}`}):`)

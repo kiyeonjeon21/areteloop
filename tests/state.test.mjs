@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -831,5 +831,27 @@ test('a milestone paused at the budget keeps its iteration count on resume', () 
     finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)
     assert.equal(statusData(a.runId, r.dir).milestones[0].state, 'paused (budget_reached)')
     assert.equal(prepare({ phase: 'resume' }, r.dir).resumeMilestone.iterationsUsed, 2)
+  } finally { r.cleanup() }
+})
+
+test('status splits the change into product code and tests, and warns when tests dominate a change users should notice', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'improve the editor' }, r.dir)
+    mkdirSync(join(r.dir, 'src'))
+    mkdirSync(join(r.dir, 'tests'))
+    writeFileSync(join(r.dir, 'src', 'editor.js'), 'x\n'.repeat(10))
+    writeFileSync(join(r.dir, 'tests', 'editor.test.js'), 'y\n'.repeat(60))
+    writeFileSync(join(r.dir, 'src', 'form.spec.ts'), 'z\n'.repeat(30))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'work'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split, { product: { added: 10, removed: 0, files: 1 }, tests: { added: 90, removed: 0, files: 2 } })
+    let text = status(a.runId, r.dir)
+    assert.match(text, /^Change: product code \+10 -0 in 1 file\(s\), tests \+90 -0 in 2 file\(s\) \(90% of added lines are tests\)$/m)
+    assert.doesNotMatch(text, /Most of this change is tests/, 'no warning without a promise to users')
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [], userVisibleChanges: [{ id: 'UV-1', description: 'd', howToObserve: 'h' }] } })
+    text = status(a.runId, r.dir)
+    assert.match(text, /Most of this change is tests, although the specification promised changes users will notice/)
   } finally { r.cleanup() }
 })

@@ -133,6 +133,8 @@ export const spec = (over = {}) => ({
   constraints: [],
   risks: [],
   blockingQuestions: [],
+  userVisibleChanges: [],
+  noUserVisibleChangeReason: 'a library helper with no user interface',
   ...over,
 })
 
@@ -182,6 +184,7 @@ export const verdict = (v = 'PASS', over = {}) => ({
   requiredFixes: v === 'PASS' ? [] : [{ title: 'fix sum', details: 'wrong operator', files: ['src/sum.js'] }],
   rootCause: v === 'PASS' ? 'none' : 'implementation',
   rationale: 'evidence reviewed',
+  userVisible: [],
   confidence: 0.9,
   ...over,
 })

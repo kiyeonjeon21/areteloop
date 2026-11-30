@@ -136,6 +136,17 @@ Each milestone runs the whole loop (define, plan, baseline, build, test, review,
 Project-wide checks of earlier milestones (kinds `test`, `lint`, `typecheck`, `build`) stay required in later ones; a milestone's own acceptance probes do not carry over.
 The first milestone that does not pass stops the roadmap with `milestone_failed`. `/areteloop:resume` retries that milestone with a full iteration budget and never rebuilds a passed one.
 
+## What users will notice
+
+Tests are easy to count and easy to pass, so a loop judged only by them drifts toward tests.
+areteloop keeps what users will notice in the gate:
+
+- The definer writes `userVisibleChanges` first: what a user of the product will notice once the work ships, and how to see it (a screen, a page, a command and its output). Internal work, such as a refactoring, has none and says why.
+- The judge checks each one the way a user would, with the project's own tools (a dev server, a headless browser the project uses, the CLI), and reports what it ran and saw. The gate stays closed until every one is met; a passing test that asserts it is supporting evidence, not proof.
+- In a roadmap, each milestone states its `userOutcome`, which becomes its definer's starting point.
+- An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
+- `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users.
+
 ## Checks that cannot run
 
 A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.

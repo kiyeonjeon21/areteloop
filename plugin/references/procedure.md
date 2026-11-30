@@ -71,10 +71,10 @@ Report it to the user from the returned value, without running any command:
 
 - the status and termination reason, and the detail if there is one;
 - for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
-- for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`;
-- otherwise: `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
+- for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`; for an open-ended request, `summary.problems` too, and ask which ones to fix (the answer goes to `/areteloop:resume`);
+- otherwise: `summary.userVisibleChanges` (what users will notice, with the judge's status), `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
 - `unresolved`, `preexistingFailures` and `nextSteps`;
-- where the evidence is: `/areteloop:status` prints it.
+- where the evidence is: `/areteloop:status` prints it, with how much of the change is product code and how much tests.
 
 Only if `recorded` is false, run `node <STATE> finish <runId>` with the returned JSON on stdin in a quoted heredoc, so the result is stored.
 

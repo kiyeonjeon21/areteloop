@@ -56,6 +56,7 @@ No step depends on a model deciding what to do next.
 ```
 
 All milestones share one run id and one run branch, so the guard's rules apply unchanged.
+An open-ended request (`openEnded`) stops after the roadmap even with `--auto`, with the problems the roadmapper found by using the product; a resume answer given before any milestone is built makes the roadmapper rebuild the roadmap from that choice.
 Every agent output inside a milestone is stamped with the milestone id, which resume uses to continue the interrupted milestone.
 
 ## Data flow and context isolation
@@ -65,7 +66,7 @@ Each `agent()` call gets a prompt built in code from the run context and only th
 
 | Role | Receives |
 |---|---|
-| definer | requirement, user clarifications, judge feedback after a requirements failure |
+| definer | requirement (for a milestone, also what users will notice when it ships), user clarifications, judge feedback after a requirements failure |
 | planner | specification, judge feedback after an architecture failure |
 | builder | its tasks, the acceptance criteria, non-goals, constraints, plan approach, check commands |
 | tester | the check commands |

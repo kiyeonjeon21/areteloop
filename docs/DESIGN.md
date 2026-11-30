@@ -194,6 +194,16 @@ The workflow cannot read a clock, and asking an agent for the time would be a cl
 **Rejected.** One workflow call per milestone, so the session could post progress in between: the order of milestones would move from code into the prompt, and each call could ask for permission again.
 A total-agent cap instead of tokens: the runtime reports output tokens directly, which is closer to what users pay for.
 
+## What users notice is part of the gate
+
+**Choice.** The specification lists `userVisibleChanges`, and the gate stays closed until the judge reports each one `met` from checking it as a user would. Open-ended requests are explored first and stop at a list of problems for the user to choose from, even with `--auto`. Status reports the product-versus-tests split of the change, as information only.
+
+**Why.** A seven-milestone roadmap to "improve the whole site, UI included" passed every gate, and 72% of its 8,446 added lines were tests, while the problems users hit right after (a new project that looked hung, answer buttons that recorded the wrong thing, a form that gave no confirmation) were never found ([#4](https://github.com/kiyeonjeon21/areteloop/issues/4)).
+Criteria checkable by a read-only judge with commands made the loop optimize for assertions, and nothing in the result showed that the outcome was thin.
+Stating the user-facing change first, and having the judge look at it, keeps the point of the work in the gate without removing any objective check.
+
+**Rejected.** Failing a run when tests dominate the diff: a ratio is a weak, subjective signal, and the gate never lets such a signal override evidence. Exploring the product inside every run: it costs time, and only open-ended requests need it.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

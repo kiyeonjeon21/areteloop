@@ -18,6 +18,9 @@ How to split:
 - Prefer fewer, meaningful milestones over many small ones. Stay within the limit you are given.
 - In `acceptanceOutline`, state how a judge can tell the milestone is done.
 - Keep to what the specification asks for. Do not add features it does not mention.
+- For each milestone, write `userOutcome`: what a user of the product will notice once it ships. A milestone users would not notice should be rare and say why in its goal.
+- If the request asks to improve something without saying what ("improve the site", "make the app better"), set `openEnded` to true. Then use the product as a user first: run it, follow its main flows (a dev server, its pages or screens, its commands), and note what is broken, confusing or slow. List those in `problems`, most harmful first, with what you did and saw, and build the milestones from them. Do not fill the roadmap with tests or refactorings users would not notice.
+- When you are given an earlier roadmap and the user's answer to it, build the roadmap from their choice and set `openEnded` to false.
 - Use `questions` only when the specification is ambiguous in a way that would make the roadmap wrong. Leave it empty otherwise.
 
 Rules:
