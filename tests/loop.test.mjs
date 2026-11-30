@@ -469,6 +469,13 @@ test('invalid args dispatch nothing', async () => {
   }
 })
 
+test('an args reference the plugin hook did not expand stops with a clear reason', async () => {
+  const { result, calls } = await runLoop({ areteloopArgs: { runId: '20261129-120000-ab12', attempt: 1 } }, happy())
+  assert.equal(result.terminationReason, 'invalid_args')
+  assert.match(result.detail, /run context was not loaded/)
+  assert.equal(calls.length, 0)
+})
+
 test('every agent output is stamped with the run id, phase and iteration', async () => {
   const { calls } = await runLoop(baseArgs(), happy())
   for (const c of calls) {

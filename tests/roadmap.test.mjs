@@ -158,6 +158,13 @@ test('a milestone without a run branch or on a dirty tree never starts', async (
   assert.equal(workflows.length, 0)
 })
 
+test('a roadmap args reference the plugin hook did not expand stops with a clear reason', async () => {
+  const { result, calls } = await runRoadmap({ areteloopArgs: { runId: '20261129-120000-ab12', attempt: 1 } }, milestoneResponders())
+  assert.equal(result.terminationReason, 'invalid_args')
+  assert.match(result.detail, /run context was not loaded/)
+  assert.equal(calls.length, 0)
+})
+
 test('invalid roadmap args dispatch nothing', async () => {
   for (const bad of [undefined, { mode: 'local' }, roadmapArgs({ specPath: '../outside.md' }), roadmapArgs({ specPath: '/etc/passwd' }), roadmapArgs({ limits: { maxMilestones: 50 } })]) {
     const { result, calls } = await runRoadmap(bad, milestoneResponders())

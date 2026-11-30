@@ -276,7 +276,8 @@ test('resume of a plan-only run refuses a dirty tree', () => {
 test('the procedure subcommand prints the shared skill procedure', () => {
   const out = execFileSync('node', [STATE, 'procedure'], { cwd: '/', encoding: 'utf8', env })
   assert.match(out, /^# areteloop procedure/)
-  assert.match(out, /`workflow` value in the args JSON/)
+  assert.match(out, /`workflow` value/)
+  assert.match(out, /`args` object from that output, unchanged/)
   assert.match(out, /node <STATE> bootstrap/)
 })
 
@@ -315,9 +316,11 @@ test('raw arguments are parsed into requirement and flags by the script', () => 
 test('the prepare CLI takes the phase and raw arguments, with no JSON from the model', () => {
   const r = tempRepo()
   try {
-    const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '"Add sum" --max-iterations 2\n', encoding: 'utf8', env }))
+    const ref = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '"Add sum" --max-iterations 2\n', encoding: 'utf8', env }))
+    const out = JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', ref.runId, 'args.json'), 'utf8')).args
     assert.equal(out.requirement, 'Add sum')
     assert.equal(out.mode, 'plan')
+    assert.equal(ref.mode, 'plan')
     assert.deepEqual(out.limits, { maxIterations: 2 })
     let err
     try { execFileSync('node', [STATE, 'prepare'], { cwd: r.dir, input: 'x', encoding: 'utf8', env, stdio: 'pipe' }) } catch (e) { err = e }
@@ -523,4 +526,27 @@ test('only run, roadmap, resume and status can be started from conversation, and
     if (name !== 'status') assert.match(description, /Never use it for a request that does not mention areteloop/, name)
   }
   assert.deepEqual(open.sort(), ['resume', 'roadmap', 'run', 'status'])
+})
+
+test('prepare prints only a small reference; the full args are stored with the run for the hook', () => {
+  // Issue #10: on resume the main session copied 60-75 KB of args into the Workflow call.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const big = 'y'.repeat(2000)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { summary: big, blockingQuestions: [], acceptanceCriteria: [{ id: 'AC-1', description: big }] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { approach: big, tasks: Array.from({ length: 30 }, (_, i) => ({ id: `T${i}`, description: big })), checks: [] } })
+    const out = execFileSync('node', [STATE, 'prepare', 'resume'], { cwd: r.dir, input: '', encoding: 'utf8', env })
+    assert.ok(out.length < 400, `prepare printed ${out.length} bytes`)
+    const ref = JSON.parse(out)
+    assert.equal(ref.workflow, 'areteloop:loop')
+    assert.equal(ref.runId, a.runId)
+    assert.match(ref.runBranch, /^areteloop\//)
+    assert.deepEqual(ref.args, { areteloopArgs: { runId: a.runId, attempt: 2 } })
+    const stored = JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'args.json'), 'utf8'))
+    assert.equal(stored.attempt, 2)
+    assert.equal(stored.workflow, 'areteloop:loop')
+    assert.equal(stored.args.plan.tasks.length, 30)
+    assert.equal(stored.args.repo.root, r.dir)
+  } finally { r.cleanup() }
 })

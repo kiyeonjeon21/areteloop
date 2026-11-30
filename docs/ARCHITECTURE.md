@@ -18,8 +18,8 @@ The scripts need Node.js 20 or newer and git.
 /areteloop:run "<requirement>"
   │
   ├─ preflight (state.mjs, injected into the skill)      repository facts
-  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, args
-  ├─ Workflow areteloop:loop (args) ─────────────────────────────────────────────┐
+  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, stored args
+  ├─ Workflow areteloop:loop (args ref) ─────────────────────────────────────────┐
   │     Define ─ Plan ─ Baseline ─┐                                               │
   │                               ▼                                               │
   │     ┌──── Build (tasks or targeted fixes; parallel worktrees when independent)│
@@ -86,6 +86,7 @@ Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignor
 | File | Writer | Content |
 |---|---|---|
 | `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-phase start, end and duration |
+| `args.json` | `state.mjs` `prepare` | the full workflow args of the latest attempt, which `hook.mjs` puts into the Workflow call in place of the reference `{areteloopArgs: {runId, attempt}}` |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
