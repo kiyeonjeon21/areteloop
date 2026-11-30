@@ -69,6 +69,11 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 
+Flags are read only at the start and at the end of the arguments.
+Everything between them is your requirement or answer, kept exactly as you wrote it, with quotes and line breaks.
+So an answer such as `Playwright checks must use --project=unauthenticated` is passed on as text, not read as an option.
+An unknown option at the start is an error; a word in the middle that looks like an option is text.
+
 ## Asking in your own words
 
 `run`, `roadmap`, `resume`, `status` and `stop` can be started by Claude when you ask for areteloop by name, in any language:
@@ -104,7 +109,9 @@ Headless runs need the skill in their allow rules, for example `--allowedTools "
 
 ## Roadmaps
 
-`/areteloop:roadmap` takes a specification file inside the repository (Markdown or text), or a requirement typed directly.
+`/areteloop:roadmap` takes a specification file (Markdown or text), or a requirement typed directly.
+The file can be in the repository, or outside it, such as a Claude Code plan in `~/.claude/plans/`.
+A file outside the repository is copied into the run's evidence (`.git/areteloop/runs/<run id>/spec.md`, with secrets redacted), so later resumes do not need the original, and your working tree stays clean.
 A read-only roadmapper splits it into ordered milestones, each a complete, verifiable step; the first one sets up the project skeleton and a test command.
 Without `--auto` the run stops there, so you can review the list; `/areteloop:resume` then builds it.
 
@@ -146,9 +153,13 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 {
   "mode": "local",
   "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
-  "models": { "builder": "opus", "judge": "fable" }
+  "models": { "builder": "opus", "judge": "fable" },
+  "allowCoAuthorTrailer": false
 }
 ```
+
+`allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
+Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
 Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for tester and shipper.
 Values can be aliases (`fable`, `opus`, `sonnet`, `haiku`, `inherit`) or full model ids.

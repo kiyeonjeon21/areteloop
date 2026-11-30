@@ -154,62 +154,90 @@ function newRunId() {
 // ---------------------------------------------------------------------------
 
 const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones' }
+const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
+const FLAG_LIST = '--mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto'
 
-// Splits like a shell, but leniently: a quote opens a quoted token only at the start of a
-// token and closes only before whitespace or the end, so text such as don't stays literal.
-export function splitArgs(text) {
-  const tokens = []
-  const s = String(text || '').trim()
-  let i = 0
-  while (i < s.length) {
-    while (/\s/.test(s[i] || '')) i++
-    if (i >= s.length) break
-    const q = s[i]
-    if (q === '"' || q === "'") {
-      let j = i + 1
-      while (j < s.length && !(s[j] === q && (j + 1 === s.length || /\s/.test(s[j + 1])))) j++
-      if (j < s.length) { tokens.push(s.slice(i + 1, j)); i = j + 1; continue }
-    }
-    let j = i
-    while (j < s.length && !/\s/.test(s[j])) j++
-    tokens.push(s.slice(i, j))
-    i = j
-  }
-  return tokens
-}
-
+// Flags are read only at the start and at the end of the text. Everything between them is the
+// requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
+// tools contain options such as --project, and quotes and line breaks carry meaning.
 export function parseUserArgs(phase, text) {
-  const tokens = splitArgs(text)
+  const s = String(text || '')
   const input = { phase, flags: { limits: {}, models: {} } }
-  const words = []
-  for (let k = 0; k < tokens.length; k++) {
-    const t = tokens[k]
-    if (!/^--[a-z-]+(=|$)/.test(t)) { words.push(t); continue }
+  const tokens = [...s.matchAll(/\S+/g)].map(m => ({ text: m[0], start: m.index, end: m.index + m[0].length }))
+
+  // Leading flags: every token up to the first word that is not a flag.
+  let lo = 0
+  while (lo < tokens.length && /^--/.test(tokens[lo].text)) {
+    const t = tokens[lo].text
     const eq = t.indexOf('=')
     const name = eq < 0 ? t : t.slice(0, eq)
-    if (name === '--auto' && eq < 0) { input.auto = true; continue }
-    if (!['--mode', '--model', '--base', '--run'].includes(name) && !LIMIT_FLAGS[name]) {
-      throw new UserError(`Unknown option ${name}. Options: --mode, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --model, --base, --run, --auto.`)
+    if (name === '--auto') {
+      if (eq >= 0) throw new UserError('--auto takes no value.')
+      input.auto = true
+      lo++
+      continue
     }
-    const value = eq < 0 ? tokens[++k] : t.slice(eq + 1)
+    if (!VALUE_FLAGS.includes(name)) throw new UserError(`Unknown option ${name}. Options: ${FLAG_LIST}.`)
+    const value = eq < 0 ? (tokens[lo + 1] && tokens[lo + 1].text) : t.slice(eq + 1)
     if (value === undefined) throw new UserError(`${name} needs a value.`)
-    if (name === '--mode') input.flags.mode = value
-    else if (LIMIT_FLAGS[name]) {
-      if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
-      input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
-    } else if (name === '--model') {
-      const m = /^([a-z]+)=(.+)$/.exec(value)
-      if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
-      input.flags.models[m[1]] = m[2]
-    } else if (name === '--base') input.base = value
-    else input.runId = value
+    applyFlag(input, name, value)
+    lo += eq < 0 ? 2 : 1
   }
-  const text2 = words.join(' ').trim()
-  input.words = words
-  if (phase === 'resume') input.clarifications = text2
-  else input.requirement = text2
+
+  // Trailing flags: only known flags, read backwards from the end.
+  let hi = tokens.length
+  while (hi > lo) {
+    const t = tokens[hi - 1].text
+    const eq = t.indexOf('=')
+    const name = eq < 0 ? t : t.slice(0, eq)
+    if (t === '--auto') { input.auto = true; hi--; continue }
+    if (name === '--auto') throw new UserError('--auto takes no value.')
+    if (eq >= 0 && VALUE_FLAGS.includes(name)) { applyFlag(input, name, t.slice(eq + 1)); hi--; continue }
+    if (VALUE_FLAGS.includes(t)) throw new UserError(`${t} needs a value.`)
+    const prev = hi - 2 >= lo ? tokens[hi - 2].text : null
+    if (prev && VALUE_FLAGS.includes(prev)) { applyFlag(input, prev, t); hi -= 2; continue }
+    break
+  }
+
+  const body = lo < hi ? unquote(s.slice(tokens[lo].start, tokens[hi - 1].end)) : ''
+  if (phase === 'resume') input.clarifications = body
+  else input.requirement = body
   if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
   return input
+}
+
+function applyFlag(input, name, value) {
+  if (name === '--mode') input.flags.mode = value
+  else if (LIMIT_FLAGS[name]) {
+    if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
+    input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
+  } else if (name === '--model') {
+    const m = /^([a-z]+)=(.+)$/.exec(value)
+    if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
+    input.flags.models[m[1]] = m[2]
+  } else if (name === '--base') input.base = value
+  else input.runId = value
+}
+
+// Removes one pair of quotes around the whole text, and only when it is the only pair:
+// "Change "a" to "b"" or "x" and "y" are left exactly as written.
+function unquote(text) {
+  for (const q of ['"', "'"]) {
+    if (text.length >= 2 && text[0] === q && text[text.length - 1] === q && text.split(q).length === 3) return text.slice(1, -1)
+  }
+  return text
+}
+
+// The first word of a text, which may be quoted, and the rest of the text unchanged.
+export function firstWord(text) {
+  const s = String(text || '').replace(/^\s+/, '')
+  const q = s[0]
+  if (q === '"' || q === "'") {
+    const end = s.indexOf(q, 1)
+    if (end > 0 && (end + 1 === s.length || /\s/.test(s[end + 1]))) return { word: s.slice(1, end), rest: s.slice(end + 1).trim() }
+  }
+  const m = /^\S*/.exec(s)
+  return { word: m[0], rest: s.slice(m[0].length).trim() }
 }
 
 // ---------------------------------------------------------------------------
@@ -242,12 +270,12 @@ function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
   let requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
-  let specPath = null
+  let spec = null
   if (phase === 'roadmap') {
-    const words = input.words || splitArgs(requirement)
-    specPath = specFile(root, words[0])
-    if (specPath) requirement = words.slice(1).join(' ').trim()
-    if (!specPath && !requirement) throw new UserError('A specification file or a requirement is needed, e.g. /areteloop:roadmap docs/SPEC.md.')
+    const { word, rest } = firstWord(requirement)
+    spec = specFile(root, word)
+    if (spec) requirement = rest
+    if (!spec && !requirement) throw new UserError('A specification file or a requirement is needed, e.g. /areteloop:roadmap docs/SPEC.md.')
   }
   if (['all', 'define', 'plan'].includes(phase) && !requirement) throw new UserError('A requirement is needed, e.g. /areteloop:run "Add a --verbose flag".')
 
@@ -283,25 +311,37 @@ function createRun(phase, input, facts, config) {
     status: 'running',
     history: [{ phase, startedAt: new Date().toISOString() }],
   }
-  if (phase === 'roadmap') Object.assign(run, { kind: 'roadmap', auto: !!input.auto, specPath: specPath || undefined })
+  // A file outside the repository (for example a Claude Code plan) is copied into the run's
+  // evidence, so agents can read it and a resume does not depend on it staying where it was.
+  const copied = spec && !spec.inRepo ? join(runDir(root, runId), 'spec.md') : undefined
+  const specPath = spec ? copied || spec.path : undefined
+  if (phase === 'roadmap') Object.assign(run, { kind: 'roadmap', auto: !!input.auto, specPath, specSource: copied ? spec.path : undefined })
   writeJSON(join(runDir(root, runId), 'run.json'), run)
+  if (copied) writeFileSync(copied, redact(readFileSync(spec.path, 'utf8')))
   setCurrent(root, runId)
-  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath: specPath || undefined, auto: !!input.auto } : {})
+  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath, auto: !!input.auto } : {})
 }
 
-// A specification file named as the first argument. It must be a file inside the repository.
+const SPEC_EXTENSIONS = /\.(md|markdown|txt|rst|adoc)$/i
+const MAX_SPEC_BYTES = 1024 * 1024
+
+// A specification file named as the first word. Inside the repository it is referenced by its
+// relative path; outside it (for example ~/.claude/plans/x.md) it must be a readable text file.
 function specFile(root, word) {
   if (!word || !/[./]/.test(word)) return null
-  const abs = resolve(process.cwd(), word)
+  const expanded = word === '~' || word.startsWith('~/') ? join(homedir(), word.slice(1)) : word
+  const abs = resolve(process.cwd(), expanded)
   if (!existsSync(abs)) {
-    if (/\.(md|markdown|txt|rst|adoc)$/i.test(word)) throw new UserError(`The specification file ${word} does not exist.`)
+    if (SPEC_EXTENSIONS.test(word)) throw new UserError(`The specification file ${word} does not exist.`)
     return null
   }
   const real = realpathSync(abs)
   const realRoot = realpathSync(root)
-  if (!real.startsWith(realRoot + sep)) throw new UserError(`The specification file must be inside the repository: ${word}`)
   if (!statSync(real).isFile()) throw new UserError(`${word} is not a file.`)
-  return relative(realRoot, real).split(sep).join('/')
+  if (real.startsWith(realRoot + sep)) return { inRepo: true, path: relative(realRoot, real).split(sep).join('/') }
+  if (!SPEC_EXTENSIONS.test(real)) throw new UserError(`A specification file outside the repository must be a text document (.md, .txt, .rst or .adoc): ${word}`)
+  if (statSync(real).size > MAX_SPEC_BYTES) throw new UserError(`The specification file is larger than 1 MB: ${word}`)
+  return { inRepo: false, path: real }
 }
 
 function attachableRun(root, facts, phase, wanted) {
@@ -753,7 +793,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   lines.push(`Mode: ${run.mode}`)
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
-  if (run.specPath) lines.push(`Specification: ${run.specPath}`)
+  if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
   if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
   if (run.status === 'running') {
     const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt].filter(Boolean).sort().pop()
