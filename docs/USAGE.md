@@ -151,9 +151,13 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 {
   "mode": "local",
   "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
-  "models": { "builder": "opus", "judge": "fable" }
+  "models": { "builder": "opus", "judge": "fable" },
+  "allowCoAuthorTrailer": false
 }
 ```
+
+`allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
+Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
 Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for tester and shipper.
 Values can be aliases (`fable`, `opus`, `sonnet`, `haiku`, `inherit`) or full model ids.
