@@ -204,6 +204,13 @@ Stating the user-facing change first, and having the judge look at it, keeps the
 
 **Rejected.** Failing a run when tests dominate the diff: a ratio is a weak, subjective signal, and the gate never lets such a signal override evidence. Exploring the product inside every run: it costs time, and only open-ended requests need it.
 
+## The baseline measures the project, not the change
+
+**Choice.** The baseline runs only project-wide checks; probes for the change run from the first test after the build. Every check has a time limit that the tester passes to the Bash tool.
+
+**Why.** In a real run, a probe for a feature not yet written matched no test, the test file never exited, and the baseline sat in one Bash call until the 10-minute tool timeout, 801 of the run's 1735 seconds ([#24](https://github.com/kiyeonjeon21/areteloop/issues/24)).
+A probe on unchanged code can only fail, so it adds no information, and the gate never needed it: pre-existing failures are only those the baseline recorded.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

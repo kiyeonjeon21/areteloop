@@ -147,6 +147,15 @@ areteloop keeps what users will notice in the gate:
 - An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
 - `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users.
 
+## Baseline and time limits for checks
+
+Before any change, the baseline runs the plan's project-wide checks (kinds `test`, `lint`, `typecheck`, `build`) to record what already fails.
+Probes for the change itself (`e2e`, `other`) run only after the build: on unchanged code they cannot pass, and a probe for code that does not exist yet can hang.
+Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
+
+Every check has a time limit, `timeoutSeconds` (default 300, at most 600, the Bash tool's own maximum), which the tester passes as the Bash timeout.
+A check still running then is reported as `timeout` and counts as a failing check.
+
 ## Checks that cannot run
 
 A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.

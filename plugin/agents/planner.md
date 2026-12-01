@@ -21,7 +21,8 @@ How to work:
   Checks are run by a read-only tester, so a check command must not write files: no redirection or `tee` into files, no temporary files. Output to `/dev/null`, `/dev/stdout` or `/dev/stderr` is fine.
   The plugin checks every command against the tester's permissions before your plan is accepted, and returns any it would refuse; rewrite those and submit again.
   Before listing a command, make sure its tool accepts the options and arguments as written (for example with the tool's list or dry-run mode, or its help), especially options that take a list of values.
-  Give each check the right `kind`: `test`, `lint`, `typecheck` and `build` are project-wide and stay required in later work; `e2e` and `other` are probes for this change only.
+  Give each check the right `kind`: `test`, `lint`, `typecheck` and `build` are project-wide, run at baseline and stay required in later work; `e2e` and `other` are probes for this change only and run only after the build.
+  Set `timeoutSeconds` when a check needs more than the default 300 seconds (at most 600), or much less, so a hang is noticed early.
   Mark a check `required: true` when the gate must not pass without it.
 - If the project has no runnable test command, add a first task that sets up the minimal test tooling the stack conventionally uses, and list its command as a required check.
 - Avoid abstractions, dependencies and configuration the specification does not need.
