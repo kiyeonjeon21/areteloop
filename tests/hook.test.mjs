@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } from 'node:fs'
+import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -389,4 +390,18 @@ test('a budget check is accepted only with the true answer, computed from every 
     assert.equal(screenOutput({ agent_type: 'areteloop:recorder', tool_input: { run: { runId: a.runId, phase: 'report' }, report: {} }, cwd: r.dir }), null)
     assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', phase: 'budget' }, withinTime: true }, r.dir)))
   } finally { r.cleanup() }
+})
+
+test('the hook and the state script still run when the plugin is reached through a symbolic link', () => {
+  // Found while benchmarking: under /var (a link to /private/var on macOS) both scripts printed
+  // nothing, so the guard silently allowed everything. A linked ~/.claude would do the same.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-link-')))
+  try {
+    const link = join(dir, 'plugin')
+    symlinkSync(fileURLToPath(new URL('../plugin', import.meta.url)), link)
+    const out = execFileSync('node', [join(link, 'scripts', 'hook.mjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:builder', tool_name: 'Bash', tool_input: { command: 'git reset --hard' }, cwd: '/tmp' }), encoding: 'utf8' })
+    assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny')
+    const pre = execFileSync('node', [join(link, 'scripts', 'state.mjs'), 'preflight'], { cwd: '/', encoding: 'utf8' })
+    assert.equal(JSON.parse(pre).inGitRepo, false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
