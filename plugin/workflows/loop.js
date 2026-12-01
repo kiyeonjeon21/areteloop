@@ -1197,12 +1197,79 @@ function withCarriedChecks(checks) {
       log(`check "${c.name}" runs the same command as "${prev.name}"; it runs once, as "${prev.name}"`)
     }
   }
-  return out
+  return expandComposites(out)
 }
 
+// Two commands are the same when they read the same after spacing is normalized, or when both run
+// the same package script (`pnpm test`, `npm run test`, `yarn test`).
 function sameCommand(a, b) {
-  const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
-  return norm(a) === norm(b)
+  return canonical(a) === canonical(b)
+}
+
+function canonical(command) {
+  const script = scriptOf(command)
+  return script ? `script:${script}` : normCommand(command)
+}
+
+function normCommand(x) {
+  return String(x || '').trim().replace(/\s+/g, ' ')
+}
+
+// The package script a command runs, when it runs exactly one script with no extra arguments and the
+// repository's root package.json defines it.
+function scriptOf(command) {
+  const scripts = REPO.scripts
+  if (!scripts) return null
+  const m = /^(?:npm (?:run|run-script)|npm(?= test$)|pnpm(?: run)?|yarn(?: run)?|bun run) ([A-Za-z0-9][A-Za-z0-9:._-]*)$/.exec(normCommand(command))
+  return m && Object.prototype.hasOwnProperty.call(scripts, m[1]) ? m[1] : null
+}
+
+// The commands a composite script runs: only a script made of other package scripts joined with
+// `&&`, nothing else, so running the parts one by one runs exactly the same thing. Each part must be
+// exactly one script call, so `||`, `;`, pipes or extra arguments anywhere leave the script whole.
+function compositeParts(command) {
+  const script = scriptOf(command)
+  if (!script) return null
+  const body = String(REPO.scripts[script])
+  const parts = body.split('&&').map(normCommand)
+  if (parts.length < 2 || !parts.every(p => scriptOf(p) && scriptOf(p) !== script)) return null
+  return parts
+}
+
+// A composite check whose parts are also checks would run them twice in every pass (issue #45: the
+// world suite ran on its own and again inside `pnpm check`). It is replaced by its parts: the ones
+// already planned run once, the others become checks of their own, and every part is required if the
+// composite was.
+function expandComposites(checks) {
+  let out = checks.slice()
+  for (const c of checks) {
+    const parts = compositeParts(c.command)
+    if (!parts) continue
+    const others = out.filter(x => x !== c)
+    if (!parts.some(p => others.some(x => sameCommand(x.command, p)))) continue
+    const replaced = []
+    const added = []
+    for (const p of parts) {
+      const have = others.find(x => sameCommand(x.command, p))
+      if (have) {
+        if (c.required) have.required = true
+        replaced.push(have.name)
+      } else {
+        const part = { name: `${c.name}: ${scriptOf(p)}`, command: p, kind: c.kind, required: c.required }
+        if (c.slow === true) part.slow = true
+        added.push(part)
+        replaced.push(part.name)
+      }
+    }
+    const at = out.indexOf(c)
+    out = out.slice(0, at).concat(added, out.slice(at + 1))
+    const note = `${c.name} -> ${replaced.join(', ')}`
+    if (!S.mergedChecks.includes(note)) {
+      S.mergedChecks.push(note)
+      log(`check "${c.name}" runs ${replaced.length} other checks in one script; they run once each instead`)
+    }
+  }
+  return out
 }
 
 // A check's time limit: what was planned (or the default), raised to twice the longest time it has
@@ -1479,6 +1546,7 @@ function validateArgs(a) {
     if (typeof r.clean !== 'boolean') p.push('repo.clean must be a boolean')
     if (a.mode !== 'plan' && (typeof r.runBranch !== 'string' || !SAFE_REF.test(r.runBranch))) p.push('repo.runBranch is required outside plan mode')
     if (r.baseBranch !== undefined && (typeof r.baseBranch !== 'string' || !SAFE_REF.test(r.baseBranch))) p.push('repo.baseBranch is unsafe')
+    if (r.scripts !== undefined && (!r.scripts || typeof r.scripts !== 'object' || Array.isArray(r.scripts) || !Object.values(r.scripts).every(v => typeof v === 'string'))) p.push('repo.scripts must map script names to commands')
   }
   if (a.limits !== undefined) {
     if (!a.limits || typeof a.limits !== 'object') p.push('limits must be an object')

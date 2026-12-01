@@ -178,6 +178,14 @@ A check still running at its limit is stopped and runs again on its own with twi
 Only a check that used to finish in under half its limit is treated as hanging, and counts as a failing check for the builders to fix.
 A check still running at 30 minutes stops the run with `check_timeout`; split it, for example one end-to-end project per check, and resume with the new commands.
 
+## Checks that run the same thing
+
+A check that runs the same command as another, ignoring spacing, runs once, under the earlier name.
+`pnpm test`, `pnpm run test`, `npm run test`, `npm test` and `yarn test` count as the same command when the root `package.json` defines `test`.
+A check whose script only joins other package scripts with `&&` (such as `"check": "pnpm typecheck && pnpm lint && pnpm test"`) is replaced by those scripts when one of them is also a check: each runs once, and a part that was not a check becomes one, named after the composite.
+A script with anything else in it, such as `||`, `;`, a pipe or extra arguments, stays one check.
+`/areteloop:status` and the report list every merge.
+
 ## Slow checks
 
 A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when the tester measured it at a minute or more in this run.

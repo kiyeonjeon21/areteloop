@@ -564,10 +564,25 @@ function workflowArgs(run, phase, facts, extra) {
       clean: facts.clean,
       hasRemote: facts.hasRemote,
       ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
+      scripts: packageScripts(run.repo.root),
     },
     ...budgetFacts,
     ...extra,
   }
+}
+
+// The root package.json's scripts, so the workflow, which cannot read files, can tell when one check's
+// script only runs other checks (issue #45). Bounded and redacted; anything unusual is left out.
+export function packageScripts(root) {
+  const pkg = readJSON(join(root, 'package.json'), null)
+  const scripts = pkg && pkg.scripts
+  if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return undefined
+  const out = {}
+  for (const [name, body] of Object.entries(scripts).slice(0, 200)) {
+    if (typeof body !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,99}$/.test(name) || body.length > 1000) continue
+    out[name] = redact(body)
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 // ---------------------------------------------------------------------------
