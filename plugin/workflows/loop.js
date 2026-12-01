@@ -1294,19 +1294,6 @@ function limitOf(name) {
   return withTimeout(c || { name }).timeoutSeconds
 }
 
-function carriedCheck(c) {
-  const out = { name: c.name, command: c.command, kind: c.kind, required: true }
-  if (Number.isInteger(c.timeoutSeconds)) out.timeoutSeconds = c.timeoutSeconds
-  if (c.slow === true) out.slow = true
-  if (S.finished.has(c.name)) out.durationSeconds = S.finished.get(c.name)
-  return out
-}
-
-function limitOf(name) {
-  const c = S.plan && S.plan.checks.find(x => x.name === name)
-  return withTimeout(c || { name }).timeoutSeconds
-}
-
 function unrunnable(test, kinds) {
   return test.checks.filter(c => c.required && c.status === 'error' && kinds.includes(c.errorKind))
 }
