@@ -616,21 +616,53 @@ function activeRun(cwd, ctx) {
 function slowCheck(command, cwd, ctx) {
   const run = activeRun(cwd, ctx)
   if (!run) return ''
-  const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
-  const want = norm(command)
-  if (!want) return ''
+  if (!String(command || '').trim()) return ''
   const events = readJSONL(join(runDir(mainRoot(cwd), run.runId), 'events.jsonl'))
   for (const e of events) {
     const o = e.output || {}
     const planned = e.role === 'planner' ? o.checks : e.role === 'scoper' && o.plan ? o.plan.checks : null
     for (const c of Array.isArray(planned) ? planned : []) {
-      if (c && norm(c.command) === want && (c.slow === true || c.kind === 'e2e')) return c.name
+      if (c && (c.slow === true || c.kind === 'e2e') && runsCheck(command, c.command)) return c.name
     }
     if (e.role === 'tester' && Array.isArray(o.checks)) {
-      for (const c of o.checks) if (c && norm(c.command) === want && Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS) return c.name
+      for (const c of o.checks) if (c && Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS && runsCheck(command, c.command)) return c.name
     }
   }
   return ''
+}
+
+// Whether a shell command runs a check's command as written: the check's segments, each without
+// wrappers such as `time` or `env`, appear in order among the command's own. So
+// `time npm run e2e; echo $?` and `npm run e2e 2>&1 | tail` run `npm run e2e`, while a narrower
+// `npm run e2e -- login.spec.ts` does not. A command that cannot be parsed matches nothing here;
+// the rest of the guard refuses it.
+export function runsCheck(command, check) {
+  const want = segmentTexts(check)
+  const have = segmentTexts(command)
+  if (!want || !have || !want.length || want.length > have.length) return false
+  for (let i = 0; i + want.length <= have.length; i++) {
+    if (want.every((w, k) => have[i + k] === w)) return true
+  }
+  return false
+}
+
+function segmentTexts(command, depth = 0) {
+  let segs
+  try { segs = lex(String(command || '')) } catch { return null }
+  const out = []
+  for (const seg of segs) {
+    const r = resolve(seg.words)
+    if (!r) continue
+    const a = r.args.map(x => x.text)
+    // `sh -c "..."` runs its argument: compare what it runs.
+    const ci = SHELLS.has(r.prog) ? a.findIndex(x => /^-[a-z]*c[a-z]*$/.test(x)) : -1
+    if (ci >= 0 && a[ci + 1] !== undefined && depth < MAX_DEPTH) {
+      const inner = segmentTexts(a[ci + 1], depth + 1)
+      if (inner) { out.push(...inner); continue }
+    }
+    out.push([r.progWord.text].concat(a).join(' '))
+  }
+  return out
 }
 
 export function deny(reason) {

@@ -14,10 +14,10 @@
 
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES } from './lib.mjs'
 
 export { summarizeTranscript }
-import { decide, deny } from './guard.mjs'
+import { decide, deny, runsCheck } from './guard.mjs'
 import { finalizeRun, elapsedMs, usage, sumUsage, events } from './state.mjs'
 
 export { decide }
@@ -134,6 +134,8 @@ export function screenOutput(input) {
     if (bad.length) return deny(`these checks would be refused when the read-only tester runs them:\n${bad.join('\n')}\nRewrite each one so the tester can run it exactly as written (it must not write files or change git state, and its quoting must be plain enough to parse), then submit again.`)
   }
   if (role === 'areteloop:tester') {
+    const short = durationShortfalls(out, cwd, input.agent_id)
+    if (short.length) return deny(`durationSeconds is shorter than the plugin measured for:\n${short.map(s => `- ${s.name}: its Bash call ran ${s.measured} s${s.background ? ' or more (it went on in the background)' : ''}`).join('\n')}\nReport each check's durationSeconds as at least the measured time, then submit again.`)
     for (const c of out.checks) {
       if (!c || typeof c.command !== 'string') continue
       const refused = isDenied(asTester(c.command, cwd))
@@ -143,6 +145,43 @@ export function screenOutput(input) {
     if (bad.length) return deny(`the test report does not match what the plugin allows:\n${bad.join('\n')}\nCorrect the report and submit it again.`)
   }
   return null
+}
+
+// How long the tester's checks ran, from its Bash calls as the hook saw them start and end
+// (timings.jsonl), not from the tester's own account: limits, the slow list and hang detection are
+// derived from these numbers. A live run's tester reported 1 s for a 320 s suite, because it had no
+// way to time it. Only a report well below the measured time is refused; a call that ran several
+// checks at once is not attributed to any of them.
+export function noteBashTiming(input, edge) {
+  if (input.agent_type !== 'areteloop:tester' || input.tool_name !== 'Bash' || typeof input.tool_use_id !== 'string') return false
+  const root = mainRoot(input.cwd || process.cwd())
+  const runId = root && readCurrent(root)
+  if (!runId || !existsSync(join(runDir(root, runId), 'run.json'))) return false
+  const line = { at: new Date().toISOString(), edge, agentId: input.agent_id || null, toolUseId: input.tool_use_id }
+  if (edge === 'start') line.command = String((input.tool_input && input.tool_input.command) || '').slice(0, 2000)
+  if (edge === 'end') line.background = !!(input.tool_response && input.tool_response.backgroundTaskId)
+  appendJSONL(join(runDir(root, runId), 'timings.jsonl'), redact(line))
+  return true
+}
+
+export function durationShortfalls(out, cwd, agentId) {
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  if (!root || typeof runId !== 'string' || !SAFE_ID.test(runId) || !agentId || !Array.isArray(out.checks)) return []
+  const lines = readJSONL(join(runDir(root, runId), 'timings.jsonl')).filter(l => l.agentId === agentId)
+  const calls = []
+  for (const s of lines.filter(l => l.edge === 'start')) {
+    const e = lines.find(l => l.edge === 'end' && l.toolUseId === s.toolUseId)
+    if (e) calls.push({ command: s.command, startedAt: s.at, seconds: Math.round((Date.parse(e.at) - Date.parse(s.at)) / 1000), background: !!e.background })
+  }
+  const short = []
+  for (const c of out.checks) {
+    if (!c || typeof c.command !== 'string' || c.status === 'error' || !Number.isInteger(c.durationSeconds)) continue
+    const mine = calls.filter(k => runsCheck(k.command, c.command) && out.checks.filter(o => o && typeof o.command === 'string' && runsCheck(k.command, o.command)).length === 1)
+    const last = mine.sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1)).pop()
+    if (last && c.durationSeconds < last.seconds - Math.max(5, Math.round(last.seconds / 5))) short.push({ name: c.name, measured: last.seconds, background: last.background })
+  }
+  return short
 }
 
 // Record a validated structured output. The run id comes from the schema-enforced "run" stamp.
@@ -204,8 +243,10 @@ if (isEntry(import.meta.url)) {
     } else if (input.hook_event_name === 'PreToolUse') {
       const d = decide(input)
       if (d) process.stdout.write(JSON.stringify(d))
+      else noteBashTiming(input, 'start')
     } else if (input.hook_event_name === 'PostToolUse') {
-      record(input)
+      if (input.tool_name === 'Bash') noteBashTiming(input, 'end')
+      else record(input)
     } else if (input.hook_event_name === 'SubagentStop') {
       // Prints nothing: a SubagentStop output could keep the agent running.
       recordUsage(input)

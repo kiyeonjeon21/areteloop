@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "StructuredOutput",
+        "matcher": "StructuredOutput|Bash",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs\"", "timeout": 20 }]
       }
     ]
