@@ -50,6 +50,8 @@ const strs = { type: 'array', items: str }
 const bool = { type: 'boolean' }
 const int = { type: 'integer' }
 const obj = properties => ({ type: 'object', properties, required: Object.keys(properties) })
+// A commit sha the runtime enforces, so a malformed one is retried like any other schema error.
+const sha = { type: 'string', pattern: '^[0-9a-f]{7,40}$', description: 'the commit sha from `git rev-parse HEAD`' }
 
 const SPEC = obj({
   summary: str,
@@ -138,7 +140,7 @@ const TEST = obj({
 const BUILD = obj({
   status: { type: 'string', enum: ['done', 'partial', 'failed'] },
   completedTaskIds: strs,
-  headSha: str,
+  headSha: sha,
   commits: strs,
   filesChanged: strs,
   branch: { type: 'string', description: 'the branch holding your commits' },
@@ -150,13 +152,13 @@ const BUILD = obj({
 // A planner's revision of the checks only; the tasks stay as planned.
 const REVISED_CHECKS = obj({ checks: { type: 'array', items: CHECK }, notes: str })
 
-const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: str, conflictFiles: strs, notes: str })
+const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: sha, conflictFiles: strs, notes: str })
 const integrateSchema = taskIds => Object.assign({}, INTEGRATE, {
   properties: Object.assign({ taskIds: { type: 'array', items: str, const: taskIds, description: 'exactly the task ids given in the prompt' } }, INTEGRATE.properties),
   required: ['taskIds'].concat(INTEGRATE.required),
 })
 
-const REVERT = obj({ reverted: bool, headSha: str, notes: str })
+const REVERT = obj({ reverted: bool, headSha: sha, notes: str })
 
 const REVIEW = obj({
   summary: str,
@@ -175,7 +177,7 @@ const REVIEW = obj({
   },
 })
 
-const SIMPLIFY = obj({ changed: bool, commitSha: { type: 'string', description: 'empty when nothing changed' }, filesChanged: strs, rationale: str })
+const SIMPLIFY = obj({ changed: bool, commitSha: { type: 'string', pattern: '^([0-9a-f]{7,40})?$', description: 'the sha of your commit; empty when nothing changed' }, filesChanged: strs, rationale: str })
 
 const JUDGE = obj({
   verdict: { type: 'string', enum: ['PASS', 'FAIL', 'BLOCKED'] },

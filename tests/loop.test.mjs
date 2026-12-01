@@ -753,3 +753,15 @@ test('every check reaches the tester with a time limit, and a check that hangs i
   assert.ok(calls.some(c => c.role === 'builder' && /Make check \\"probe\\" pass/.test(c.prompt)))
   assert.ok(!calls.some(c => c.label === 'revise checks'))
 })
+
+test('commit shas are constrained by the schema, so a malformed one is retried by the runtime', async () => {
+  // Issue #21. The mock runtime validates outputs like the real one, including the pattern.
+  // A mock that keeps failing validation exhausts the retries; the real runtime retries each call first.
+  const bad = await runLoop(baseArgs(), happy({ builder: built(['T1'], 'HEAD') }))
+  assert.equal(bad.result.terminationReason, 'invalid_agent_output')
+  assert.match(bad.result.detail, /headSha: "HEAD" does not match/)
+  const badSimplify = await runLoop(baseArgs(), happy({ simplifier: { changed: true, commitSha: 'refactor', filesChanged: [], rationale: '' } }))
+  assert.match(badSimplify.result.detail, /commitSha: "refactor" does not match/)
+  const { result } = await runLoop(baseArgs(), happy({ simplifier: noSimplify }))
+  assert.equal(result.status, 'ready', 'an empty commitSha for no change is valid')
+})

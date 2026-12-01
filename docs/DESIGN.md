@@ -40,6 +40,7 @@ Schema constants stamp each output with run id, phase and iteration.
 
 **Why.** Workflow scripts cannot write files, and asking an agent to save evidence would make the record self-reported.
 The hook sees the exact object the runtime validated.
+Before an output is accepted, the hook also checks what code can check: a builder's `headSha` must be the real `HEAD` of its working directory, and a malformed one is refused by the schema's pattern, so either is corrected and resubmitted instead of halting the run ([#21](https://github.com/kiyeonjeon21/areteloop/issues/21)).
 
 ## Remediation is targeted and generated in code
 
