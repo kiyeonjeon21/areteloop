@@ -30,6 +30,10 @@ const DEFAULT_LIMITS = { maxIterations: 5, maxStalled: 2, maxAgents: 60, maxPara
 // maxMinutes and maxTokens are a run's budget, checked between iterations and between milestones.
 const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 const BLOCKING_SEVERITIES = ['critical', 'high']
+// Project-wide check kinds. Only these run at baseline: a probe for code not written yet tells the
+// baseline nothing, and can fail or hang for reasons unrelated to the project's health.
+const PROJECT_KINDS = ['test', 'lint', 'typecheck', 'build']
+const CHECK_TIMEOUT = { default: 300, min: 10, max: 600 }
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,120}$/
@@ -46,6 +50,8 @@ const strs = { type: 'array', items: str }
 const bool = { type: 'boolean' }
 const int = { type: 'integer' }
 const obj = properties => ({ type: 'object', properties, required: Object.keys(properties) })
+// A commit sha the runtime enforces, so a malformed one is retried like any other schema error.
+const sha = { type: 'string', pattern: '^[0-9a-f]{7,40}$', description: 'the commit sha from `git rev-parse HEAD`' }
 
 const SPEC = obj({
   summary: str,
@@ -79,12 +85,14 @@ const SPEC = obj({
   noUserVisibleChangeReason: { type: 'string', description: 'why nothing changes for users, when userVisibleChanges is empty (for example an internal refactoring); empty otherwise' },
 })
 
+// timeoutSeconds is optional: checks carried from earlier runs and plans have none, and get the default.
 const CHECK = obj({
   name: str,
   command: { type: 'string', description: 'exact shell command, run from the repository root' },
   kind: { type: 'string', enum: ['test', 'lint', 'typecheck', 'build', 'e2e', 'other'] },
   required: bool,
 })
+CHECK.properties.timeoutSeconds = { type: 'integer', description: 'how long the check may run before it counts as hung; default 300, at most 600' }
 
 const PLAN = obj({
   approach: str,
@@ -119,8 +127,8 @@ const TEST = obj({
       },
       errorKind: {
         type: 'string',
-        enum: ['none', 'blocked', 'usage', 'missing_tool', 'other'],
-        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. missing_tool: the program is not installed. other: anything else that kept it from running',
+        enum: ['none', 'blocked', 'usage', 'missing_tool', 'timeout', 'other'],
+        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
       },
       outputExcerpt: { type: 'string', description: 'the decisive lines of output, at most 40 lines' },
     }),
@@ -132,7 +140,7 @@ const TEST = obj({
 const BUILD = obj({
   status: { type: 'string', enum: ['done', 'partial', 'failed'] },
   completedTaskIds: strs,
-  headSha: str,
+  headSha: sha,
   commits: strs,
   filesChanged: strs,
   branch: { type: 'string', description: 'the branch holding your commits' },
@@ -144,13 +152,13 @@ const BUILD = obj({
 // A planner's revision of the checks only; the tasks stay as planned.
 const REVISED_CHECKS = obj({ checks: { type: 'array', items: CHECK }, notes: str })
 
-const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: str, conflictFiles: strs, notes: str })
+const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: sha, conflictFiles: strs, notes: str })
 const integrateSchema = taskIds => Object.assign({}, INTEGRATE, {
   properties: Object.assign({ taskIds: { type: 'array', items: str, const: taskIds, description: 'exactly the task ids given in the prompt' } }, INTEGRATE.properties),
   required: ['taskIds'].concat(INTEGRATE.required),
 })
 
-const REVERT = obj({ reverted: bool, headSha: str, notes: str })
+const REVERT = obj({ reverted: bool, headSha: sha, notes: str })
 
 const REVIEW = obj({
   summary: str,
@@ -169,7 +177,7 @@ const REVIEW = obj({
   },
 })
 
-const SIMPLIFY = obj({ changed: bool, commitSha: { type: 'string', description: 'empty when nothing changed' }, filesChanged: strs, rationale: str })
+const SIMPLIFY = obj({ changed: bool, commitSha: { type: 'string', pattern: '^([0-9a-f]{7,40})?$', description: 'the sha of your commit; empty when nothing changed' }, filesChanged: strs, rationale: str })
 
 const JUDGE = obj({
   verdict: { type: 'string', enum: ['PASS', 'FAIL', 'BLOCKED'] },
@@ -527,15 +535,22 @@ function acceptBuild(out, tasks) {
 }
 
 async function runTests(phaseTitle, it) {
-  const checks = S.plan ? S.plan.checks : []
+  const baseline = phaseTitle === 'Baseline'
+  const planned = S.plan ? S.plan.checks : []
+  const checks = (baseline ? planned.filter(c => PROJECT_KINDS.includes(c.kind)) : planned).map(withTimeout)
+  if (baseline && S.plan && !checks.length) {
+    log('no project-wide checks to record at baseline; the probes for this change run after the build')
+    return { headSha: S.head, checks: [], workingTreeClean: true, notes: 'no project-wide checks' }
+  }
   const prompt = [
-    phaseTitle === 'Baseline'
+    baseline
       ? 'Run the verification checks on the unchanged code to record the baseline. Failures here are pre-existing.'
       : 'Run the verification checks on the current code and report exactly what happened.',
     checks.length
       ? section('Checks to run, in order', json(checks))
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
-  ].join('\n')
+    checks.length ? 'Run each check with the Bash tool\'s timeout set to its timeoutSeconds (in milliseconds: timeoutSeconds x 1000). A check still running then is status error, errorKind timeout.' : '',
+  ].filter(Boolean).join('\n')
   const out = await call('tester', phaseTitle, it, prompt, TEST, { label: phaseTitle === 'Baseline' ? 'baseline' : `test #${it}` })
   const normalized = normalizeTest(out, checks)
   if (phaseTitle !== 'Baseline') S.lastTest = normalized
@@ -931,6 +946,11 @@ function withCarriedChecks(checks) {
   if (!carried.length) return checks
   const names = new Set(carried.map(c => c.name))
   return carried.concat(checks.filter(c => !names.has(c.name)))
+}
+
+function withTimeout(c) {
+  const t = Number.isInteger(c.timeoutSeconds) ? c.timeoutSeconds : CHECK_TIMEOUT.default
+  return Object.assign({}, c, { timeoutSeconds: Math.min(CHECK_TIMEOUT.max, Math.max(CHECK_TIMEOUT.min, t)) })
 }
 
 function unrunnable(test, kinds) {

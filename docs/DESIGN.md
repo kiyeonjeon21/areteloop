@@ -40,6 +40,7 @@ Schema constants stamp each output with run id, phase and iteration.
 
 **Why.** Workflow scripts cannot write files, and asking an agent to save evidence would make the record self-reported.
 The hook sees the exact object the runtime validated.
+Before an output is accepted, the hook also checks what code can check: a builder's `headSha` must be the real `HEAD` of its working directory, and a malformed one is refused by the schema's pattern, so either is corrected and resubmitted instead of halting the run ([#21](https://github.com/kiyeonjeon21/areteloop/issues/21)).
 
 ## Remediation is targeted and generated in code
 
@@ -203,6 +204,13 @@ Criteria checkable by a read-only judge with commands made the loop optimize for
 Stating the user-facing change first, and having the judge look at it, keeps the point of the work in the gate without removing any objective check.
 
 **Rejected.** Failing a run when tests dominate the diff: a ratio is a weak, subjective signal, and the gate never lets such a signal override evidence. Exploring the product inside every run: it costs time, and only open-ended requests need it.
+
+## The baseline measures the project, not the change
+
+**Choice.** The baseline runs only project-wide checks; probes for the change run from the first test after the build. Every check has a time limit that the tester passes to the Bash tool.
+
+**Why.** In a real run, a probe for a feature not yet written matched no test, the test file never exited, and the baseline sat in one Bash call until the 10-minute tool timeout, 801 of the run's 1735 seconds ([#24](https://github.com/kiyeonjeon21/areteloop/issues/24)).
+A probe on unchanged code can only fail, so it adds no information, and the gate never needed it: pre-existing failures are only those the baseline recorded.
 
 ## Untrusted content
 

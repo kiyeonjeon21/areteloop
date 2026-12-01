@@ -550,8 +550,9 @@ test('a long judge rationale is shortened at a sentence boundary', async () => {
 
 const BAD = 'npx playwright test --project unauthenticated specs/a.spec.ts'
 const GOOD = 'npx playwright test --project=unauthenticated specs/a.spec.ts'
-const e2ePlan = () => plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: BAD, kind: 'e2e', required: true }] })
-const revised = { checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: GOOD, kind: 'e2e', required: true }], notes: 'fixed the option' }
+// The Playwright suite is a project-wide test check here, so it also runs at baseline.
+const e2ePlan = () => plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: BAD, kind: 'test', required: true }] })
+const revised = { checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'e2e', command: GOOD, kind: 'test', required: true }], notes: 'fixed the option' }
 // Plans on the first call, revises checks afterwards.
 const planner = ({ opts }) => (opts.label === 'revise checks' ? revised : e2ePlan())
 // The tester runs whatever the prompt asks for; the bad command is rejected by its tool.
@@ -688,4 +689,79 @@ test('work with nothing for users to notice passes on its tests and criteria', a
   const { result, calls } = await runLoop(baseArgs(), happy())
   assert.equal(result.status, 'ready')
   assert.doesNotMatch(calls.find(c => c.role === 'judge').prompt, /userVisibleChanges the way a user would/)
+})
+
+// ---------------------------------------------------------------------------
+// Baseline and check time limits (issue #24)
+// ---------------------------------------------------------------------------
+
+const probePlan = (over = {}) => plan({ checks: [
+  { name: 'suite', command: 'npm test', kind: 'test', required: true },
+  { name: 'probe', command: 'node --test --test-name-pattern=visibility tests/state.test.mjs', kind: 'other', required: true, ...over },
+  { name: 'syntax', command: 'node --check tests/fake-bin/git', kind: 'e2e', required: true },
+] })
+
+test('the baseline runs only project-wide checks; probes for the change run after the build', async () => {
+  // Found in a real run: a probe for code not yet written hung the baseline for 10 minutes.
+  const prompts = []
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: probePlan(),
+    tester: ({ prompt }) => { prompts.push(prompt); return testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])]) },
+  }))
+  assert.equal(result.status, 'ready')
+  const baseline = calls.find(c => c.label === 'baseline').prompt
+  assert.match(baseline, /"suite"/)
+  assert.doesNotMatch(baseline, /"probe"|"syntax"/)
+  assert.match(calls.find(c => c.label === 'test #1').prompt, /"probe"[\s\S]*"syntax"/)
+})
+
+test('a probe failing after the build is never treated as pre-existing, because the baseline has none', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    planner: probePlan(),
+    tester: ({ prompt }) => testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe', 'failed', [{ id: 'visibility hidden', message: '' }]), check('syntax')] : [])]),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'max_iterations')
+  assert.ok(result.unresolved.some(u => /check probe failed: visibility hidden/.test(u)))
+  assert.deepEqual(result.preexistingFailures, [])
+})
+
+test('a plan with only probes skips the baseline instead of asking the tester to discover checks', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [{ name: 'probe', command: 'node probe.js', kind: 'e2e', required: true }] }),
+    tester: testOut([check('probe')]),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(!calls.some(c => c.label === 'baseline'))
+})
+
+test('every check reaches the tester with a time limit, and a check that hangs is a failing check', async () => {
+  let n = 0
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: probePlan({ timeoutSeconds: 5000 }),
+    tester: ({ prompt }) => {
+      if (!prompt.includes('"probe"')) return testOut([check('suite')])
+      return ++n === 1 ? testOut([check('suite'), { ...check('probe', 'error', [], -1), errorKind: 'timeout' }, check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])
+    },
+  }))
+  const first = calls.find(c => c.label === 'test #1').prompt
+  assert.match(first, /"name": "probe"[\s\S]*?"timeoutSeconds": 600/, 'clamped to the maximum')
+  assert.match(first, /"name": "syntax"[\s\S]*?"timeoutSeconds": 300/, 'the default')
+  assert.match(first, /Bash tool's timeout set to its timeoutSeconds/)
+  // The timeout went to a builder as a failing check, not to the planner.
+  assert.equal(result.status, 'ready')
+  assert.ok(calls.some(c => c.role === 'builder' && /Make check \\"probe\\" pass/.test(c.prompt)))
+  assert.ok(!calls.some(c => c.label === 'revise checks'))
+})
+
+test('commit shas are constrained by the schema, so a malformed one is retried by the runtime', async () => {
+  // Issue #21. The mock runtime validates outputs like the real one, including the pattern.
+  // A mock that keeps failing validation exhausts the retries; the real runtime retries each call first.
+  const bad = await runLoop(baseArgs(), happy({ builder: built(['T1'], 'HEAD') }))
+  assert.equal(bad.result.terminationReason, 'invalid_agent_output')
+  assert.match(bad.result.detail, /headSha: "HEAD" does not match/)
+  const badSimplify = await runLoop(baseArgs(), happy({ simplifier: { changed: true, commitSha: 'refactor', filesChanged: [], rationale: '' } }))
+  assert.match(badSimplify.result.detail, /commitSha: "refactor" does not match/)
+  const { result } = await runLoop(baseArgs(), happy({ simplifier: noSimplify }))
+  assert.equal(result.status, 'ready', 'an empty commitSha for no change is valid')
 })

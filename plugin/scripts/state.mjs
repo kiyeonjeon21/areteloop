@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -1066,7 +1066,7 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   try {
     process.stdout.write(main(process.argv.slice(2)) + '\n')
   } catch (e) {

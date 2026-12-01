@@ -1,8 +1,9 @@
 // Shared helpers for areteloop scripts. Node.js built-ins only.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, readdirSync, statSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, readdirSync, statSync, renameSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
@@ -12,6 +13,18 @@ export const MODES = ['plan', 'local', 'pr']
 export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 // Paths areteloop itself creates in the working tree; they never count as user changes.
 export const OWN_PATHS = ['.claude/worktrees/']
+
+// Whether a module is the script node was started with. Both paths are resolved first: when the
+// plugin is reached through a symbolic link (for example /var -> /private/var on macOS, or a
+// linked ~/.claude), process.argv[1] keeps the link while import.meta.url is the real path, and
+// a plain comparison would silently skip the hook and the guard.
+export function isEntry(moduleUrl) {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(moduleUrl))
+  } catch {
+    return false
+  }
+}
 
 export function git(args, cwd, { allowFail = false, trim = true } = {}) {
   try {
