@@ -1010,3 +1010,43 @@ test('a milestone\'s minutes count only working time, and tokens come from the a
     assert.doesNotMatch(text, /10\.8m|not measured/)
   } finally { r.cleanup() }
 })
+
+test('the user\'s notifyCommand runs when a run ends or is stopped; a repository cannot set one', () => {
+  // Issue #33: a run waited 4 hours for an answer, visible only by polling.
+  const r = tempRepo()
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-home-')))
+  const before = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = home
+  try {
+    const log = join(home, 'notified.txt')
+    writeFileSync(join(home, 'areteloop.json'), JSON.stringify({ notifyCommand: `printf '%s|%s|%s|%s\\n' "$ARETELOOP_RUN_ID" "$ARETELOOP_STATUS" "$ARETELOOP_REASON" "$ARETELOOP_DETAIL" >> '${log}'` }))
+    mkdirSync(join(r.dir, '.claude'), { recursive: true })
+    writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ notifyCommand: `touch '${join(home, 'from-repo')}'` }))
+    sh(r.dir, 'git', ['add', '.claude/areteloop.json'])
+    sh(r.dir, 'git', ['commit', '-qm', 'project config'])
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a, b
+    try {
+      a = prepare(parseUserArgs('all', 'Add sum'), r.dir)
+      assert.ok(a.warnings.some(w => /notifyCommand is ignored here/.test(w)))
+      finish(a.runId, { status: 'stopped', terminationReason: 'needs_clarification', detail: 'Which table?\nmore' }, r.dir)
+      b = prepare(parseUserArgs('all', 'Add product'), r.dir)
+      stop(b.runId, r.dir)
+    } finally { process.chdir(cwd) }
+    const lines = readFileSync(log, 'utf8').trim().split('\n')
+    assert.deepEqual(lines, [`${a.runId}|stopped|needs_clarification|Which table?`, `${b.runId}|stopped|stopped_by_user|`])
+    assert.ok(!existsSync(join(home, 'from-repo')), 'the repository\'s command never ran')
+    // A failing command changes nothing about the run.
+    writeFileSync(join(home, 'areteloop.json'), JSON.stringify({ notifyCommand: 'exit 3' }))
+    process.chdir(r.dir)
+    let c
+    try { c = prepare(parseUserArgs('all', 'Add more'), r.dir) } finally { process.chdir(cwd) }
+    finish(c.runId, { status: 'ready', terminationReason: 'quality_gate_passed' }, r.dir)
+    assert.equal(statusData(c.runId, r.dir).run.status, 'ready')
+  } finally {
+    process.env.CLAUDE_CONFIG_DIR = before
+    r.cleanup()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

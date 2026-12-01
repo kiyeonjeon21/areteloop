@@ -667,8 +667,9 @@ test('the latest answer counts: a run back within its limit is not stopped by an
 // What users notice (issue #4)
 // ---------------------------------------------------------------------------
 
-const uvSpec = () => spec({ userVisibleChanges: [{ id: 'UV-1', description: 'a new project opens with its start controls enabled', howToObserve: 'open the editor on a new project' }, { id: 'UV-2', description: 'the request form confirms it was sent', howToObserve: 'submit the form' }], noUserVisibleChangeReason: '' })
-const uvVerdict = (statuses, v = 'PASS') => verdict(v, { userVisible: statuses.map((status, i) => ({ id: `UV-${i + 1}`, status, evidence: 'opened it' })) })
+const live = { liveCheck: 'possible', blockedBy: '', substituteEvidence: '' }
+const uvSpec = () => spec({ userVisibleChanges: [{ id: 'UV-1', description: 'a new project opens with its start controls enabled', howToObserve: 'open the editor on a new project', ...live }, { id: 'UV-2', description: 'the request form confirms it was sent', howToObserve: 'submit the form', ...live }], noUserVisibleChangeReason: '' })
+const uvVerdict = (statuses, v = 'PASS', how = 'observed') => verdict(v, { userVisible: statuses.map((status, i) => ({ id: `UV-${i + 1}`, status, how: status === 'unknown' ? 'none' : how, evidence: 'opened it' })) })
 
 test('passing tests are not enough: an unmet user-visible change keeps the gate closed even on a PASS verdict', async () => {
   const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ definer: uvSpec(), judge: uvVerdict(['met', 'unmet']), shipper: never('shipper') }))
@@ -953,4 +954,62 @@ test('the judge is told not to re-run what the tester ran at this HEAD, and a se
   assert.match(judges[0], new RegExp(`The tester ran the checks above at ${sha(2)}\\. Do not run them again`))
   assert.doesNotMatch(judges[0], /Your previous verdict/)
   assert.match(judges[1], new RegExp(`At ${sha(2)} you returned FAIL with the fixes below[\\s\\S]*evaluate every criterion[\\s\\S]*"fix sum"`))
+})
+
+// ---------------------------------------------------------------------------
+// Changes the user's constraints keep from being checked live (issue #33)
+// ---------------------------------------------------------------------------
+
+const retrySpec = (over = {}) => spec({
+  constraints: ['Schema changes go into a new migration file that the user applies later; verification must not depend on the new tables.'],
+  userVisibleChanges: [{ id: 'UV-1', description: 'a failed job is retried and the visitor then gets the normal email', howToObserve: 'fail a job and watch the email', ...live, ...over }],
+  noUserVisibleChangeReason: '',
+})
+const declared = { liveCheck: 'not_possible', blockedBy: 'Schema changes go into a new migration file that the user applies later', substituteEvidence: 'test/jobs.test.js "retries a failed job and sends the normal email"; npm run dry-run:jobs' }
+const uv1 = (status, how) => verdict(status === 'met' ? 'PASS' : 'FAIL', { userVisible: [{ id: 'UV-1', status, how, evidence: how === 'substitute' ? 'ran the named test and the dry run' : 'the tables do not exist yet' }], ...(status === 'met' ? {} : { requiredFixes: [] }) })
+
+test('a change the specification declares not checkable live passes on its named substitute evidence, and the report says so', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({ definer: retrySpec(declared), judge: uv1('met', 'substitute') }))
+  assert.equal(result.status, 'ready')
+  assert.match(calls.find(c => c.role === 'judge').prompt, /declares that UV-1 cannot be checked live[\s\S]*report how: substitute/)
+  assert.deepEqual(result.summary.userVisibleChanges, ['UV-1 met: a failed job is retried and the visitor then gets the normal email (verified by test/jobs.test.js "retries a failed job and sends the normal email"; npm run dry-run:jobs; not live because of: Schema changes go into a new migration file that the user applies later)'])
+})
+
+test('substitute evidence never counts for a change the specification did not declare, nor without a named constraint', async () => {
+  for (const decl of [live, { ...declared, blockedBy: ' ' }, { ...declared, substituteEvidence: '' }]) {
+    const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ definer: retrySpec(decl), judge: uv1('met', 'substitute'), shipper: never('shipper') }))
+    assert.equal(result.gatePassed, false, JSON.stringify(decl))
+    assert.ok(result.unresolved.some(u => /UV-1 was met only by substitute evidence/.test(u)))
+  }
+  // A judge that says met without having checked it is not believed either.
+  const unchecked = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ definer: retrySpec(), judge: uv1('met', 'none'), shipper: never('shipper') }))
+  assert.equal(unchecked.result.gatePassed, false)
+})
+
+test('a change the judge could not check live goes back to the definer once, not to the user, and passes once declared', async () => {
+  // Issue #33: the run stopped with needs_clarification and waited 4 hours for evidence the branch already had.
+  let defined = 0
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    definer: ({ prompt }) => (++defined === 1 ? retrySpec() : { ...retrySpec(declared), summary: 'rewritten', acceptanceCriteria: [] }),
+    judge: [uv1('unknown', 'none'), uv1('met', 'substitute')],
+  }))
+  assert.equal(result.status, 'ready')
+  const declare = calls.find(c => c.label === 'declare unobservable changes')
+  assert.match(declare.prompt, /from the constraints the user stated and nothing else/)
+  assert.match(declare.prompt, /the tables do not exist yet/)
+  // Only the declaration changed: nothing was rebuilt, and the rest of the specification is kept.
+  assert.equal(calls.filter(c => c.role === 'builder').length, 1)
+  assert.equal(result.summary.acceptanceCriteria.length, 2)
+  assert.ok(result.summary.userVisibleChanges[0].includes('not live because of'))
+})
+
+test('when the definer finds no constraint that prevents a live check, the run goes on as a normal failure', async () => {
+  const { result, calls } = await runLoop(baseArgs({ limits: { maxIterations: 2 } }), happy({
+    definer: retrySpec(),
+    judge: uv1('unknown', 'none'),
+    shipper: never('shipper'),
+  }))
+  assert.equal(calls.filter(c => c.label === 'declare unobservable changes').length, 1)
+  assert.notEqual(result.terminationReason, 'needs_clarification')
+  assert.equal(result.gatePassed, false)
 })

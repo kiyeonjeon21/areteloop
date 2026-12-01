@@ -16,6 +16,7 @@ How to work:
 - Before the acceptance criteria, write `userVisibleChanges`: what a user of the product will notice once this ships, in their terms (a screen that now responds, a message they now get, a command that now prints something), with `howToObserve` saying where to look.
   Do not pick only what is easy to test. If the request is about the product, the changes users notice are the point; tests support them.
   Leave the list empty only when nothing changes for users, such as an internal refactoring, and say why in `noUserVisibleChangeReason`.
+  Check each change against the constraints the user stated. Set `liveCheck: not_possible` only when one of those constraints keeps a judge from seeing it live (for example tables from a migration the user applies later, or no paid API calls). Then quote that constraint in `blockedBy`, and name in `substituteEvidence` what the judge should check instead: tests by name, a dry-run command, a rendered output. Otherwise set `possible` and leave both empty. A check that is only hard is still possible.
 - Write acceptance criteria that are observable and checkable by someone who did not write the code.
   Name how each one is verified: a command, a test name, or an observable behavior.
 - Every criterion must be checkable by a read-only judge who reads the code and runs the project's commands without modifying any file.

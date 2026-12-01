@@ -198,7 +198,8 @@ export function configPaths(root) {
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  if (c.notifyCommand !== undefined && (typeof c.notifyCommand !== 'string' || !c.notifyCommand.trim() || c.notifyCommand.length > 1000)) errors.push(`${source}: notifyCommand must be a non-empty command of at most 1000 characters`)
   if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
   if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
@@ -219,15 +220,23 @@ export function validateConfig(c, source) {
 }
 
 export function loadConfig(root, flags = {}) {
-  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false }
+  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false, notifyCommand: '' }
   const errors = []
+  const warnings = []
   const sources = []
+  const [userPath] = configPaths(root)
   for (const path of configPaths(root)) {
     if (!existsSync(path)) continue
     const c = readJSON(path)
     const errs = c === null ? [`${path}: not valid JSON`] : validateConfig(c, path)
     if (errs.length) { errors.push(...errs); continue }
     sources.push(path)
+    // A command to run is taken only from the user's own configuration: a repository could
+    // otherwise make anyone who runs areteloop in it execute its command.
+    if (c.notifyCommand !== undefined) {
+      if (path === userPath) merged.notifyCommand = c.notifyCommand
+      else warnings.push(`${path}: notifyCommand is ignored here; it is read only from your own ${userPath}`)
+    }
     if (c.mode) merged.mode = c.mode
     if (c.path) merged.path = c.path
     if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
@@ -242,5 +251,5 @@ export function loadConfig(root, flags = {}) {
     Object.assign(merged.limits, flags.limits || {})
     Object.assign(merged.models, flags.models || {})
   }
-  return { config: merged, errors, sources }
+  return { config: merged, errors, warnings, sources }
 }

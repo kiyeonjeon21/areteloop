@@ -66,12 +66,15 @@ node <STATE> note <runId> workflowRunId=<the Workflow run id>
 Tell the user in one line that the run started, with its run id, that `/workflows` shows live progress and `/areteloop:status` the recorded steps.
 If the output has `budget`, name the limits in that line: the run stops at the next milestone (or iteration) after reaching one, and resume continues it.
 If it has `estimate`, add it as one more line, as given.
+If it has `warnings`, show each one, as given.
 Name a run branch only if the output has `runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
 ## 5. Finish
 
 When the workflow completes, the plugin has already stored its result.
-Report it to the user from the returned value, without running any command:
+Report it to the user from the returned value, without running any command.
+When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `budget_reached`, or a failed milestone), say so in the first line, with what it needs from them.
+Then report:
 
 - the status and termination reason, and the detail if there is one;
 - for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
