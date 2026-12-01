@@ -162,6 +162,14 @@ Because the baseline has no result for a probe, a probe's failure can never be c
 Every check has a time limit, `timeoutSeconds` (default 300, at most 600, the Bash tool's own maximum), which the tester passes as the Bash timeout.
 A check still running then is reported as `timeout` and counts as a failing check.
 
+## Slow checks
+
+A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when the tester measured it at a minute or more in this run.
+Builders, the simplifier and the judge do not run slow checks in full: the tester runs each one once per pass, right after the build, and the plugin refuses the exact command for the other roles.
+They may still run a narrower part of one, such as one spec file or one test name, to check their own work.
+When a slow check fails, the tester runs it once more on its own; if it then passes, it counts as passed, and the report lists it as flaky so you can look at it.
+From the second iteration on, the reviewer and the judge start from what changed since their previous look and from their earlier findings, and the judge still evaluates every criterion.
+
 ## Light path
 
 A single run (`/areteloop:run`) starts with a scoper that writes the specification and a plan in one call and judges whether the work is small.

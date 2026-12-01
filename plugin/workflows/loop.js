@@ -37,6 +37,9 @@ const BLOCKING_SEVERITIES = ['critical', 'high']
 // baseline nothing, and can fail or hang for reasons unrelated to the project's health.
 const PROJECT_KINDS = ['test', 'lint', 'typecheck', 'build']
 const CHECK_TIMEOUT = { default: 300, min: 10, max: 600 }
+// A check that took this long is slow: builders, the simplifier and the judge leave it to the
+// tester, and a failing run of it is retried once on its own before it counts.
+const SLOW_SECONDS = 60
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,120}$/
@@ -96,6 +99,7 @@ const CHECK = obj({
   required: bool,
 })
 CHECK.properties.timeoutSeconds = { type: 'integer', description: 'how long the check may run before it counts as hung; default 300, at most 600' }
+CHECK.properties.slow = { type: 'boolean', description: 'true when the check takes more than a minute (an end-to-end or browser suite, a full integration run). Only the tester runs slow checks in full' }
 
 const PLAN = obj({
   approach: str,
@@ -115,6 +119,7 @@ const PLAN = obj({
   testStrategy: str,
   risks: strs,
 })
+PLAN.properties.contextNotes = { type: 'string', description: 'what a builder needs to know before editing, so it does not have to explore: the conventions, the key files and how the code under change fits; a few lines' }
 
 // The light path's first step: specification, plan and a size judgement in one call.
 const SCOPE = obj({
@@ -148,6 +153,10 @@ const TEST = obj({
   workingTreeClean: { type: 'boolean', description: 'git status --porcelain was empty after the checks ran' },
   notes: str,
 })
+
+// Optional, so reports from before 0.5.0 stay valid on resume.
+TEST.properties.checks.items.properties.durationSeconds = { type: 'integer', description: 'how long the check ran, in whole seconds; for a retried check, its last run' }
+TEST.properties.checks.items.properties.attempts = { type: 'integer', description: '1, or 2 when a failing slow check was run a second time on its own' }
 
 const BUILD = obj({
   status: { type: 'string', enum: ['done', 'partial', 'failed'] },
@@ -268,6 +277,11 @@ const S = {
   spec: A.spec || null,
   plan: A.plan || null,
   baseline: A.baseline || null,
+  // Names of checks measured slow in this run (see SLOW_SECONDS).
+  measuredSlow: new Set(measuredSlowNames(A.baseline)),
+  // The head and findings of the latest review and verdict, so a later look can start from them.
+  reviewed: null,
+  judged: null,
   lastTest: null,
   lastReview: null,
   lastJudge: null,
@@ -622,9 +636,12 @@ async function runTests(phaseTitle, it) {
       ? section('Checks to run, in order', json(checks))
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
     checks.length ? 'Run each check with the Bash tool\'s timeout set to its timeoutSeconds (in milliseconds: timeoutSeconds x 1000). A check still running then is status error, errorKind timeout.' : '',
+    'Report how long each check ran in durationSeconds.',
+    !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
   const out = await call('tester', phaseTitle, it, prompt, TEST, { label: phaseTitle === 'Baseline' ? 'baseline' : `test #${it}` })
   const normalized = normalizeTest(out, checks)
+  for (const name of measuredSlowNames(normalized)) S.measuredSlow.add(name)
   if (phaseTitle !== 'Baseline') S.lastTest = normalized
   return normalized
 }
@@ -635,9 +652,11 @@ async function review(it) {
     S.spec ? section('Specification', json(S.spec)) : 'No specification was given: review the changes on their own merits.',
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks })) : '',
     S.lastTest ? section('Latest verification evidence', json(testSummary(S.lastTest))) : '',
+    S.reviewed && S.reviewed.head !== S.head ? section('Your previous review', `You reviewed this work at ${S.reviewed.head} and found the findings below. Start with what changed since then (\`git diff ${S.reviewed.head}..HEAD\`): check that each finding is fixed and that the fix broke nothing. Review the rest of the diff again only where those changes touch it.\n${json(S.reviewed.findings.map(f => ({ id: f.id, severity: f.severity, file: f.file, line: f.line, recommendation: f.recommendation })))}`) : '',
   ].join('\n')
   const r = await call('reviewer', 'Review', it, prompt, REVIEW, { label: `review #${it}` })
   S.lastReview = r
+  S.reviewed = { head: S.head, findings: r.findings }
   return r
 }
 
@@ -647,6 +666,7 @@ async function simplifyAndVerify(it) {
     `Simplify the changes between ${REPO.baseSha} and HEAD where it is clearly justified. Changing nothing is a valid outcome.`,
     S.spec ? section('Acceptance criteria that must keep holding', json(S.spec.acceptanceCriteria)) : '',
     S.lastReview ? section('Non-blocking review findings you may address', json(S.lastReview.findings.filter(f => !isBlocking(f)))) : '',
+    ...checksForWorkers(),
   ].join('\n')
   const s = await call('simplifier', 'Simplify', it, prompt, SIMPLIFY, { label: `simplify #${it}` })
   S.simplify = { changed: s.changed, commitSha: s.commitSha, outcome: s.changed ? 'kept' : 'unchanged', rationale: s.rationale }
@@ -676,9 +696,12 @@ async function judgeRun(it) {
     section('Verification evidence (commands and exit codes)', json(testSummary(S.lastTest))),
     S.baseline ? section('Baseline before any change', json(testSummary(S.baseline))) : '',
     S.lastReview ? section('Independent review findings', json(S.lastReview.findings)) : '',
+    S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.` : '',
+    S.judged && S.judged.head !== S.head ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
   ].join('\n')
   const j = await call('judge', 'Judge', it, prompt, JUDGE, { label: `judge #${it}` })
   S.lastJudge = j
+  S.judged = { head: S.head, verdict: j.verdict, requiredFixes: j.requiredFixes }
   return j
 }
 
@@ -907,9 +930,31 @@ function builderPrompt(tasks, worktreeBase) {
     section('Tasks', json(tasks)),
     S.spec ? section('Specification', json({ summary: S.spec.summary, acceptanceCriteria: S.spec.acceptanceCriteria, nonGoals: S.spec.nonGoals, constraints: S.spec.constraints })) : '',
     S.plan ? section('Plan approach', S.plan.approach) : '',
-    S.plan ? section('Verification commands you may run while working', json(S.plan.checks)) : '',
+    S.plan && S.plan.contextNotes ? section('Notes from the planner on the code you will change', S.plan.contextNotes) : '',
+    ...checksForWorkers(),
     A.guidance ? section('Guidance the user gave when resuming', A.guidance) : '',
   ].join('\n')
+}
+
+// Builders run fast checks while they work. Slow ones run once per pass, by the tester, right after
+// them: in a real roadmap builders started the full end-to-end suite 154 times, and parallel
+// worktrees running it at once made it slow and flaky (issue #37).
+function checksForWorkers() {
+  if (!S.plan) return []
+  const fast = S.plan.checks.filter(c => !isSlow(c))
+  const slow = S.plan.checks.filter(isSlow)
+  return [
+    fast.length ? section('Fast checks you may run while working', json(fast.map(c => ({ name: c.name, command: c.command })))) : '',
+    slow.length ? section('Slow checks: do not run these in full', `The tester runs them right after you finish, and the plugin refuses them for you. To check your work against one, run only the part that covers what you changed, for example the one spec file or test name.\n${json(slow.map(c => ({ name: c.name, command: c.command })))}`) : '',
+  ]
+}
+
+function isSlow(c) {
+  return c.slow === true || c.kind === 'e2e' || S.measuredSlow.has(c.name)
+}
+
+function measuredSlowNames(test) {
+  return test && Array.isArray(test.checks) ? test.checks.filter(c => Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS).map(c => c.name) : []
 }
 
 function integratePrompt(usable) {
@@ -1096,7 +1141,7 @@ function testSummary(t) {
   return {
     headSha: t.headSha,
     workingTreeClean: t.workingTreeClean,
-    checks: t.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, required: c.required, failures: c.failures.slice(0, 20) })),
+    checks: t.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, required: c.required, failures: c.failures.slice(0, 20), durationSeconds: c.durationSeconds, attempts: c.attempts })),
   }
 }
 
@@ -1180,7 +1225,9 @@ function summarize() {
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     mergedChecks: S.mergedChecks,
-    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}`) : [],
+    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
+    // A slow check that failed and then passed on its own: passed, but worth a look.
+    flaky: t ? t.checks.filter(c => c.status === 'passed' && c.attempts > 1).map(c => `${c.name}: failed once, then passed when run on its own`) : [],
     findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],
     verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${clip(S.lastJudge.rationale, 600)}` : '',
   }

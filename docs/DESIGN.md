@@ -231,6 +231,19 @@ The size check is in code as well as in the scoper's answer, so a scoper that mi
 
 **Rejected.** Cheaper models for the reviewer and judge: they are where the loop catches what a single session misses. Skipping review for small diffs: the measured defect was in a one-function change.
 
+## Slow checks run once per pass, by the tester
+
+**Choice.** A check is slow when the plan says so, when it is an end-to-end check, or when the tester measured it at a minute or more. Builders, the simplifier and the judge are told not to run slow checks in full, and the guard refuses their exact commands. The tester runs them once per pass, and runs a failing one a second time on its own before it counts. The judge gets the tester's results with their HEAD and is told not to re-run them. From the second iteration, the reviewer and judge are given their previous findings and the diff since then.
+
+**Why.** In a five-milestone roadmap with a 20-minute Playwright suite, the suite was started about 230 times: 154 times by builders, 50 by testers and 22 by judges ([#37](https://github.com/kiyeonjeon21/areteloop/issues/37)).
+A two-line client fix took over two hours, almost all of it the same suites run by the builder, then the tester, then the judge.
+Parallel worktrees running the suite at once also made it flaky, which produced failing checks and more full runs.
+The tester's run is the evidence the gate uses, so the other runs added time without adding evidence.
+
+**Rejected.** Re-running only the checks that cover the files a fix touched: the tester's full pass is still needed once, and with the other roles no longer running suites, a fix iteration already costs one full pass. Deciding coverage per file would be a guess.
+A guard on every variant of a slow command: a narrower run (one spec file) is exactly what a builder should do, so only the exact command is refused.
+Raising the check time limit above 600 seconds: that is the Bash tool's own maximum.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
