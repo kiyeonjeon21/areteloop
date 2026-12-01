@@ -98,6 +98,27 @@ mkdir wordstat && cd wordstat            # with docs/SPEC.md written
 - Project-wide checks (tests, lint, type checks, build) from earlier milestones stay required, so a later milestone cannot break an earlier one.
 - All milestones share one branch. `--auto` builds without stopping after the list, and `--mode pr` opens one draft pull request after the last milestone.
 
+### Choosing how to start
+
+areteloop has its own stopping points for reviewing a plan, so you do not need Claude Code's plan mode to run it.
+
+| Your situation | Start with |
+|---|---|
+| Small, clear change | `/areteloop:run "<requirement>"`. Small work takes the light path on its own. |
+| You want to see the plan before any code changes | `/areteloop:plan "<requirement>"`, then `/areteloop:resume` to build that plan. |
+| Larger work | `/areteloop:roadmap <spec>` without `--auto`. Review the milestones, then `/areteloop:resume`. |
+| You are not sure yet what to build | Shape it in plan mode first, then hand the plan to areteloop (below). |
+
+When the requirement itself still needs shaping, use plan mode for the conversation and areteloop for the work:
+
+1. Turn on plan mode and work out the requirement with Claude. The plan is saved under `~/.claude/plans/`.
+2. Turn plan mode off.
+3. Run `/areteloop:roadmap ~/.claude/plans/<plan>.md`. A file outside the repository is copied into the run's evidence, so resumes do not need the original.
+
+Do not start areteloop while plan mode is on.
+A run writes its state and creates a branch before the workflow starts, and plan mode allows only read-only actions.
+This combination has not been tested.
+
 ## Configuration
 
 Optional.
