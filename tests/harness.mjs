@@ -116,6 +116,8 @@ export function baseArgs(over = {}) {
     runId: '20261129-120000-ab12',
     requirement: 'Add a sum function with tests',
     mode: 'local',
+    // Most scenarios are about the full path; the light path has its own tests with path 'auto'.
+    path: 'full',
     repo: { root: '/tmp/repo', baseSha: BASE, baseBranch: 'main', runBranch: 'areteloop/20261129-120000-ab12', clean: true, hasRemote: true, ghAuth: true },
     ...over,
   }

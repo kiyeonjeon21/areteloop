@@ -25,7 +25,8 @@ areteloop puts the loop in code:
 - **The gate is computed from evidence.** Required checks must pass by exit code, blocking review findings must be resolved, every required acceptance criterion must be met, every change the specification says users will notice must be seen by the judge to be true, and the judge must say PASS. A judge's PASS cannot override a failing test, and a tester's "passed" with a non-zero exit code counts as failed.
 - **Ship is locked twice.** The workflow reaches Ship only through the passing branch, and a hook denies `git push` and `gh pr create` unless the latest recorded verdict is PASS and no code changed after it.
 - **Evidence is recorded by a hook, not by the agents.** Every agent output is schema-validated and appended to the run's log by a plugin hook.
-- **Roles are isolated.** Nine role agents with one job each (definer, planner, builder, tester, reviewer, simplifier, judge, shipper, roadmapper), plus a recorder for reports. Only the builder and simplifier can change code. No agent sees the conversation, only the artifacts its role needs.
+- **Small work takes a light path.** When a requirement is one small task, a scoper writes the specification and plan in one call, one builder does the work, and simplify is skipped. Review, the judge and every gate condition stay the same. `--light` and `--full` choose the path yourself.
+- **Roles are isolated.** Ten role agents with one job each (definer, planner, builder, tester, reviewer, simplifier, judge, shipper, roadmapper, and the light path's scoper), plus a recorder for reports. Only the builder and simplifier can change code. No agent sees the conversation, only the artifacts its role needs.
 - **It is safe by default.** It refuses to start on uncommitted changes, works on its own branch, never pushes unless asked, and never merges, force-pushes, releases or deploys.
 
 ## Install
@@ -110,7 +111,8 @@ Optional.
 | Max parallel builders | 3 |
 | Max milestones per roadmap | 8 |
 | Time and output token limits for a whole run (`--max-minutes`, `--max-tokens`) | none |
-| Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: tester, shipper. |
+| Path for single runs (`--light`, `--full`, or `path` in the configuration) | `auto` |
+| Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: scoper, tester, shipper. |
 | AI co-author trailer in agents' commits | refused (`allowCoAuthorTrailer: true` allows it) |
 
 A model that returns nothing is retried on the agent default, then on your session model, and the report says so.

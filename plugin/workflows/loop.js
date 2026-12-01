@@ -21,7 +21,10 @@ export const meta = {
 // ---------------------------------------------------------------------------
 
 const PLUGIN = 'areteloop'
-const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper']
+const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper', 'scoper']
+const PATHS = ['auto', 'light', 'full']
+// The light path is for work a single task covers: at most this many files.
+const LIGHT_MAX_FILES = 8
 const MODES = ['plan', 'local', 'pr']
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship']
 const MUTATING_PHASES = ['all', 'build', 'simplify', 'ship']
@@ -111,6 +114,14 @@ const PLAN = obj({
   checks: { type: 'array', items: CHECK },
   testStrategy: str,
   risks: strs,
+})
+
+// The light path's first step: specification, plan and a size judgement in one call.
+const SCOPE = obj({
+  spec: SPEC,
+  plan: PLAN,
+  size: { type: 'string', enum: ['small', 'larger'], description: 'small: one task, a few files, one behavior; larger: anything else' },
+  sizeReason: str,
 })
 
 const TEST = obj({
@@ -237,6 +248,8 @@ const L = Object.assign({}, DEFAULT_LIMITS, A.limits || {})
 const MODELS = A.models || {}
 // Set when the roadmap workflow runs this loop for one milestone.
 const MS = A.milestone || null
+// auto: the light path when the scoper and the workflow agree the work is small; light: always; full: never.
+const PATH = PATHS.includes(A.path) ? A.path : 'auto'
 
 // ---------------------------------------------------------------------------
 // Run state (in memory; durable evidence is written by the plugin hook)
@@ -259,6 +272,7 @@ const S = {
   ship: null,
   preexisting: [],
   completedTaskIds: Array.isArray(A.completedTaskIds) ? A.completedTaskIds.slice() : [],
+  light: A.light === true,
 }
 
 let RESULT
@@ -291,6 +305,9 @@ async function main() {
   if (ONLY === 'simplify') { await simplifyAndVerify(0); return single('simplify') }
   if (ONLY === 'ship') return shipOnly()
 
+  // Small work takes the light path: one call for specification and plan, one build, no simplify.
+  // Review, judge and every gate condition are the same as on the full path.
+  if (!S.spec && ONLY === 'all' && !MS && PATH !== 'full') await scope()
   if (!S.spec) S.spec = await define()
   if (S.spec.blockingQuestions.length) {
     throw halt('needs_clarification', S.spec.blockingQuestions.join('\n'))
@@ -376,7 +393,7 @@ async function loop() {
       log(`iteration ${it}: ${ev.failing.length} failing check(s); review skipped until checks pass`)
     }
 
-    if (ev.pass && !blocking.length && !S.simplify) {
+    if (ev.pass && !blocking.length && !S.simplify && !S.light) {
       const s = await simplifyAndVerify(it)
       ev = s.ev || ev
     }
@@ -452,6 +469,38 @@ async function finishWithShip(gate) {
 // ---------------------------------------------------------------------------
 // Phases
 // ---------------------------------------------------------------------------
+
+async function scope() {
+  const prompt = [
+    'Turn the requirement into a specification and an implementation plan for this repository, and judge its size.',
+    section('Requirement (from the user)', A.requirement),
+    A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
+    `If the work is small (one task, at most ${LIGHT_MAX_FILES} files, one behavior), set size to small and plan it as one task. Otherwise set size to larger; the full path will then plan it again.`,
+  ].join('\n')
+  const sc = await call('scoper', 'Define', S.iteration, prompt, SCOPE, { label: 'scope' })
+  const why = lightIssue(sc)
+  if (sc.spec.blockingQuestions.length || !why || PATH === 'light') {
+    if (why && PATH === 'light' && !sc.spec.blockingQuestions.length) log(`--light: taking the light path although ${why}`)
+    const issue = planIssue(sc.plan)
+    if (issue) throw halt('invalid_plan', issue)
+    S.spec = sc.spec
+    S.plan = sc.plan
+    S.light = true
+    return
+  }
+  log(`not small (${why}): taking the full path`)
+}
+
+// Why a scope does not fit the light path, or '' when it does. The scoper's own judgement is
+// one condition; the plan's shape is checked in code.
+function lightIssue(sc) {
+  if (sc.size !== 'small') return `the scoper judged it larger: ${sc.sizeReason}`
+  if (sc.plan.tasks.length !== 1) return `the plan has ${sc.plan.tasks.length} tasks`
+  const files = new Set(sc.plan.tasks.flatMap(t => t.files))
+  if (files.size > LIGHT_MAX_FILES) return `the plan touches ${files.size} files`
+  if (!sc.plan.checks.some(c => c.required)) return 'the plan has no required check'
+  return ''
+}
 
 async function define(feedback) {
   const prompt = [
@@ -1059,7 +1108,8 @@ function testSummary(t) {
 // report a constant, so the recorder can only return it unchanged. This never blocks the run.
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
-  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'trace', 'tokensSpent']
+  // The trace and task ids stay in the returned result; the recorded copy keeps what status shows.
+  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'tokensSpent', 'path']
   const compact = {}
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
@@ -1108,6 +1158,7 @@ function report(status, reason, detail, output) {
     milestone: MS ? MS.id : undefined,
     trace: S.trace,
     tokensSpent: tokensSpent(),
+    path: S.light ? 'light' : 'full',
     output: output === undefined ? null : output,
     recorded: false,
     nextSteps: nextSteps(status, reason),
@@ -1232,6 +1283,8 @@ function validateArgs(a) {
     if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !SAFE_ID.test(m.id) || !Number.isInteger(m.index) || !Number.isInteger(m.total) || typeof m.last !== 'boolean') p.push('milestone must be {id, index, total, last}')
   }
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
+  if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
+  if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
   if (a.tokensBefore !== undefined && (!Number.isInteger(a.tokensBefore) || a.tokensBefore < 0)) p.push('tokensBefore must be a whole number')
   if (a.carriedChecks !== undefined) {
     if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string')) p.push('carriedChecks must be a list of {name, command}')

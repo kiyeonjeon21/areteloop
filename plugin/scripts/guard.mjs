@@ -10,7 +10,7 @@ import { join, basename, resolve as resolvePath } from 'node:path'
 import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
-export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper']
+export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper', 'scoper']
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const PROTECTED_BRANCHES = ['main', 'master', 'trunk', 'develop']
 const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/

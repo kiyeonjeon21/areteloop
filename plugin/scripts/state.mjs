@@ -155,7 +155,7 @@ function newRunId() {
 
 const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens' }
 const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
-const FLAG_LIST = '--mode, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
+const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
 
 // Flags are read only at the start and at the end of the text. Everything between them is the
 // requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
@@ -171,10 +171,9 @@ export function parseUserArgs(phase, text) {
     const t = tokens[lo].text
     const eq = t.indexOf('=')
     const name = eq < 0 ? t : t.slice(0, eq)
-    if (name === '--auto' || name === '--init-commit') {
+    if (BOOLEAN_FLAGS.includes(name)) {
       if (eq >= 0) throw new UserError(`${name} takes no value.`)
-      if (name === '--auto') input.auto = true
-      else input.initCommit = true
+      setBoolean(input, name)
       lo++
       continue
     }
@@ -191,9 +190,8 @@ export function parseUserArgs(phase, text) {
     const t = tokens[hi - 1].text
     const eq = t.indexOf('=')
     const name = eq < 0 ? t : t.slice(0, eq)
-    if (t === '--auto') { input.auto = true; hi--; continue }
-    if (t === '--init-commit') { input.initCommit = true; hi--; continue }
-    if (name === '--auto' || name === '--init-commit') throw new UserError(`${name} takes no value.`)
+    if (BOOLEAN_FLAGS.includes(t)) { setBoolean(input, t); hi--; continue }
+    if (BOOLEAN_FLAGS.includes(name)) throw new UserError(`${name} takes no value.`)
     if (eq >= 0 && VALUE_FLAGS.includes(name)) { applyFlag(input, name, t.slice(eq + 1)); hi--; continue }
     if (VALUE_FLAGS.includes(t)) throw new UserError(`${t} needs a value.`)
     const prev = hi - 2 >= lo ? tokens[hi - 2].text : null
@@ -206,6 +204,18 @@ export function parseUserArgs(phase, text) {
   else input.requirement = body
   if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
   return input
+}
+
+const BOOLEAN_FLAGS = ['--auto', '--init-commit', '--light', '--full']
+
+function setBoolean(input, name) {
+  if (name === '--auto') input.auto = true
+  else if (name === '--init-commit') input.initCommit = true
+  else {
+    const path = name.slice(2)
+    if (input.flags.path && input.flags.path !== path) throw new UserError('Use --light or --full, not both.')
+    input.flags.path = path
+  }
 }
 
 function applyFlag(input, name, value) {
@@ -317,6 +327,7 @@ function createRun(phase, input, facts, config) {
     pluginVersion: PLUGIN_VERSION,
     createdAt: new Date().toISOString(),
     mode,
+    path: config.path,
     requirement: redact(requirement),
     clarifications: input.clarifications ? redact(String(input.clarifications)) : '',
     limits: config.limits,
@@ -430,6 +441,7 @@ function resumeRun(input, facts, config) {
   }
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
+  if (input.flags && input.flags.path) run.path = input.flags.path
   closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
@@ -461,8 +473,11 @@ function loopResume(evs) {
     return list.length ? list[list.length - 1].output : null
   }
   const extra = {}
-  const spec = latest('definer')
+  // The latest specification, from the definer or from the light path's scoper.
+  const specEvent = [...evs].reverse().find(e => e.role === 'definer' || (e.role === 'scoper' && e.output && e.output.spec))
+  const spec = specEvent ? (specEvent.role === 'scoper' ? specEvent.output.spec : specEvent.output) : null
   if (spec && !(spec.blockingQuestions || []).length) extra.spec = spec
+  if (extra.spec && specEvent.role === 'scoper') extra.light = true
   const plan = extra.spec && latestPlan(evs)
   if (!plan) return extra
   extra.plan = plan
@@ -531,6 +546,7 @@ function workflowArgs(run, phase, facts, extra) {
     phase,
     limits: run.limits,
     models: run.models,
+    path: run.path || undefined,
     repo: {
       root: run.repo.root,
       baseSha: run.repo.baseSha,
@@ -599,6 +615,30 @@ export function milestoneStats(root, runId, evs) {
   return stats
 }
 
+// What earlier single runs in this repository took, by path, from their stored results. Shown
+// when a run starts, so the user can choose a path knowing its usual cost here.
+export function runEstimate(root, exceptId) {
+  const by = {}
+  for (const id of listRuns(root)) {
+    if (id === exceptId) continue
+    const dir = runDir(root, id)
+    const run = readJSON(join(dir, 'run.json'))
+    const result = readJSON(join(dir, 'result.json'))
+    if (!run || run.kind === 'roadmap' || !result || result.gatePassed !== true || !['light', 'full'].includes(result.path)) continue
+    const minutes = Math.max(1, Math.round(run.history.reduce((s, h) => s + (h.durationMs || 0), 0) / 60000))
+    ;(by[result.path] = by[result.path] || []).push({ minutes, agents: result.agentCalls, tokens: result.tokensSpent })
+  }
+  const span = (list, key, unit) => {
+    const v = list.map(x => x[key]).filter(Number.isInteger)
+    if (!v.length) return ''
+    const lo = Math.min(...v)
+    const hi = Math.max(...v)
+    return `${lo === hi ? lo : `${lo} to ${hi}`} ${unit}`
+  }
+  const parts = ['light', 'full'].filter(p => by[p]).map(path => [path, by[path]]).map(([path, list]) => `${path} path, ${list.length} run(s): ${[span(list, 'minutes', 'min'), span(list, 'agents', 'agent calls'), span(list, 'tokens', 'output tokens')].filter(Boolean).join(', ')}`)
+  return parts.length ? `Passed runs in this repository before: ${parts.join('; ')}.` : ''
+}
+
 export function estimate(root) {
   const all = []
   for (const id of listRuns(root)) all.push(...milestoneStats(root, id, events(root, id)))
@@ -623,6 +663,9 @@ export function storeWorkflowArgs(args) {
   const out = { workflow: args.workflow, runId: args.runId, mode: args.mode, args: { areteloopArgs: { runId: args.runId, attempt } } }
   const lim = args.limits || {}
   if (lim.maxMinutes || lim.maxTokens) out.budget = { maxMinutes: lim.maxMinutes, maxTokens: lim.maxTokens }
+  if (args.path) out.path = args.path
+  const past = args.workflow === 'areteloop:loop' ? runEstimate(root, args.runId) : ''
+  if (past) out.estimate = past
   if (args.repo.runBranch) out.runBranch = args.repo.runBranch
   return out
 }
@@ -663,14 +706,15 @@ function latestOutput(root, runId, role, where = () => true) {
 }
 
 // A planner output with tasks is a plan; one with only checks revises the latest plan's checks.
-const isPlan = e => e.role === 'planner' && e.output && Array.isArray(e.output.tasks)
+const isPlan = e => (e.role === 'planner' && e.output && Array.isArray(e.output.tasks)) || (e.role === 'scoper' && e.output && e.output.plan && Array.isArray(e.output.plan.tasks))
 
 function latestPlan(evs) {
   let idx = -1
   evs.forEach((e, i) => { if (isPlan(e)) idx = i })
   if (idx < 0) return null
   const revision = evs.slice(idx + 1).filter(e => e.role === 'planner' && e.output && Array.isArray(e.output.checks) && !Array.isArray(e.output.tasks)).pop()
-  return revision ? { ...evs[idx].output, checks: revision.output.checks } : evs[idx].output
+  const plan = evs[idx].role === 'scoper' ? evs[idx].output.plan : evs[idx].output
+  return revision ? { ...plan, checks: revision.output.checks } : plan
 }
 
 // Events after the latest plan; task ids restart with every plan, so older ones do not count.
@@ -709,7 +753,7 @@ function completedFrom(evs) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace', 'tokensSpent', 'milestoneStats']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace', 'tokensSpent', 'milestoneStats', 'path']
 
 // The report the workflow's recorder step returned, as recorded by the hook, if it is newer
 // than the start of the current phase invocation.

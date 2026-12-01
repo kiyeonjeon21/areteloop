@@ -66,6 +66,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |
+| `--light`, `--full` | auto | Single runs: always take the light path, or never. See Light path. |
 | `--init-commit` | off | `run` and `roadmap` in a directory without commits: create the first commit without asking, after the same safety checks. For unattended runs. |
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
@@ -157,6 +158,18 @@ Because the baseline has no result for a probe, a probe's failure can never be c
 Every check has a time limit, `timeoutSeconds` (default 300, at most 600, the Bash tool's own maximum), which the tester passes as the Bash timeout.
 A check still running then is reported as `timeout` and counts as a failing check.
 
+## Light path
+
+A single run (`/areteloop:run`) starts with a scoper that writes the specification and a plan in one call and judges whether the work is small.
+The workflow then checks the plan in code: one task, at most 8 files, at least one required check.
+If both agree, the run takes the light path: one build, then test, review and judge as always, without the simplify step.
+Otherwise the scoper's draft is dropped and the full path runs (definer, planner, and possibly parallel builds and simplify).
+The gate is the same on both paths: required checks, blocking review findings, acceptance criteria, user-visible changes and the judge's verdict.
+
+`--light` takes the light path even when the work looks larger; `--full` skips the scoper. `path` in `areteloop.json` sets the default.
+Roadmap milestones always take the full path.
+When a run starts, areteloop shows what passed runs in the same repository took on each path (minutes, agent calls, output tokens), when there are any.
+
 ## Checks that cannot run
 
 A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.
@@ -213,7 +226,8 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 `allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
 Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
-Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for tester and shipper.
+Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for scoper, tester and shipper.
+`"path": "auto" | "light" | "full"` sets the default path for single runs (see Light path).
 Values can be aliases (`fable`, `opus`, `sonnet`, `haiku`, `inherit`) or full model ids.
 If a model returns nothing, the call is retried on the agent's default and then on your session model, and the report lists the fallback.
 Claude Code's own model settings also apply, for example `ANTHROPIC_DEFAULT_OPUS_MODEL`, `availableModels`, or `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` to force one model for every workflow agent.

@@ -66,6 +66,7 @@ Each `agent()` call gets a prompt built in code from the run context and only th
 
 | Role | Receives |
 |---|---|
+| scoper | requirement, user clarifications (light path: specification, one-task plan and a size judgement in one call) |
 | definer | requirement (for a milestone, also what users will notice when it ships), user clarifications, judge feedback after a requirements failure |
 | planner | specification, judge feedback after an architecture failure |
 | builder | its tasks, the acceptance criteria, non-goals, constraints, plan approach, check commands |
