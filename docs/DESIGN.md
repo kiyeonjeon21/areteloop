@@ -69,11 +69,14 @@ Running it every iteration would churn code that already passed review.
 
 **Choice.** Tasks are ordered into dependency waves.
 Within a wave, tasks whose declared files overlap (including parent directories) share a lane.
-Only the first build of a run uses parallel worktree lanes, and only when a wave has at least two lanes and every task declares its files.
-Remediation always runs sequentially in the main tree.
+Only the first build of a run uses parallel worktree lanes, and only when a wave has at least two lanes that are not `small`, and every task declares its files.
+Otherwise the wave is built in one call in the main tree. Remediation always runs sequentially in the main tree.
+A parallel group is integrated by one builder call that merges its lanes in order and stops at the first conflict; the lanes from the conflict on are rebuilt sequentially.
 
 **Why.** Parallel builds are only safe when the work is truly independent.
 Fixes are usually interrelated, and conflicts cost more than they save.
+On small requirements, splitting saved no time: a one-function change took three to four build calls and two integration calls, while a single session finished in under a minute, and in one real run build and integration were 7 of 18 agent calls for a 7-line change ([#22](https://github.com/kiyeonjeon21/areteloop/issues/22)).
+The planner now makes one task for a small change, and keeps documentation with the code it describes.
 
 ## Model strategy uses aliases, with one fallback step
 

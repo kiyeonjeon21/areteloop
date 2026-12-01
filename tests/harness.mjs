@@ -138,7 +138,7 @@ export const spec = (over = {}) => ({
   ...over,
 })
 
-export const task = (id, files = [], dependsOn = []) => ({ id, title: `task ${id}`, description: 'do it', files, dependsOn, acceptanceCriteria: ['AC-1'] })
+export const task = (id, files = [], dependsOn = [], size = 'medium') => ({ id, title: `task ${id}`, description: 'do it', files, dependsOn, acceptanceCriteria: ['AC-1'], size })
 
 export const plan = (over = {}) => ({
   approach: 'small module',
@@ -213,4 +213,17 @@ export function happy(over = {}) {
 export function countingBudget(perCall = 1000) {
   let calls = 0
   return { total: null, spent: () => calls * perCall, remaining: () => Infinity, tick: () => { calls++ } }
+}
+
+// An integration answer built from the schema: every lane merged, unless named in `conflicts`
+// (lane key -> conflicting files); lanes after a conflict are not merged.
+export function integrated(opts, conflicts = {}, head = sha(7)) {
+  const lanes = {}
+  let stopped = false
+  for (const [key, s] of Object.entries(opts.schema.properties.lanes.properties)) {
+    const files = conflicts[key]
+    lanes[key] = { taskIds: s.properties.taskIds.const, merged: !stopped && !files, conflict: !stopped && !!files, conflictFiles: !stopped && files ? files : [] }
+    if (files) stopped = true
+  }
+  return { lanes, headSha: head, notes: '' }
 }

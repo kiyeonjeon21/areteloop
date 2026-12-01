@@ -855,3 +855,20 @@ test('status splits the change into product code and tests, and warns when tests
     assert.match(text, /Most of this change is tests, although the specification promised changes users will notice/)
   } finally { r.cleanup() }
 })
+
+test('resume counts the lanes a group integration merged, and not the one that conflicted', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }, { id: 'T2' }, { id: 'T3' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { lanes: {
+      lane1: { taskIds: ['T1'], merged: true, conflict: false, conflictFiles: [] },
+      lane2: { taskIds: ['T2'], merged: false, conflict: true, conflictFiles: ['x'] },
+      lane3: { taskIds: ['T3'], merged: false, conflict: false, conflictFiles: [] },
+    }, headSha: 'a'.repeat(40), notes: '' } })
+    // An integration recorded by an earlier version still counts.
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { taskIds: ['T3'], merged: true, conflict: false } })
+    assert.deepEqual(prepare({ phase: 'resume' }, r.dir).completedTaskIds.sort(), ['T1', 'T3'])
+  } finally { r.cleanup() }
+})
