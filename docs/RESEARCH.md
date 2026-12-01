@@ -163,6 +163,10 @@ areteloop's differentiators:
 - **docs** `budget.spent()` counts output tokens for the whole turn, across the main session and all workflows, and child workflows share the pool. It restarts with every turn, so each resume starts from 0.
 - **verified** `SubagentStop` hook input for a workflow agent started without `agentType` has `agent_type: "workflow-subagent"` and an `agent_transcript_path`; areteloop does not use it, because the transcript format is not documented.
 
+## Learned while building v0.3.1
+
+- **verified** The runtime enforces a JSON Schema `pattern` on structured output: an agent told to return `"HEAD-not-a-sha"` for a property with `pattern: '^[0-9a-f]{7,40}$'` was refused and submitted a valid value (Claude Code 2.1.332, 2026-12-01). areteloop puts that pattern on every commit sha the workflow uses.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

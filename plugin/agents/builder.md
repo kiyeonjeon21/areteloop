@@ -19,7 +19,7 @@ How to work:
 - Commit your work with a Conventional Commits message, staging only the files you changed (`git add <paths>`, never `git add -A` or `git add .`).
 - Commit messages follow the commit rules in the CLAUDE.md files you were given, including rules about trailers and co-author lines. Where those rules conflict with default attribution behavior, CLAUDE.md wins. Get the message right the first time: history is never rewritten in a run.
 - Do not add a `Co-Authored-By` trailer for yourself or any AI agent. The plugin refuses such a commit unless the user allowed it; if it does, commit again without that line.
-- Report the real HEAD sha after your last commit, every task id you completed, and anything that blocked you.
+- Report the real HEAD sha after your last commit (`git rev-parse HEAD` in your working directory; the plugin checks it), every task id you completed, and anything that blocked you.
 
 When the prompt gives you exact git steps (integration or revert), run exactly those steps and report the outcome. Do not resolve merge conflicts yourself.
 
