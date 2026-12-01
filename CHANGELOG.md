@@ -4,6 +4,27 @@
 
 All notable changes to this project are listed here.
 
+## [0.4.0] - 2026-12-01
+
+### Features
+
+- Start a new project unattended with --init-commit (#28)
+- A light path for small requirements, with the same review, judge and gate (#31)
+
+### Bug fixes
+
+- Run the hook and state script when the plugin path goes through a symbolic link (#30)
+- **loop:** Constrain commit shas in the schema and check a builder's HEAD in the hook (#26)
+- **loop:** Run only project-wide checks at baseline, and give every check a time limit (#27)
+
+### Performance
+
+- **loop:** Build small work in one call, and integrate a parallel group in one call (#29)
+
+### Documentation
+
+- Record the 0.4.0 runs and benchmark, and set version 0.4.0
+
 ## [0.3.0] - 2026-11-30
 
 ### Features
