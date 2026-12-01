@@ -1050,3 +1050,23 @@ test('the user\'s notifyCommand runs when a run ends or is stopped; a repository
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('resuming after a checkpoint tells the roadmap that the answer is about the checkpoint', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Draft videos by email'), r.dir) } finally { process.chdir(cwd) }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'drafts' }, { id: 'M2', title: 'queue' }] } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [] } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'needs_review', detail: 'look at out/drafts' }, r.dir)
+    const res = prepare({ phase: 'resume', clarifications: 'Too generic; tune the prompt first.' }, r.dir)
+    assert.equal(res.guidance, 'Too generic; tune the prompt first.')
+    assert.equal(res.afterCheckpoint, true)
+    assert.deepEqual(res.passedMilestones, [{ id: 'M1' }])
+    // Any other stop is not a checkpoint.
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).afterCheckpoint, undefined)
+  } finally { r.cleanup() }
+})

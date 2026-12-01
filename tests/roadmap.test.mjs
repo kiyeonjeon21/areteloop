@@ -4,13 +4,17 @@ import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipp
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
 
-const milestone = (id, dependsOn = []) => ({
+const noCheckpoint = { needed: false, showUser: '', question: '' }
+const milestone = (id, dependsOn = [], over = {}) => ({
   id, title: `title ${id}`, goal: `goal ${id}`, scope: [`scope ${id}`], acceptanceOutline: [`done ${id}`], userOutcome: '', dependsOn,
+  checksRiskiestAssumption: false, checkpoint: noCheckpoint, ...over,
 })
 const roadmapOut = (ids = ['M1', 'M2', 'M3'], over = {}) => ({
   summary: 'three steps',
   milestones: ids.map((id, i) => milestone(id, i ? [ids[i - 1]] : [])),
   questions: [],
+  riskiestAssumption: { statement: '', why: '', cheapCheck: '' },
+  qualityDependent: false,
   openEnded: false,
   problems: [],
   ...over,
@@ -101,7 +105,9 @@ test('invalid roadmaps are rejected before any milestone runs', async () => {
   const cases = [
     roadmapOut([]),
     roadmapOut(['M1', 'M1']),
-    { summary: 's', milestones: [milestone('M1', ['M2']), milestone('M2')], questions: [], openEnded: false, problems: [] },
+    roadmapOut([], { milestones: [milestone('M1', ['M2']), milestone('M2')] }),
+    // A riskiest assumption that the first milestone does not check.
+    roadmapOut(['M1', 'M2'], { riskiestAssumption: { statement: 'generated videos are good enough to send', why: 'an earlier comparison found them worse', cheapCheck: 'generate three drafts' } }),
     roadmapOut(['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9']),
     roadmapOut(['../x']),
   ]
@@ -370,4 +376,59 @@ test('a later milestone that plans an earlier milestone\'s command under another
   assert.equal(result.status, 'ready')
   for (const p of testerPrompts) assert.ok((p.match(/npm run typecheck/g) || []).length <= 1)
   assert.deepEqual(result.summary.mergedChecks, ['M2 Type check -> Typecheck'])
+})
+
+// ---------------------------------------------------------------------------
+// The riskiest assumption first, and checkpoints (issue #32)
+// ---------------------------------------------------------------------------
+
+const risky = { statement: 'an automatically generated draft video is good enough to send', why: 'the project notes say this pipeline produced worse videos in an earlier comparison', cheapCheck: 'generate drafts for three real changelogs with the existing pipeline' }
+const riskyRoadmap = () => roadmapOut(['M1', 'M2', 'M3'], {
+  riskiestAssumption: risky,
+  qualityDependent: true,
+  milestones: [
+    milestone('M1', [], { title: 'three real drafts', checksRiskiestAssumption: true, checkpoint: { needed: true, showUser: 'the drafts in out/drafts/ (npm run drafts:sample makes them)', question: 'Are these good enough to send to visitors?' } }),
+    milestone('M2', ['M1']),
+    milestone('M3', ['M2']),
+  ],
+})
+
+test('a checkpoint milestone stops the roadmap after it passes, even with --auto, and says what to look at', async () => {
+  const { result, workflows, roles } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: riskyRoadmap(), shipper: never('shipper') }))
+  assert.equal(result.status, 'stopped')
+  assert.equal(result.terminationReason, 'needs_review')
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1'])
+  assert.match(result.detail, /Milestone M1 passed its quality gate\. Before the remaining 2 milestone\(s\) are built, look at what it produced: the drafts in out\/drafts\/ .*Are these good enough to send to visitors\?/)
+  assert.match(result.nextSteps[1], /resume with your answer to: Are these good enough/)
+  assert.match(result.summary.riskiestAssumption, /good enough to send \(why uncertain: .*earlier comparison; checked first by: generate drafts/)
+  assert.match(result.summary.qualityWarning, /tests cannot judge/)
+  assert.deepEqual(result.summary.checkpoints, ['M1: Are these good enough to send to visitors?'])
+  assert.ok(!roles.includes('shipper'))
+})
+
+test('a checkpoint on the last milestone does not stop before shipping: there is nothing left to build', async () => {
+  const r = roadmapOut(['M1'])
+  r.milestones[0].checkpoint = { needed: true, showUser: 'x', question: 'y' }
+  const { result } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: r }))
+  assert.equal(result.terminationReason, 'quality_gate_passed')
+})
+
+test('the answer to a checkpoint replans only the milestones not built yet; resuming without one builds them as planned', async () => {
+  const resumeArgs = over => roadmapArgs({ roadmap: riskyRoadmap(), passedMilestones: [{ id: 'M1' }], afterCheckpoint: true, ...over })
+  // With an answer: the roadmapper replans M2 onward, keeping M1 first.
+  let seen = ''
+  const replanned = roadmapOut(['M1', 'M2b'], { milestones: [riskyRoadmap().milestones[0], milestone('M2b', ['M1'], { title: 'tune the prompt first' })] })
+  const a = await runRoadmap(resumeArgs({ guidance: 'Too generic. Tune the prompt before building the queue.' }), milestoneResponders({ roadmapper: ({ prompt }) => { seen = prompt; return replanned } }))
+  assert.equal(a.result.status, 'ready')
+  assert.deepEqual(a.workflows.map(w => w.args.milestone.id), ['M2b'])
+  assert.match(seen, /Already built: keep these milestones first, unchanged, with the same ids[\s\S]*"M1"/)
+  assert.match(seen, /The user looked at the checkpoint's output and answered[\s\S]*Too generic/)
+  // A replan that drops the milestone already built is rejected.
+  const dropped = await runRoadmap(resumeArgs({ guidance: 'Start over.' }), milestoneResponders({ roadmapper: roadmapOut(['N1']) }))
+  assert.equal(dropped.result.terminationReason, 'invalid_roadmap')
+  assert.match(dropped.result.detail, /keep the milestones already built \(M1\) first/)
+  // Without an answer: no new roadmap, and M1's checkpoint does not stop the run again.
+  const b = await runRoadmap(resumeArgs({}), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.equal(b.result.status, 'ready')
+  assert.deepEqual(b.workflows.map(w => w.args.milestone.id), ['M2', 'M3'])
 })

@@ -37,9 +37,21 @@ const ROADMAP = obj({
       acceptanceOutline: { type: 'array', items: str, description: 'how an independent judge can tell this milestone is done' },
       userOutcome: { type: 'string', description: 'what a user of the product will notice once this milestone ships; empty only for purely internal work' },
       dependsOn: { type: 'array', items: str, description: 'ids of earlier milestones this one builds on' },
+      checksRiskiestAssumption: { type: 'boolean', description: 'true for the milestone that checks riskiestAssumption cheaply; it must be the first' },
+      checkpoint: obj({
+        needed: { type: 'boolean', description: 'true when a person must look at what this milestone produced before the rest is worth building (for example generated media, copy or model output whose quality tests cannot judge)' },
+        showUser: { type: 'string', description: 'what to look at and how to produce it: files, a command, a page; empty when not needed' },
+        question: { type: 'string', description: 'the decision the person makes from it; empty when not needed' },
+      }),
     }),
   },
   questions: { type: 'array', items: str, description: 'only questions without which the roadmap would be wrong; empty otherwise' },
+  riskiestAssumption: obj({
+    statement: { type: 'string', description: 'the assumption that, if false, makes the rest of the roadmap pointless; empty when there is none' },
+    why: { type: 'string', description: 'why it is uncertain: what in the request, the repository or its history suggests it may be false' },
+    cheapCheck: { type: 'string', description: 'the cheapest real check of it, which the first milestone performs' },
+  }),
+  qualityDependent: { type: 'boolean', description: 'true when the work\'s value depends on the quality of produced output (generated media, copy, model output) that tests cannot judge' },
   openEnded: { type: 'boolean', description: 'true when the request asks to improve something without saying what (for example "improve the site"), so the problems to fix had to be found first' },
   problems: {
     type: 'array',
@@ -84,6 +96,7 @@ const S = {
   passed: new Set((A.passedMilestones || []).map(m => m.id)),
   last: null,
   stats: [],
+  checkpoint: null,
   withinBudget: true,
   mergedChecks: [],
 }
@@ -116,8 +129,9 @@ async function main() {
     if (!A.auto || MODE === 'plan') {
       return report('planned', 'roadmap_only', `The specification was split into ${S.roadmap.milestones.length} milestone(s); no files were changed. ${estimateText(S.roadmap.milestones.length)}`)
     }
-  } else if (A.guidance && !S.passed.size && !A.resumeMilestone) {
-    // The user answered the proposed roadmap before any milestone was built: rebuild it from their choice.
+  } else if (A.guidance && ((!S.passed.size && !A.resumeMilestone) || A.afterCheckpoint)) {
+    // The user answered the proposed roadmap before any milestone was built, or answered a
+    // checkpoint: rebuild the milestones not built yet from their answer.
     phase('Roadmap')
     S.roadmap = await makeRoadmap(S.roadmap)
     S.guidanceUsed = true
@@ -152,6 +166,12 @@ async function main() {
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
+    // A person looks at what a checkpoint milestone produced before the rest is built, even with
+    // --auto: when tests cannot judge the output, building on an unusable one wastes the run (issue #32).
+    if (m.checkpoint && m.checkpoint.needed && i < ms.length - 1) {
+      S.checkpoint = m
+      return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. Before the remaining ${ms.length - i - 1} milestone(s) are built, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
+    }
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
   }
   const last = S.last
@@ -169,13 +189,15 @@ async function makeRoadmap(previous) {
     A.specPath ? `The specification is in the file ${A.specPath}${A.specPath.startsWith('/') ? ' (a copy of the user\'s document, kept with the run; open it with the Read tool)' : ' in the repository'}. Read it in full.` : '',
     A.requirement ? section('Requirement (from the user)', A.requirement) : '',
     A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
-    previous ? section('The roadmap you proposed before', json({ problems: previous.problems, milestones: previous.milestones.map(m => ({ id: m.id, title: m.title, goal: m.goal, userOutcome: m.userOutcome })) })) : '',
-    previous ? section('The user\'s answer to it: build the roadmap from this choice, and set openEnded to false', A.guidance) : '',
+    previous ? section('The roadmap you proposed before', json({ problems: previous.problems, riskiestAssumption: previous.riskiestAssumption, milestones: previous.milestones.map(m => ({ id: m.id, title: m.title, goal: m.goal, userOutcome: m.userOutcome })) })) : '',
+    previous && S.passed.size ? section('Already built: keep these milestones first, unchanged, with the same ids', json(previous.milestones.filter(m => S.passed.has(m.id)).map(m => m.id))) : '',
+    previous && A.afterCheckpoint ? section('The user looked at the checkpoint\'s output and answered: plan the milestones not built yet from this answer', A.guidance) : '',
+    previous && !A.afterCheckpoint ? section('The user\'s answer to it: build the roadmap from this choice, and set openEnded to false', A.guidance) : '',
   ].join('\n')
   const schema = stamp(ROADMAP, 'roadmap', 0, BUDGETED)
   const r = await callAgent('roadmapper', prompt, schema, 'Roadmap', 'roadmap')
   if (BUDGETED && r.run && typeof r.run.withinBudget === 'boolean') S.withinBudget = r.run.withinBudget
-  const issue = roadmapIssue(r)
+  const issue = roadmapIssue(r, previous ? previous.milestones.filter(m => S.passed.has(m.id)).map(m => m.id) : [])
   if (issue) throw halt('invalid_roadmap', issue)
   return r
 }
@@ -337,6 +359,9 @@ function report(status, reason, detail) {
       roadmap: S.roadmap ? S.roadmap.summary : '',
       milestoneGoals: S.roadmap ? S.roadmap.milestones.map(m => `${m.id}: ${m.goal}${m.userOutcome ? ` (users will notice: ${m.userOutcome})` : ''}`) : [],
       problems: S.roadmap && S.roadmap.openEnded ? S.roadmap.problems.map(p => `${p.id}: ${p.description} (${p.impact})`) : [],
+      riskiestAssumption: S.roadmap && S.roadmap.riskiestAssumption && S.roadmap.riskiestAssumption.statement ? `${S.roadmap.riskiestAssumption.statement} (why uncertain: ${S.roadmap.riskiestAssumption.why}; checked first by: ${S.roadmap.riskiestAssumption.cheapCheck})` : '',
+      qualityWarning: S.roadmap && S.roadmap.qualityDependent ? 'The value of this work depends on the quality of what it produces, which tests cannot judge. Look at real output before relying on it; milestones marked as checkpoints stop for that.' : '',
+      checkpoints: S.roadmap ? S.roadmap.milestones.filter(m => m.checkpoint && m.checkpoint.needed).map(m => `${m.id}: ${m.checkpoint.question}`) : [],
       questions: S.roadmap ? S.roadmap.questions : [],
       verification: last && last.summary ? last.summary.verification : [],
       mergedChecks: S.mergedChecks,
@@ -358,6 +383,10 @@ function nextSteps(status, reason) {
       : ['Review the milestones, then run /areteloop:resume to build them in order, each behind its own quality gate.'],
     milestone_failed: ['Read the failed milestone\'s unresolved issues. Fix them by hand or adjust the specification, then run /areteloop:resume to retry from that milestone.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
+    needs_review: S.checkpoint ? [
+      `Look at what milestone ${S.checkpoint.id} produced: ${S.checkpoint.checkpoint.showUser}`,
+      `Then run /areteloop:resume with your answer to: ${S.checkpoint.checkpoint.question} The milestones not built yet are planned again from it. /areteloop:resume without an answer builds them as planned; not resuming leaves the branch as it is.`,
+    ] : [],
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],
     quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
@@ -398,11 +427,17 @@ function estimateText(count) {
   return `${parts.join(', ')}; about ${span(e.minutes, ' minutes', count)} for these ${count}.`
 }
 
-function roadmapIssue(r) {
+function roadmapIssue(r, kept = []) {
   if (r.questions.length) return ''
   const ms = r.milestones
   if (!ms.length) return 'The roadmap has no milestones.'
   if (ms.length > MAX_MILESTONES) return `The roadmap has ${ms.length} milestones; the limit is ${MAX_MILESTONES}.`
+  for (let i = 0; i < kept.length; i++) {
+    if (!ms[i] || ms[i].id !== kept[i]) return `The rebuilt roadmap must keep the milestones already built (${kept.join(', ')}) first, in order.`
+  }
+  // The riskiest assumption is checked before anything is built on it.
+  const risky = r.riskiestAssumption && String(r.riskiestAssumption.statement || '').trim()
+  if (risky && !kept.length && !ms[0].checksRiskiestAssumption) return `The roadmap names a riskiest assumption ("${risky}") but its first milestone does not check it.`
   const seen = new Set()
   for (const m of ms) {
     if (!SAFE_ID.test(m.id)) return `Milestone id "${m.id}" is not a simple identifier.`
@@ -453,6 +488,7 @@ function validateArgs(a) {
   const r = a.repo
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
+  if (a.afterCheckpoint !== undefined && typeof a.afterCheckpoint !== 'boolean') p.push('afterCheckpoint must be true or false')
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')
   return p
