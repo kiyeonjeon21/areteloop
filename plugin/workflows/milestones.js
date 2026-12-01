@@ -85,6 +85,7 @@ const S = {
   last: null,
   stats: [],
   withinBudget: true,
+  mergedChecks: [],
 }
 
 let RESULT
@@ -151,6 +152,7 @@ async function main() {
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
+    for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
   }
   const last = S.last
   if (!last) return report('ready', 'quality_gate_passed', 'Every milestone had already passed.')
@@ -337,6 +339,7 @@ function report(status, reason, detail) {
       problems: S.roadmap && S.roadmap.openEnded ? S.roadmap.problems.map(p => `${p.id}: ${p.description} (${p.impact})`) : [],
       questions: S.roadmap ? S.roadmap.questions : [],
       verification: last && last.summary ? last.summary.verification : [],
+      mergedChecks: S.mergedChecks,
       verdict: last && last.summary ? last.summary.verdict : '',
     },
     ship: last ? last.ship : null,
@@ -412,8 +415,9 @@ function roadmapIssue(r) {
 
 function mergeChecks(carried, checks) {
   const names = new Set(carried.map(c => c.name))
-  const commands = new Set(carried.map(c => c.command))
-  const next = checks.filter(c => c && CARRIED_KINDS.includes(c.kind) && !names.has(c.name) && !commands.has(c.command))
+  const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
+  const commands = new Set(carried.map(c => norm(c.command)))
+  const next = checks.filter(c => c && CARRIED_KINDS.includes(c.kind) && !names.has(c.name) && !commands.has(norm(c.command)))
   return carried.concat(next.map(c => ({ name: c.name, command: c.command, kind: c.kind, required: true })))
 }
 

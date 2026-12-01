@@ -278,6 +278,7 @@ const S = {
   completedTaskIds: Array.isArray(A.completedTaskIds) ? A.completedTaskIds.slice() : [],
   light: A.light === true,
   withinBudget: true,
+  mergedChecks: [],
 }
 
 let RESULT
@@ -996,12 +997,28 @@ function markDone(reported, tasks) {
 }
 
 // Earlier milestones' required checks stay required, so a later milestone cannot break them.
-// The earlier definition wins when names collide.
+// A check with the same name or the same command as an earlier one is the same check: it runs
+// once, under the earlier name, required if either copy was, with the longer time limit.
 function withCarriedChecks(checks) {
   const carried = Array.isArray(A.carriedChecks) ? A.carriedChecks.map(c => Object.assign({}, c, { required: true })) : []
-  if (!carried.length) return checks
-  const names = new Set(carried.map(c => c.name))
-  return carried.concat(checks.filter(c => !names.has(c.name)))
+  const out = []
+  for (const c of carried.concat(checks)) {
+    const prev = out.find(x => x.name === c.name || sameCommand(x.command, c.command))
+    if (!prev) { out.push(Object.assign({}, c)); continue }
+    if (c.required) prev.required = true
+    if (Number.isInteger(c.timeoutSeconds) && !(prev.timeoutSeconds >= c.timeoutSeconds)) prev.timeoutSeconds = c.timeoutSeconds
+    const note = `${c.name} -> ${prev.name}`
+    if (c.name !== prev.name && !S.mergedChecks.includes(note)) {
+      S.mergedChecks.push(note)
+      log(`check "${c.name}" runs the same command as "${prev.name}"; it runs once, as "${prev.name}"`)
+    }
+  }
+  return out
+}
+
+function sameCommand(a, b) {
+  const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
+  return norm(a) === norm(b)
 }
 
 function withTimeout(c) {
@@ -1162,6 +1179,7 @@ function summarize() {
     questions: S.spec ? S.spec.blockingQuestions : [],
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
+    mergedChecks: S.mergedChecks,
     verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}`) : [],
     findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],
     verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${clip(S.lastJudge.rationale, 600)}` : '',

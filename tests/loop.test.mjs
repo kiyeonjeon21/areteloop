@@ -856,3 +856,38 @@ test('a light run resumed from its evidence stays light', async () => {
   assert.equal(result.path, 'light')
   assert.ok(!roles.includes('simplifier'))
 })
+
+test('a check carried from an earlier milestone and a planned one with the same command run once, under the first name', async () => {
+  // Issue #35: typecheck, lint and pricing ran twice per tester pass under two names.
+  const { result, calls } = await runLoop(baseArgs({
+    carriedChecks: [{ name: 'Typecheck', command: 'npm run typecheck', kind: 'typecheck', required: true }],
+  }), happy({
+    planner: plan({ checks: [
+      { name: 'test', command: 'npm test', kind: 'test', required: true },
+      { name: 'Type check', command: ' npm  run typecheck ', kind: 'typecheck', required: false, timeoutSeconds: 500 },
+      { name: 'Unit tests again', command: 'npm test', kind: 'test', required: false },
+    ] }),
+    tester: testOut([check('Typecheck'), check('test')]),
+  }))
+  assert.equal(result.status, 'ready')
+  const prompt = calls.find(c => c.label === 'test #1').prompt
+  assert.equal(prompt.match(/run typecheck/g).length, 1)
+  assert.equal(prompt.match(/"npm test"/g).length, 1)
+  assert.doesNotMatch(prompt, /"Type check"|"Unit tests again"/)
+  // The longer time limit of the merged check is kept.
+  assert.match(prompt, /"name": "Typecheck"[\s\S]*?"timeoutSeconds": 500/)
+  assert.deepEqual(result.summary.mergedChecks, ['Type check -> Typecheck', 'Unit tests again -> test'])
+})
+
+test('merging checks by command keeps a check required if either copy was', async () => {
+  const { calls } = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [
+      { name: 'quick', command: 'npm test', kind: 'test', required: false },
+      { name: 'test', command: 'npm test', kind: 'test', required: true },
+    ] }),
+    tester: testOut([check('quick')]),
+  }))
+  const prompt = calls.find(c => c.label === 'test #1').prompt
+  assert.match(prompt, /"name": "quick",\s*"command": "npm test",\s*"kind": "test",\s*"required": true/)
+  assert.doesNotMatch(prompt, /"name": "test"/)
+})
