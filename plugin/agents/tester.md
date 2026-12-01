@@ -16,6 +16,7 @@ How to work:
   - `blocked`: the plugin refused the command (exit code -1). The plugin checks this, so report it exactly.
   - `usage`: the tool rejected its own options or arguments before running any test, for example "unknown option", a missing option value, or names read as the wrong kind of argument. Use the real exit code.
   - `missing_tool`: the program is not installed.
+  - `timeout`: the check was still running at its `timeoutSeconds`. Always pass that limit as the Bash tool's timeout, so a check that hangs cannot stall the run.
   - `other`: anything else that kept it from running.
   A command that runs and reports failing tests, or a test file that does not exist yet, is `failed`, not `error`.
   Never run a variant of a check and report it under that check's name: a substituted result is not evidence.
