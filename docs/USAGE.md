@@ -142,6 +142,17 @@ Each milestone runs the whole loop (define, plan, baseline, build, test, review,
 Project-wide checks of earlier milestones (kinds `test`, `lint`, `typecheck`, `build`) stay required in later ones; a milestone's own acceptance probes do not carry over.
 The first milestone that does not pass stops the roadmap with `milestone_failed`. `/areteloop:resume` retries that milestone with a full iteration budget and never rebuilds a passed one.
 
+### The riskiest assumption first
+
+The roadmapper names the assumption that, if false, would make the rest of the roadmap pointless, such as "an automatically generated draft is good enough to send", with why it is uncertain.
+The first milestone then checks it as cheaply as possible, before any plumbing is built on it; the workflow rejects a roadmap whose first milestone does not.
+When the work's value depends on output quality that tests cannot judge (generated media, copy, model output), the report says so.
+
+A milestone whose output a person must look at is a checkpoint.
+After it passes its gate, the roadmap stops with `needs_review`, even with `--auto`, and says what to look at and what to decide.
+`/areteloop:resume <your answer>` plans the milestones not built yet again from your answer, keeping the ones already built; `/areteloop:resume` alone builds them as planned.
+If checking the assumption needs something your constraints forbid, such as a paid API call, the roadmapper asks first, and your answer becomes part of the requirement.
+
 ## What users will notice
 
 Tests are easy to count and easy to pass, so a loop judged only by them drifts toward tests.

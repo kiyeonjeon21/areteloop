@@ -446,6 +446,7 @@ function resumeRun(input, facts, config) {
   Object.assign(run.models, config.models)
   if (input.flags && input.flags.path) run.path = input.flags.path
   closeOpenAttempt(root, run, 'interrupted')
+  const stoppedFor = run.terminationReason
   run.status = 'running'
   delete run.terminationReason
   run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
@@ -454,7 +455,12 @@ function resumeRun(input, facts, config) {
 
   // This resume's own answer, apart from all earlier clarifications: it may correct the stored plan.
   const guidance = input.clarifications ? { guidance: redact(String(input.clarifications)) } : {}
-  if (run.kind === 'roadmap') return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...guidance })
+  if (run.kind === 'roadmap') {
+    // A run stopped at a checkpoint for the user to look at a milestone's output: their answer
+    // replans the milestones not built yet.
+    const checkpoint = stoppedFor === 'needs_review' ? { afterCheckpoint: true } : {}
+    return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance })
+  }
   return workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id)), ...guidance })
 }
 

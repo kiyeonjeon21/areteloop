@@ -253,6 +253,15 @@ Letting the judge accept substitutes on its own would reopen the path the user-v
 
 **Rejected.** Letting the judge accept covering tests whenever it cannot observe a change. Always stopping for the user: the evidence and the constraint were both already in the run.
 
+## A roadmap checks its riskiest assumption first, and stops where a person must look
+
+**Choice.** The roadmapper names the assumption that would make the rest pointless if false, and the first milestone checks it; the workflow rejects a roadmap that does not. Milestones whose output only a person can judge are checkpoints: after one passes, the roadmap stops with `needs_review`, even with `--auto`. The answer on resume replans the milestones not built yet, and the workflow checks that the built ones are kept first.
+
+**Why.** A four-milestone roadmap for "a visitor gets an automatic draft video by email" built the page, queue, retries, failure emails and abuse limits, and every milestone passed, but nobody saw a single real draft; the project had a note that the pipeline it relied on had produced worse videos before ([#32](https://github.com/kiyeonjeon21/areteloop/issues/32)).
+The constraints made the core output impossible to verify, so the loop optimized what it could verify.
+
+**Rejected.** An `--allow-spend` amount: the plugin cannot measure or cap what a check spends, so the flag would promise more than it keeps. A bounded real check is asked for as a roadmap question, and the user's answer becomes part of the requirement.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

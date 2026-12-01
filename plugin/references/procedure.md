@@ -73,12 +73,13 @@ Name a run branch only if the output has `runBranch`; otherwise say that no bran
 
 When the workflow completes, the plugin has already stored its result.
 Report it to the user from the returned value, without running any command.
-When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `budget_reached`, or a failed milestone), say so in the first line, with what it needs from them.
+When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `needs_review`, `budget_reached`, or a failed milestone), say so in the first line, with what it needs from them.
 Then report:
 
 - the status and termination reason, and the detail if there is one;
 - for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
-- for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`; for an open-ended request, `summary.problems` too, and ask which ones to fix (the answer goes to `/areteloop:resume`);
+- for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`, and `summary.riskiestAssumption`, `summary.qualityWarning` and `summary.checkpoints` when present; for an open-ended request, `summary.problems` too, and ask which ones to fix (the answer goes to `/areteloop:resume`);
+- for `needs_review`: what to look at and the question, from the detail and `nextSteps`, and that their answer goes to `/areteloop:resume`;
 - otherwise: `summary.userVisibleChanges` (what users will notice, with the judge's status), `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
 - `unresolved`, `preexistingFailures` and `nextSteps`;
 - where the evidence is: `/areteloop:status` prints it, with how much of the change is product code and how much tests.
