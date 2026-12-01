@@ -369,26 +369,49 @@ test('a plan whose checks the tester could not run is sent back to the planner b
   assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)StructuredOutput(\||$)/)
 })
 
-test('a budget check is accepted only with the true answer, computed from every attempt of the run', () => {
-  // The workflow cannot read a clock; the hook knows the run's time from run.json.
+test('every agent\'s withinBudget is accepted only when true, from the run\'s working time and measured tokens', () => {
+  // The workflow cannot read a clock or a file; the hook knows the run's time from run.json and
+  // its output tokens from usage.jsonl.
   const r = tempRepo()
   try {
-    const a = prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxMinutes: 60 }, models: {} } }, r.dir)
-    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
-    const setHistory = h => { const run = JSON.parse(readFileSync(path, 'utf8')); run.history = h; writeFileSync(path, JSON.stringify(run)) }
+    const a = prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxMinutes: 60, maxTokens: 50000 }, models: {} } }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    const setHistory = h => { const run = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')); run.history = h; writeFileSync(join(dir, 'run.json'), JSON.stringify(run)) }
     const ago = m => new Date(Date.now() - m * 60000).toISOString()
-    const so = withinTime => screenOutput({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:recorder', tool_name: 'StructuredOutput', tool_input: { run: { runId: a.runId, phase: 'budget', iteration: 2 }, withinTime, tokensSpent: 10 }, cwd: r.dir })
-    // 10 minutes so far: within.
+    const so = (withinBudget, role = 'builder') => screenOutput({ hook_event_name: 'PreToolUse', agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: a.runId, phase: 'test', iteration: 2, withinBudget }, checks: [] }, cwd: r.dir })
+    const useTokens = output => appendFileSync(join(dir, 'usage.jsonl'), JSON.stringify({ role: 'builder', turns: 1, tokens: { input: 0, output, cacheRead: 0, cacheWrite: 0 }, commands: [] }) + '\n')
+    // 10 minutes and no tokens so far: within, for every role.
     setHistory([{ phase: 'all', startedAt: ago(10) }])
     assert.equal(so(true), null)
-    assert.match(so(false).hookSpecificOutput.permissionDecisionReason, /withinTime is true .*10 of 60 minutes/)
+    assert.equal(so(true, 'tester'), null)
+    assert.match(so(false, 'judge').hookSpecificOutput.permissionDecisionReason, /withinBudget is true .*10 of 60 minutes used; 0 of 50000 output tokens used/)
+    // Measured output tokens reach the limit.
+    useTokens(30000)
+    assert.equal(so(true), null)
+    useTokens(20000)
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /withinBudget is false .*50000 of 50000 output tokens used.*Submit again with withinBudget false/)
+    assert.equal(so(false), null)
+    rmSync(join(dir, 'usage.jsonl'))
     // 40 minutes in an earlier attempt (and a long pause, which does not count) plus 25 now: over.
     setHistory([{ phase: 'all', startedAt: ago(300), endedAt: ago(260) }, { phase: 'resume', startedAt: ago(25) }])
     assert.equal(so(false), null)
-    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /withinTime is false .*65 of 60 minutes/)
-    // Other recorder outputs and unknown runs.
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /65 of 60 minutes used/)
+    // An output without the field (no limit, or a record) is not screened, and unknown runs are refused.
     assert.equal(screenOutput({ agent_type: 'areteloop:recorder', tool_input: { run: { runId: a.runId, phase: 'report' }, report: {} }, cwd: r.dir }), null)
-    assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', phase: 'budget' }, withinTime: true }, r.dir)))
+    assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', withinBudget: true } }, r.dir)))
+  } finally { r.cleanup() }
+})
+
+test('when no agent\'s usage can be measured, a token limit fails closed instead of going unchecked', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxTokens: 50000 }, models: {} } }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    const so = withinBudget => screenOutput({ agent_type: 'areteloop:reviewer', tool_name: 'StructuredOutput', tool_input: { run: { runId: a.runId, phase: 'review', iteration: 1, withinBudget }, findings: [] }, cwd: r.dir })
+    for (let i = 0; i < 4; i++) appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ role: 'tester', output: {} }) + '\n')
+    assert.equal(so(true), null, 'the first agents may still be running')
+    appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ role: 'builder', output: {} }) + '\n')
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /no agent's token use could be measured/)
   } finally { r.cleanup() }
 })
 

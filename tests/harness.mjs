@@ -65,6 +65,9 @@ function makeRuntime(responders, budget) {
     if (r instanceof Error) throw r
     const run = {}
     for (const [k, s] of Object.entries(opts.schema.properties.run.properties)) run[k] = s.const
+    // withinBudget is not a constant: the plugin hook enforces it. Scenarios set it with a
+    // `withinBudget` responder; otherwise the run is within its limits.
+    if ('withinBudget' in opts.schema.properties.run.properties) run.withinBudget = responders.withinBudget ? !!responders.withinBudget(ctx) : true
     const value = { run, ...r }
     const errors = validate(opts.schema, value)
     if (errors.length) throw new Error(`mock for ${role} does not match schema: ${errors.join('; ')}`)
@@ -208,8 +211,7 @@ export function happy(over = {}) {
     judge: verdict('PASS'),
     shipper: shipped(),
     // The recorder returns the schema's constants, as the real one is forced to.
-    // A budget check's withinTime is not a constant: the plugin hook enforces it. Here it is true.
-    recorder: ({ opts }) => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const !== undefined ? v.const : k === 'withinTime' ? true : undefined])),
+    recorder: ({ opts }) => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const])),
     ...over,
   }
 }

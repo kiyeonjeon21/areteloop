@@ -189,7 +189,13 @@ Resume answers used to be stored without reaching a stored plan; now they revise
 
 ## Budgets are checked at boundaries, and time comes from the hook
 
-**Choice.** `--max-minutes` and `--max-tokens` limit a whole run, across attempts. Both are checked before each milestone and between iterations. Tokens come from the runtime's `budget.spent()` plus what earlier attempts recorded. Time comes from a recorder's `withinTime` answer, which the hook accepts only when it matches the run's recorded times.
+**Choice.** `--max-minutes` and `--max-tokens` limit a whole run, across attempts.
+Both are checked before each milestone and between iterations.
+With a limit, every agent's stamp carries `withinBudget`, which the hook accepts only when it is true: working time from the run's recorded attempts, and output tokens measured from the agents' transcripts.
+The workflow reads the latest answer.
+
+Until 0.4.1 a recorder agent was started before each milestone and iteration only to carry that answer, and tokens came from the runtime's `budget.spent()`.
+One four-milestone roadmap spawned the recorder 15 times, 12% of its agents ([#36](https://github.com/kiyeonjeon21/areteloop/issues/36)), and in interactive sessions `budget.spent()` does not start at 0, so its totals were not the run's ([#34](https://github.com/kiyeonjeon21/areteloop/issues/34)).
 
 **Why.** A roadmap run took 5.4 hours and about 4.7 million subagent tokens with no estimate, limit or progress, while the user worried about a weekly usage limit ([#5](https://github.com/kiyeonjeon21/areteloop/issues/5)).
 Stopping at a boundary keeps every recorded step usable by resume.

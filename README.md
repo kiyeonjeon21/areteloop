@@ -167,7 +167,7 @@ Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 - A roadmap stops at the first milestone that fails its gate; it does not re-plan the remaining milestones. Fix the cause or the specification, then resume.
 - The tester reports exit codes in its structured output. The plugin hook cannot cross-check them, because Claude Code's Bash tool result carries no exit code. The judge re-runs checks itself, and the tester must report a check it cannot run exactly as an error.
 - Shell command filtering in the guard is pattern-based and best-effort, and it cannot see what a test script or `node -e` snippet does inside. Agent tool allowlists and your own permission rules are the primary controls.
-- `--max-minutes` and `--max-tokens` are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. The token limit counts output tokens as the workflow runtime reports them; status reports input and cache tokens too, read from the agents' transcripts, whose format Claude Code does not document.
+- `--max-minutes` and `--max-tokens` are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. Tokens are read from the agents' transcripts, whose format Claude Code does not document; if they cannot be read, a token limit stops the run.
 - Progress is not posted into the conversation while a workflow runs (Claude Code shows the result when it ends). Watch `/workflows`, or ask for `/areteloop:status`, which shows each milestone's time, agent outputs and tokens.
 - End-to-end runs were on macOS; on Linux only the deterministic tests were run.
 

@@ -238,65 +238,47 @@ test('only project-level checks carry forward; a milestone\'s own probes do not'
 // Budget (issue #5)
 // ---------------------------------------------------------------------------
 
-// A recorder whose budget answers come from `answers`, in order; other records echo their constants.
-function budgetRecorder(answers) {
-  let n = 0
-  const base = happy().recorder
-  return ctx => {
-    if (!ctx.opts.schema.properties.withinTime) return base(ctx)
-    const a = answers[Math.min(n++, answers.length - 1)]
-    if (a === null) return null
-    return { withinTime: a, tokensSpent: ctx.opts.schema.properties.tokensSpent.const }
-  }
-}
-const budgetChecks = recorded => recorded.filter(r => r.label === 'budget check')
-
-test('with a time limit, the budget is checked before every milestone and a roadmap within it runs to the end', async () => {
-  const { result, recorded } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 120 } }), milestoneResponders({ recorder: budgetRecorder([true]) }))
+test('with a limit, no agent is spent on budget checks: every agent reports withinBudget, and a roadmap within it runs to the end', async () => {
+  // Issue #36: the recorder was spawned 15 times in one roadmap, mostly for budget checks.
+  const { result, calls, recorded } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 120 } }), milestoneResponders())
   assert.equal(result.status, 'ready')
-  assert.equal(budgetChecks(recorded).length, 3)
-  assert.ok(budgetChecks(recorded).every(r => r.result.run.phase === 'budget'))
+  // One record per milestone, and the final report.
+  assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+  assert.ok(calls.every(c => c.result.run.withinBudget === true), 'every working agent carries the answer')
+  assert.ok(recorded.every(r => !('withinBudget' in r.result.run)), 'records do not')
+  assert.match(calls[0].prompt, /"withinBudget": true\}, unless the plugin tells you withinBudget must be the other value/)
 })
 
-test('a roadmap past its time limit stops before the next milestone, keeps what passed, and ships nothing', async () => {
-  const { result, workflows, roles } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 60 } }), milestoneResponders({ recorder: budgetRecorder([true, false]), shipper: never('shipper') }))
+test('without limits no agent is asked about the budget', async () => {
+  const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  assert.ok(calls.every(c => !('withinBudget' in c.result.run)))
+  assert.doesNotMatch(calls[0].prompt, /withinBudget/)
+})
+
+test('a roadmap past its limit stops before the next milestone, keeps what passed, and ships nothing', async () => {
+  // M1's judge, its last agent, reports that the time is used up.
+  const withinBudget = ({ role, prompt }) => !(role === 'judge' && /milestone M1/.test(prompt))
+  const { result, workflows, roles } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 60 } }), milestoneResponders({ withinBudget, shipper: never('shipper') }))
   assert.equal(result.status, 'stopped')
   assert.equal(result.terminationReason, 'budget_reached')
-  assert.match(result.detail, /60 minutes.*before milestone M2/)
+  assert.match(result.detail, /used its 60 minutes.*Stopped before milestone M2/)
   assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1'])
   assert.deepEqual(result.milestones, ['M1 passed: title M1', 'M2 pending: title M2', 'M3 pending: title M3'])
   assert.ok(!roles.includes('shipper'))
   assert.match(result.nextSteps[0], /resume/)
 })
 
-test('a budget check that cannot be made stops the roadmap instead of running past the limit', async () => {
-  const { result, workflows } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 60 } }), milestoneResponders({ recorder: budgetRecorder([null]) }))
+test('a roadmapper that reports the limit already used starts no milestone', async () => {
+  const { result, workflows } = await runRoadmap(roadmapArgs({ limits: { maxTokens: 8000 } }), milestoneResponders({ withinBudget: () => false }))
   assert.equal(result.terminationReason, 'budget_reached')
-  assert.match(result.detail, /could not be checked/)
+  assert.match(result.detail, /8000 output tokens/)
   assert.equal(workflows.length, 0)
-})
-
-test('without limits there is no budget check', async () => {
-  const { recorded } = await runRoadmap(roadmapArgs(), milestoneResponders())
-  assert.equal(budgetChecks(recorded).length, 0)
-})
-
-test('an output token limit counts this invocation and earlier attempts', async () => {
-  const b = countingBudget(1000)
-  const { result, workflows } = await runRoadmap(roadmapArgs({ limits: { maxTokens: 8000 } }), milestoneResponders(), { budget: b })
-  assert.equal(result.terminationReason, 'budget_reached')
-  assert.match(result.detail, /of its 8000 output tokens/)
-  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1'])
-  // Earlier attempts already used the budget: nothing starts.
-  const again = await runRoadmap(roadmapArgs({ limits: { maxTokens: 8000 }, tokensBefore: 9000 }), milestoneResponders(), { budget: countingBudget(1000) })
-  assert.equal(again.result.terminationReason, 'budget_reached')
-  assert.equal(again.workflows.length, 0)
 })
 
 test('a milestone that reaches the limit between its iterations pauses the roadmap with budget_reached, not milestone_failed', async () => {
   let judged = 0
   const { result } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 60 } }), milestoneResponders({
-    recorder: budgetRecorder([true, false]),
+    withinBudget: ({ role }) => role !== 'judge',
     judge: () => (++judged === 1 ? verdict('FAIL') : verdict('PASS')),
     shipper: never('shipper'),
   }))

@@ -3,6 +3,8 @@
 //
 // PreToolUse:  scripts/guard.mjs denies destructive or out-of-role actions. It never
 //              returns "allow", so the user's own permission rules always stay in charge.
+//              On StructuredOutput it screens what agents report: the run's budget
+//              (withinBudget), a builder's HEAD, planned checks and test reports.
 //              For the main session's Workflow call it replaces the small args reference that
 //              state.mjs prepare printed with the stored run context (no permission decision).
 // PostToolUse: on StructuredOutput, appends the agent's validated output to the run's
@@ -14,7 +16,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { git, mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID, isEntry } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
-import { finalizeRun, elapsedMs } from './state.mjs'
+import { finalizeRun, elapsedMs, usage, sumUsage, events } from './state.mjs'
 
 export { decide }
 
@@ -52,19 +54,42 @@ export function screenHead(out, cwd) {
   return deny(`headSha must be the HEAD of your working directory, ${head}. Submit again with that value.`)
 }
 
-// The workflow cannot read a clock, so a budget check asks a recorder whether the run is still
-// within its time limit, and only the true answer, computed here from run.json, is accepted.
-// Without a time limit every answer is true.
+// The workflow cannot read a clock or a file. With a time or token limit, every areteloop agent
+// reports withinBudget in its stamp, and only the true answer is accepted: working time from
+// run.json over all attempts, and output tokens from the usage measured from the agents'
+// transcripts (usage.jsonl). If usage is not being measured, the token limit cannot be kept, and
+// the answer is false rather than letting the run go on unchecked.
+const UNMEASURED_AFTER = 5
+
+export function budgetState(root, runId, run) {
+  const limits = run.limits || {}
+  const over = []
+  const used = []
+  if (limits.maxMinutes) {
+    const minutes = Math.floor(elapsedMs(run) / 60000)
+    ;(minutes >= limits.maxMinutes ? over : used).push(`${minutes} of ${limits.maxMinutes} minutes used`)
+  }
+  if (limits.maxTokens) {
+    const use = usage(root, runId)
+    const output = sumUsage(use).output
+    if (output >= limits.maxTokens) over.push(`${output} of ${limits.maxTokens} output tokens used`)
+    else if (!use.length && events(root, runId).length >= UNMEASURED_AFTER) over.push(`no agent's token use could be measured, so the limit of ${limits.maxTokens} output tokens cannot be kept`)
+    else used.push(`${output} of ${limits.maxTokens} output tokens used`)
+  }
+  return { within: over.length === 0, why: (over.length ? over : used).join('; ') }
+}
+
 export function screenBudget(out, cwd) {
+  const claimed = out.run && out.run.withinBudget
+  if (typeof claimed !== 'boolean') return null
   const runId = out.run.runId
   if (typeof runId !== 'string' || !SAFE_ID.test(runId)) return deny('unknown run')
   const root = mainRoot(cwd)
   const run = root && readJSON(join(runDir(root, runId), 'run.json'))
   if (!run) return deny(`run ${runId} was not found`)
-  const max = run.limits && run.limits.maxMinutes
-  const within = !max || elapsedMs(run) < max * 60000
-  if (out.withinTime === within) return null
-  return deny(`withinTime is ${within} for this run (${Math.floor(elapsedMs(run) / 60000)} of ${max} minutes used). Submit again with withinTime ${within}.`)
+  const { within, why } = budgetState(root, runId, run)
+  if (claimed === within) return null
+  return deny(`withinBudget is ${within} for this run (${why}). Submit again with withinBudget ${within}.`)
 }
 
 // Screens a plan and a test report against the guard before they are accepted. A denied
@@ -75,7 +100,8 @@ export function screenOutput(input) {
   const role = String(input.agent_type || '')
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
-  if (role === 'areteloop:recorder' && out.run && out.run.phase === 'budget') return screenBudget(out, cwd)
+  const budget = screenBudget(out, cwd)
+  if (budget) return budget
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
