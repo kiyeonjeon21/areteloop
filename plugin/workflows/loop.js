@@ -126,6 +126,13 @@ const PLAN = obj({
   testStrategy: str,
   risks: strs,
 })
+// Commands whose output a reviewer or the judge should read, such as a diff stat. They are not
+// checks: they exit 0 whatever they show, so they prove nothing on their own (issue #46).
+PLAN.properties.readFirst = {
+  type: 'array',
+  description: 'commands whose output the reviewer and judge should read, such as `git diff --stat <base> HEAD -- <file>`; not checks, because they cannot fail',
+  items: obj({ name: str, command: str, why: { type: 'string', description: 'what to look for in the output' } }),
+}
 PLAN.properties.contextNotes = { type: 'string', description: 'what a builder needs to know before editing, so it does not have to explore: the conventions, the key files and how the code under change fits; a few lines' }
 
 // The light path's first step: specification, plan and a size judgement in one call.
@@ -310,6 +317,8 @@ const S = {
   light: A.light === true,
   withinBudget: true,
   mergedChecks: [],
+  // Names of planned checks that could not fail, moved to plan.readFirst.
+  readOnlyChecks: [],
 }
 
 for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) noteDuration(c.name, c.durationSeconds, true)
@@ -355,7 +364,7 @@ async function main() {
   if (ONLY === 'define') return single('define')
 
   if (!S.plan) S.plan = await makePlan()
-  S.plan.checks = withCarriedChecks(S.plan.checks)
+  S.plan = settleChecks(S.plan)
   if (ONLY === 'plan' || MODE === 'plan') return report('planned', 'plan_only', 'Plan-only mode: no files were changed.')
 
   requireChecks()
@@ -576,8 +585,7 @@ async function makePlan(feedback) {
   const plan = await call('planner', 'Plan', S.iteration, prompt, PLAN)
   const issue = planIssue(plan)
   if (issue) throw halt('invalid_plan', issue)
-  plan.checks = withCarriedChecks(plan.checks)
-  return plan
+  return settleChecks(plan)
 }
 
 async function build(tasks, it, allowParallel) {
@@ -744,12 +752,18 @@ async function review(it) {
     S.spec ? section('Specification', json(S.spec)) : 'No specification was given: review the changes on their own merits.',
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks })) : '',
     S.lastTest ? section('Latest verification evidence', json(testSummary(S.lastTest))) : '',
+    readFirstSection(),
     S.reviewed && S.reviewed.head !== S.head ? section('Your previous review', `You reviewed this work at ${S.reviewed.head} and found the findings below. Start with what changed since then (\`git diff ${S.reviewed.head}..HEAD\`): check that each finding is fixed and that the fix broke nothing. Review the rest of the diff again only where those changes touch it.\n${json(S.reviewed.findings.map(f => ({ id: f.id, severity: f.severity, file: f.file, line: f.line, recommendation: f.recommendation })))}`) : '',
   ].join('\n')
   const r = await call('reviewer', 'Review', it, prompt, REVIEW, { label: `review #${it}` })
   S.lastReview = r
   S.reviewed = { head: S.head, findings: r.findings }
   return r
+}
+
+function readFirstSection() {
+  const list = S.plan && Array.isArray(S.plan.readFirst) ? S.plan.readFirst : []
+  return list.length ? section('Read these outputs yourself', `The planner asked for them to be read. They are not verification: each exits 0 whatever it shows, so decide from the output.\n${json(list)}`) : ''
 }
 
 async function simplifyAndVerify(it) {
@@ -789,6 +803,7 @@ async function judgeRun(it) {
     section('Verification evidence (commands and exit codes)', json(testSummary(S.lastTest))),
     S.baseline ? section('Baseline before any change', json(testSummary(S.baseline))) : '',
     S.lastReview ? section('Independent review findings', json(S.lastReview.findings)) : '',
+    readFirstSection(),
     S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.` : '',
     S.judged && S.judged.head !== S.head ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
   ].join('\n')
@@ -1175,6 +1190,34 @@ function markDone(reported, tasks) {
   for (const id of reported) if (allowed.has(id) && !S.completedTaskIds.includes(id)) S.completedTaskIds.push(id)
 }
 
+// The plan's checks with earlier milestones' carried in, duplicates merged, composites expanded, and
+// commands that cannot fail moved to the material the reviewer and judge read.
+function settleChecks(plan) {
+  const readFirst = Array.isArray(plan.readFirst) ? plan.readFirst.slice() : []
+  const checks = []
+  for (const c of withCarriedChecks(plan.checks)) {
+    if (!cannotFail(c.command)) { checks.push(c); continue }
+    if (!readFirst.some(r => sameCommand(r.command, c.command))) readFirst.push({ name: c.name, command: c.command, why: 'planned as a check, but this command exits 0 whatever it shows' })
+    if (!S.readOnlyChecks.includes(c.name)) {
+      S.readOnlyChecks.push(c.name)
+      log(`check "${c.name}" cannot fail (\`${c.command}\` exits 0 whatever it shows); the reviewer and judge read its output instead`)
+    }
+  }
+  return Object.assign({}, plan, { checks, readFirst })
+}
+
+// A command that exits 0 whatever it finds proves nothing as a check. Only a single, plain command is
+// judged; anything combined with another command, a pipe or a test is left alone.
+function cannotFail(command) {
+  const c = normCommand(command)
+  if (!c || /&&|\|\||\||;|`|\$\(/.test(c)) return false
+  const [program, sub] = c.split(' ')
+  if (['cat', 'ls', 'echo', 'printf', 'head', 'tail', 'wc', 'pwd', 'true'].includes(program)) return true
+  if (program !== 'git') return false
+  if (sub === 'diff') return !/(^| )(--quiet|--exit-code|--check)( |=|$)/.test(c)
+  return ['log', 'show', 'status', 'shortlog'].includes(sub)
+}
+
 // Earlier milestones' required checks stay required, so a later milestone cannot break them.
 // A check with the same name or the same command as an earlier one is the same check: it runs
 // once, under the earlier name, required if either copy was, with the longer time limit.
@@ -1316,7 +1359,7 @@ async function reviseChecks(bad, why, it) {
   ].join('\n')
   const out = await call('planner', 'Plan', it, prompt, REVISED_CHECKS, { label: 'revise checks' })
   const before = new Map(S.plan.checks.map(c => [c.name, c.command]))
-  S.plan = Object.assign({}, S.plan, { checks: withCarriedChecks(out.checks) })
+  S.plan = settleChecks(Object.assign({}, S.plan, { checks: out.checks }))
   requireChecks()
   const changed = S.plan.checks.filter(c => before.get(c.name) !== c.command).map(c => c.name)
   if (S.baseline) S.baseline = Object.assign({}, S.baseline, { checks: S.baseline.checks.filter(c => !changed.includes(c.name)) })
@@ -1450,7 +1493,8 @@ function summarize() {
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     mergedChecks: S.mergedChecks,
-    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
+    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
+    readOnlyChecks: S.readOnlyChecks,
     // A slow check that failed and then passed on its own: passed, but worth a look.
     flaky: t ? t.checks.filter(c => c.status === 'passed' && c.attempts > 1).map(c => `${c.name}: failed once, then passed when run on its own`) : [],
     findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],

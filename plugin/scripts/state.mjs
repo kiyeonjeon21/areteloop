@@ -783,6 +783,24 @@ function latestPlan(evs) {
   return revision ? { ...plan, checks: revision.output.checks } : plan
 }
 
+// The latest pass of the checks. A check that ran past its time limit runs again on its own in the
+// same iteration, so the pass is every tester output of that iteration, the later result winning.
+// Checks the plan made optional are marked, so they are not read as verified constraints (issue #46).
+function latestVerification(evs, last) {
+  const same = e => e.role === 'tester' && e.phase === last.phase && e.iteration === last.iteration && e.milestone === last.milestone
+  const checks = []
+  for (const e of evs.filter(same)) {
+    for (const c of (e.output && e.output.checks) || []) {
+      const at = checks.findIndex(x => x.name === c.name)
+      if (at < 0) checks.push(c)
+      else checks[at] = c
+    }
+  }
+  const plan = latestPlan(evs.filter(e => e.milestone === last.milestone))
+  const optional = new Set(plan && Array.isArray(plan.checks) ? plan.checks.filter(c => c.required === false).map(c => c.name) : [])
+  return Object.assign({}, last.output, { checks: checks.map(c => optional.has(c.name) ? Object.assign({}, c, { optional: true }) : c) })
+}
+
 // Events after the latest plan; task ids restart with every plan, so older ones do not count.
 // A revision of the checks keeps the plan's tasks, so it does not restart them.
 function afterLastPlan(evs) {
@@ -998,7 +1016,7 @@ export function statusData(runId, cwd) {
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
   const lastEvent = ev[ev.length - 1] || null
   const lastTestEvent = [...ev].reverse().find(e => e.role === 'tester')
-  const lastTest = lastTestEvent
+  const lastTest = lastTestEvent ? { output: latestVerification(ev, lastTestEvent) } : null
   const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
   const durationMs = run.history.reduce((s, h) => s + (h.durationMs || 0), 0)
   const attempt = run.history[run.history.length - 1]
@@ -1133,7 +1151,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.lastTest) {
     const at = d.lastTestAt
     lines.push(`Latest verification (${at.milestone ? `milestone ${at.milestone}, ` : ''}${at.phase === 'baseline' ? 'baseline before changes' : `${at.phase}, iteration ${at.iteration}`}):`)
-    for (const c of d.lastTest.checks) lines.push(`  ${c.status.padEnd(6)} exit ${String(c.exitCode).padEnd(3)} ${c.name}: ${c.command}`)
+    for (const c of d.lastTest.checks) lines.push(`  ${c.status.padEnd(6)} exit ${String(c.exitCode).padEnd(3)} ${c.name}${c.optional ? ' (optional)' : ''}: ${c.command}`)
   }
   if (d.verdicts.length) lines.push(`Judge verdicts: ${d.verdicts.map(v => `${v.milestone ? `${v.milestone} ` : ''}#${v.iteration} ${v.verdict}`).join(', ')}`)
   if (result) {
@@ -1149,7 +1167,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
       list('Required checks:', sum.checks)
     }
     list('Questions:', sum.questions)
-    list('Checks that ran once because another check had the same command:', sum.mergedChecks)
+    list('Checks that ran once because another check ran the same thing:', sum.mergedChecks)
+    list('Planned checks that cannot fail, given to the reviewer and judge to read instead:', sum.readOnlyChecks)
     list('Review findings:', sum.findings)
     if (sum.verdict) lines.push(`Judge: ${sum.verdict.split('\n')[0].slice(0, 300)}`)
     if (result.preexistingFailures && result.preexistingFailures.length) {

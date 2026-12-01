@@ -1022,6 +1022,48 @@ test('a part of a required composite becomes required', async () => {
   assert.match(prompt, /"name": "all: test:world",\s*"command": "pnpm test:world"/)
 })
 
+test('a planned check that cannot fail is not run as verification: the reviewer and judge read its output instead', async () => {
+  // Issue #46: "passed: main.ts did not grow (read the stat)" was `git diff --stat`, which always exits 0.
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: plan({
+      checks: [
+        { name: 'test', command: 'npm test', kind: 'test', required: true },
+        { name: 'main.ts did not grow', command: 'git diff --stat 035e264 HEAD -- src/client/main.ts', kind: 'other', required: true },
+        { name: 'main.ts unchanged', command: 'git diff --quiet 035e264 HEAD -- src/client/main.ts', kind: 'other', required: true },
+        { name: 'whitespace', command: 'git diff --check 035e264 HEAD', kind: 'lint', required: false },
+        { name: 'size', command: 'git diff --numstat 035e264 HEAD | wc -l', kind: 'other', required: false },
+        { name: 'log', command: 'git log --oneline -1', kind: 'other', required: false },
+        { name: 'readme', command: 'cat README.md', kind: 'other', required: false },
+      ],
+      readFirst: [{ name: 'routes', command: 'git diff --stat 035e264 HEAD -- src/routes', why: 'only route files change' }],
+    }),
+    tester: testerEcho,
+  }))
+  assert.equal(result.status, 'ready')
+  const test1 = calls.find(c => c.label === 'test #1').prompt
+  const ran = [...test1.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+  assert.deepEqual(ran, ['test', 'main.ts unchanged', 'whitespace', 'size'])
+  for (const role of ['reviewer', 'judge']) {
+    const material = calls.find(c => c.role === role).prompt.split('## Read these outputs yourself')[1]
+    assert.ok(material, role)
+    for (const n of ['routes', 'main.ts did not grow', 'log', 'readme']) assert.match(material, new RegExp(`"name": "${n}"`))
+    assert.match(material, /exits 0 whatever it shows/)
+  }
+  assert.deepEqual(result.summary.readOnlyChecks, ['main.ts did not grow', 'log', 'readme'])
+  assert.ok(!result.requiredChecks.some(c => c.name === 'main.ts did not grow'), 'never carried to a later milestone as a check')
+  // Optional checks say so in the report.
+  assert.ok(result.summary.verification.includes('passed (exit 0) whitespace (optional)'))
+  assert.ok(result.summary.verification.includes('passed (exit 0) test'))
+})
+
+test('a plan whose only required check cannot fail stops with no_verification_command', async () => {
+  const { result } = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [{ name: 'diff', command: 'git diff', kind: 'other', required: true }, { name: 'lint', command: 'npm run lint', kind: 'lint', required: false }] }),
+    tester: never('tester'),
+  }))
+  assert.equal(result.terminationReason, 'no_verification_command')
+})
+
 // ---------------------------------------------------------------------------
 // What verification costs (issue #37)
 // ---------------------------------------------------------------------------

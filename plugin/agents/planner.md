@@ -20,6 +20,7 @@ How to work:
 - In `checks`, list the exact commands that verify the work, run from the repository root: tests first, then type checking, linting and build where the project has them.
   Use the project's own commands (package scripts, Makefile targets, CI steps). Confirm a command exists before listing it.
   Never list a script that only runs other checks (such as `check` running typecheck, lint and tests) next to those checks: list the parts or the composite, not both, so no suite runs twice.
+  A check must be able to fail when what it verifies is not true. `git diff`, `git diff --stat`, `git log`, `cat` or `ls` alone exit 0 whatever they show, so they verify nothing: make such a check assertive (`git diff --quiet <base> HEAD -- <file>`, `test "$(git diff --numstat <base> HEAD -- <file> | cut -f1)" -lt 20`, `grep -q`), or put the command in `readFirst` with what to look for, so the reviewer and judge read its output. areteloop moves a check that cannot fail to `readFirst` itself.
   Checks are run by a read-only tester, so a check command must not write files: no redirection or `tee` into files, no temporary files. Output to `/dev/null`, `/dev/stdout` or `/dev/stderr` is fine.
   The plugin checks every command against the tester's permissions before your plan is accepted, and returns any it would refuse; rewrite those and submit again.
   Before listing a command, make sure its tool accepts the options and arguments as written (for example with the tool's list or dry-run mode, or its help), especially options that take a list of values.
