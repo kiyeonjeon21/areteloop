@@ -66,6 +66,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |
+| `--init-commit` | off | `run` and `roadmap` in a directory without commits: create the first commit without asking, after the same safety checks. For unattended runs. |
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 | `--max-minutes N` | none | Stop when the run has worked this many minutes, counted over all its attempts (1-2880). |
@@ -219,6 +220,17 @@ claude -p --permission-mode acceptEdits --allowedTools "Bash(npm test:*)" \
 `claude -p` waits for idle background work for 10 minutes by default; raise `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` for long runs.
 The skill grants itself its own state script and the `areteloop:loop` workflow; your agents still need permission for the commands they run.
 To start areteloop from a plain request in `-p`, also allow the skill, for example `Skill(areteloop:run)`.
+
+A new project has no commits, and in `-p` there is no one to answer the question about the first commit, so pass `--init-commit`:
+
+```sh
+mkdir mdtoc && cd mdtoc && git init      # or an existing directory without commits
+claude -p --allowedTools "Skill(areteloop:roadmap)" \
+  '/areteloop:roadmap --auto --init-commit --max-minutes 40 Build a small zero-dependency Node.js CLI called mdtoc ...'
+```
+
+`--init-commit` runs `git init` if needed and commits the directory's files as they are, after the same checks as the interactive offer: it refuses the home directory and the filesystem root, and any secret files (`.env`, keys, credentials) or dependency folders such as `node_modules/`.
+It never applies to a repository that already has commits.
 
 ## Reading results
 
