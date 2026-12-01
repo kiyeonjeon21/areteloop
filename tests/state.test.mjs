@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -805,8 +805,9 @@ test('tokens of earlier attempts reach the next one, and status reports time, to
     assert.deepEqual(d.milestones.map(m => [m.id, m.minutes, m.agents, m.tokens]), [['M1', 12, 2, 120000], ['M2', null, null, null]])
     const text = status(a.runId, r.dir)
     assert.match(text, /^Time working: \d+ min of 120, across 2 attempt\(s\)$/m)
-    assert.match(text, /^Output tokens recorded: 160k of 1\.0m/m)
-    assert.match(text, /M1 +passed +one +\(12 min, 2 agent outputs, 120k output tokens\)/)
+    assert.match(text, /^Output token limit: 160k of 1\.0m used/m)
+    assert.match(text, /^Tokens: not measured for this run/m)
+    assert.match(text, /M1 +passed +one +\(12 min working, 2 agent outputs, 120k output tokens \(runtime count\)\)/)
     // The estimate for a new roadmap in this repository comes from that passed milestone.
     finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)
     process.chdir(r.dir)
@@ -962,5 +963,50 @@ test('a run starts with what passed runs in this repository took, by path, and n
     const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '--light Add y', encoding: 'utf8', env }))
     assert.equal(out.path, 'light')
     assert.match(out.estimate, /light path, 2 run\(s\)/)
+  } finally { r.cleanup() }
+})
+
+test('a milestone\'s minutes count only working time, and tokens come from the agents\' transcripts', () => {
+  // Issue #34: M3 showed 270 min although 4 hours of it was the run waiting for a resume, and the
+  // token total disagreed with the milestone lines by about 37x.
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    const t = m => new Date(Date.UTC(2026, 11, 1, 20, 0) + m * 60000).toISOString()
+    const path = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    const run = JSON.parse(readFileSync(path, 'utf8'))
+    // Worked 20 minutes, stopped for 240, resumed and worked 10 more.
+    run.history = [
+      { phase: 'roadmap', startedAt: t(0), endedAt: t(20), durationMs: 20 * 60000, status: 'stopped', terminationReason: 'needs_clarification' },
+      { phase: 'resume', startedAt: t(260), endedAt: t(270), durationMs: 10 * 60000, status: 'ready', terminationReason: 'quality_gate_passed' },
+    ]
+    run.status = 'ready'
+    writeFileSync(path, JSON.stringify(run))
+    addEvent(r.dir, a.runId, { at: t(1), role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }] } })
+    addEvent(r.dir, a.runId, { at: t(5), role: 'definer', phase: 'define', iteration: 0, milestone: 'M1', output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { at: t(19), role: 'judge', phase: 'judge', iteration: 1, milestone: 'M1', output: { verdict: 'BLOCKED' } })
+    addEvent(r.dir, a.runId, { at: t(268), role: 'judge', phase: 'judge', iteration: 1, milestone: 'M1', output: { verdict: 'PASS' } })
+    addEvent(r.dir, a.runId, { at: t(269), role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [], tokens: 9, tokensSpent: 10800000 } } })
+    const use = (role, milestone, output, input, commands = []) => appendFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'usage.jsonl'),
+      JSON.stringify({ at: t(1), role, agentId: 'x', phase: 'p', iteration: 1, milestone, turns: 3, tokens: { input: 10, output, cacheRead: input, cacheWrite: 1000 }, commands }) + '\n')
+    use('roadmapper', null, 5000, 100000)
+    use('builder', 'M1', 20000, 2000000, [{ command: 'pnpm  test:e2e', seconds: 1200 }, { command: 'pnpm tsc', seconds: 30 }])
+    use('tester', 'M1', 3000, 300000, [{ command: 'pnpm test:e2e', seconds: 1260 }])
+    use('judge', 'M1', 4000, 500000, [{ command: 'pnpm test:e2e', seconds: 1140 }])
+    assert.equal(activeMs(run, t(5), t(269)) / 60000, 24)
+    const d = statusData(a.runId, r.dir)
+    assert.deepEqual(d.milestones.map(m => [m.minutes, m.wallMinutes, m.tokens, m.measured]), [[24, 264, 27000, true]])
+    assert.equal(d.usage.total.output, 32000)
+    const text = status(a.runId, r.dir)
+    assert.match(text, /M1 +passed +one +\(24 min working of 264 elapsed, 3 agent outputs, 27k output and 2\.8m input tokens\)/)
+    assert.match(text, /^Tokens, from 4 agent transcript\(s\): 32k output, 2\.9m input \(2\.9m cache read, 4k cache write, 40 uncached\)$/m)
+    assert.match(text, /^  builder +1 agent\(s\), 3 turn\(s\), 20k output, 2\.0m input$/m)
+    // The same suite, however it was spaced, is one line with its runs by role.
+    assert.match(text, /^ +60 min +3 run\(s\) +pnpm test:e2e +\(builder 1, tester 1, judge 1\)$/m)
+    assert.doesNotMatch(text, /pnpm tsc/, 'commands under a minute are not listed')
+    assert.doesNotMatch(text, /10\.8m|not measured/)
   } finally { r.cleanup() }
 })

@@ -1,9 +1,14 @@
 {
-  "description": "areteloop: permission guard and evidence recorder for areteloop's own subagents, and run context for its workflows",
+  "description": "areteloop: permission guard, evidence and usage recorder for areteloop's own subagents, and run context for its workflows",
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Workflow|StructuredOutput",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs\"", "timeout": 20 }]
+      }
+    ],
+    "SubagentStop": [
+      {
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs\"", "timeout": 20 }]
       }
     ],
