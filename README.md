@@ -149,7 +149,7 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-12-01:
 
-- Deterministic tests (`npm test`, 215 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- Deterministic tests (`npm test`, 241 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
@@ -182,6 +182,8 @@ With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-12-01:
 | 22 | 0.5.0 dev | A change whose project has a 70-second end-to-end suite | The suite ran once, by the tester. The builder and judge never started it, so the guard had nothing to refuse. Status listed it under the commands that took the most time ($1.79). |
 | 23 | 0.5.0 dev | Roadmap with `--auto` for template-generated taglines, in a project whose notes said template taglines had flopped | The roadmapper cited that note as the riskiest assumption and made M1 a sample generator with a checkpoint. M1 passed, and the run stopped with `needs_review`, showing the command to print the taglines and the question ($2.01). |
 | 24 | 0.5.0 dev | `/areteloop:resume` with an answer to run 23's checkpoint (reword the template, drop the HTML page) | The roadmapper kept M1 first, added a rewording milestone, and dropped the HTML page. The rewording passed and stopped at its own checkpoint, since new copy also needs a person to read it ($2.18). |
+| 25 | 0.6.0 dev | Two-milestone roadmap with `--auto --until M1`, in a project whose `check` script runs lint and tests and whose integration suite takes 320 s | The planner wrote assertive constraint checks (`test -z "$(git diff --name-only ...)"`), put a plain `git diff` and `git status` in `readFirst`, did not list `check` next to its parts, and marked the suite slow with a 600 s limit. M1 passed, and the roadmap stopped with `stopped_after_milestone`, M2 pending ($2.21, 17 min). It also exposed two gaps, now fixed: the tester reported 1 s for the 320 s suite, and the judge re-ran it as `time npm run ...; echo`, which the slow-check rule missed. |
+| 26 | 0.6.0 dev | The same project with a 70 s suite, after those fixes | The hook timed each of the tester's Bash calls and measured the suite at 70 s; the tester reported 70, and the judge did not run the suite. Passed on the light path ($0.84, 186 s). |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12 and 13, where commit messages were checked, no commit carried a co-author trailer.

@@ -1,6 +1,6 @@
 {
   "name": "areteloop",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Development scripts for the areteloop Claude Code plugin. The plugin has no runtime dependencies.",
   "license": "MIT",
