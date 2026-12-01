@@ -390,3 +390,13 @@ test('a budget check is accepted only with the true answer, computed from every 
     assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', phase: 'budget' }, withinTime: true }, r.dir)))
   } finally { r.cleanup() }
 })
+
+test('the scoper\'s planned checks are screened against the tester\'s guard like the planner\'s', () => {
+  const so = output => screenOutput({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:scoper', tool_name: 'StructuredOutput', tool_input: output, cwd: '/tmp' })
+  const checks = [{ name: 'test', command: 'npm test', kind: 'test', required: true }]
+  assert.equal(so({ spec: {}, plan: { tasks: [], checks }, size: 'small', sizeReason: '' }), null)
+  const d = so({ spec: {}, plan: { tasks: [], checks: [...checks, { name: 'out', command: 'npm test > out.txt', kind: 'other', required: true }] }, size: 'small', sizeReason: '' })
+  assert.match(d.hookSpecificOutput.permissionDecisionReason, /out: `npm test > out\.txt`/)
+  // The scoper is read-only.
+  assert.ok(denied(decide({ agent_type: 'areteloop:scoper', tool_name: 'Edit', tool_input: { file_path: '/tmp/x' } })))
+})

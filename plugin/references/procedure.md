@@ -11,13 +11,13 @@ When the user typed the slash command, ARGUMENTS are theirs: skip this step.
 When you started this skill yourself because the user asked for areteloop in their own words:
 
 - Build ARGUMENTS from what the user said and what was settled earlier in this conversation. Do not add features they did not ask for.
-- Put flags first, before the requirement, and add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, `--auto` (roadmap) only when they asked you to carry on to the end without stopping, and `--max-minutes N` or `--max-tokens N` only when they gave a time or usage limit ("within two hours" is `--max-minutes 120`).
+- Put flags first, before the requirement, and add only the flags their words call for. `--light` only when they asked for a quick or light run, `--full` only when they asked for the full process. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, `--auto` (roadmap) only when they asked you to carry on to the end without stopping, and `--max-minutes N` or `--max-tokens N` only when they gave a time or usage limit ("within two hours" is `--max-minutes 120`).
 - Before preparing the run, tell the user in one line which command you are starting (`/areteloop:run` or `/areteloop:roadmap`), with which requirement and mode. Do not ask for confirmation: they already asked for areteloop. Every confirmation the steps below require still applies.
 
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
-Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--max-minutes N`, `--max-tokens N` (for example `2m`), `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
+Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--light` or `--full` (run), `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--max-minutes N`, `--max-tokens N` (for example `2m`), `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
 Flags are read only at the start and the end; the text between them is kept exactly, so options mentioned in a requirement or an answer stay text.
 For resume, that text is the user's answers to earlier questions.
 
@@ -62,6 +62,7 @@ node <STATE> note <runId> workflowRunId=<the Workflow run id>
 
 Tell the user in one line that the run started, with its run id, that `/workflows` shows live progress and `/areteloop:status` the recorded steps.
 If the output has `budget`, name the limits in that line: the run stops at the next milestone (or iteration) after reaching one, and resume continues it.
+If it has `estimate`, add it as one more line, as given.
 Name a run branch only if the output has `runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
 ## 5. Finish

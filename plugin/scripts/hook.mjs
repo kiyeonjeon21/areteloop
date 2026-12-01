@@ -64,10 +64,12 @@ export function screenOutput(input) {
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
   if (role === 'areteloop:recorder' && out.run && out.run.phase === 'budget') return screenBudget(out, cwd)
-  if (!Array.isArray(out.checks)) return null
+  // The light path's scoper plans checks too, inside its plan.
+  const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
+  if (!Array.isArray(planned)) return null
   const bad = []
-  if (role === 'areteloop:planner') {
-    for (const c of out.checks) {
+  if (role === 'areteloop:planner' || role === 'areteloop:scoper') {
+    for (const c of planned) {
       if (!c || typeof c.command !== 'string') continue
       const d = asTester(c.command, cwd)
       if (isDenied(d)) bad.push(`- ${c.name}: \`${c.command}\`: ${d.hookSpecificOutput.permissionDecisionReason}`)

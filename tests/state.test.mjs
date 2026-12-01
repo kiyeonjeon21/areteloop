@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -870,5 +870,47 @@ test('resume counts the lanes a group integration merged, and not the one that c
     // An integration recorded by an earlier version still counts.
     addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { taskIds: ['T3'], merged: true, conflict: false } })
     assert.deepEqual(prepare({ phase: 'resume' }, r.dir).completedTaskIds.sort(), ['T1', 'T3'])
+  } finally { r.cleanup() }
+})
+
+test('--light and --full set the path, which is stored with the run and restored on resume with the scoper\'s evidence', () => {
+  assert.equal(parseUserArgs('all', '--light Add x').flags.path, 'light')
+  assert.equal(parseUserArgs('all', 'Add x --full').flags.path, 'full')
+  assert.throws(() => parseUserArgs('all', '--light --full x'), /not both/)
+  const r = tempRepo()
+  try {
+    const a = prepare(parseUserArgs('all', '--light Add sum'), r.dir)
+    assert.equal(a.path, 'light')
+    addEvent(r.dir, a.runId, { role: 'scoper', phase: 'define', iteration: 0, output: { spec: { blockingQuestions: [], acceptanceCriteria: [] }, plan: { tasks: [{ id: 'T1' }], checks: [{ name: 'test', command: 'npm test' }] }, size: 'small', sizeReason: '' } })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.light, true)
+    assert.deepEqual(res.plan.tasks.map(t => t.id), ['T1'])
+    assert.deepEqual(res.completedTaskIds, ['T1'])
+    assert.equal(res.path, 'light')
+  } finally { r.cleanup() }
+})
+
+test('a run starts with what passed runs in this repository took, by path, and nothing when there are none', () => {
+  const r = tempRepo()
+  try {
+    const first = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: 'Add x', encoding: 'utf8', env }))
+    assert.equal(first.estimate, undefined)
+    const done = (path, minutes, agents, tokens) => {
+      const a = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+      finish(a.runId, { status: 'ready', terminationReason: 'quality_gate_passed', gatePassed: true, path, agentCalls: agents, tokensSpent: tokens }, r.dir)
+      const p = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+      const run = JSON.parse(readFileSync(p, 'utf8'))
+      run.history[0].durationMs = minutes * 60000
+      writeFileSync(p, JSON.stringify(run))
+    }
+    done('light', 3, 7, 20000)
+    done('light', 5, 9, 30000)
+    done('full', 12, 16, 90000)
+    assert.equal(runEstimate(r.dir), 'Passed runs in this repository before: light path, 2 run(s): 3 to 5 min, 7 to 9 agent calls, 20000 to 30000 output tokens; full path, 1 run(s): 12 min, 16 agent calls, 90000 output tokens.')
+    const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '--light Add y', encoding: 'utf8', env }))
+    assert.equal(out.path, 'light')
+    assert.match(out.estimate, /light path, 2 run\(s\)/)
   } finally { r.cleanup() }
 })

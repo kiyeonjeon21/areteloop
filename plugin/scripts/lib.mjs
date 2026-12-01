@@ -7,7 +7,8 @@ import { homedir } from 'node:os'
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
-export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper']
+export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper', 'scoper']
+export const PATHS = ['auto', 'light', 'full']
 export const MODES = ['plan', 'local', 'pr']
 export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 // Paths areteloop itself creates in the working tree; they never count as user changes.
@@ -184,7 +185,8 @@ export function configPaths(root) {
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
   if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
   if (c.limits !== undefined) {
@@ -204,7 +206,7 @@ export function validateConfig(c, source) {
 }
 
 export function loadConfig(root, flags = {}) {
-  const merged = { mode: 'local', limits: {}, models: {}, allowCoAuthorTrailer: false }
+  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false }
   const errors = []
   const sources = []
   for (const path of configPaths(root)) {
@@ -214,6 +216,7 @@ export function loadConfig(root, flags = {}) {
     if (errs.length) { errors.push(...errs); continue }
     sources.push(path)
     if (c.mode) merged.mode = c.mode
+    if (c.path) merged.path = c.path
     if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
     Object.assign(merged.limits, c.limits || {})
     Object.assign(merged.models, c.models || {})
@@ -222,6 +225,7 @@ export function loadConfig(root, flags = {}) {
   if (errs.length) errors.push(...errs)
   else {
     if (flags.mode) merged.mode = flags.mode
+    if (flags.path) merged.path = flags.path
     Object.assign(merged.limits, flags.limits || {})
     Object.assign(merged.models, flags.models || {})
   }

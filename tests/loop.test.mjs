@@ -723,3 +723,57 @@ test('three substantial lanes cost one integration call, and a conflict rebuilds
   assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
   assert.ok(result.trace.some(t => t.event === 'worktree_conflict' && t.tasks.join() === 'T2'))
 })
+
+// ---------------------------------------------------------------------------
+// The light path for small requirements (issue #23)
+// ---------------------------------------------------------------------------
+
+const scoped = (over = {}) => ({ spec: spec(), plan: plan({ tasks: [task('T1', ['src/sum.js', 'test/sum.test.js'], [], 'small')] }), size: 'small', sizeReason: 'one function and its test', ...over })
+const auto = (over = {}) => baseArgs({ path: 'auto', ...over })
+
+test('small work takes the light path: one call for spec and plan, one build, no simplify, the same review and judge', async () => {
+  const { result, roles, calls } = await runLoop(auto(), happy({ scoper: scoped(), definer: never('definer'), planner: never('planner'), simplifier: never('simplifier') }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.path, 'light')
+  assert.deepEqual(roles, ['scoper', 'tester', 'builder', 'tester', 'reviewer', 'judge', 'shipper'])
+  assert.equal(calls[0].label, 'scope')
+})
+
+test('larger work goes to the full path, and the scoper\'s draft is not used', async () => {
+  const many = scoped({ plan: plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js'])] }) })
+  for (const sc of [scoped({ size: 'larger', sizeReason: 'a new subsystem' }), many, scoped({ plan: plan({ tasks: [task('T1', Array.from({ length: 9 }, (_, i) => `src/f${i}.js`))] }) })]) {
+    const { result, roles } = await runLoop(auto(), happy({ scoper: sc }))
+    assert.equal(result.path, 'full')
+    assert.deepEqual(roles.slice(0, 3), ['scoper', 'definer', 'planner'])
+    assert.ok(roles.includes('simplifier'))
+  }
+})
+
+test('--light forces the light path, and --full never asks the scoper', async () => {
+  const forced = await runLoop(auto({ path: 'light' }), happy({ scoper: scoped({ size: 'larger', sizeReason: 'two modules' }), definer: never('definer') }))
+  assert.equal(forced.result.path, 'light')
+  const full = await runLoop(baseArgs({ path: 'full' }), happy({ scoper: never('scoper') }))
+  assert.equal(full.result.path, 'full')
+})
+
+test('the light path keeps every gate condition: a blocking finding or a FAIL verdict still blocks Ship', async () => {
+  const blocked = await runLoop(auto({ limits: { maxIterations: 1 } }), happy({ scoper: scoped(), reviewer: reviewOut([finding('R1')]), shipper: never('shipper') }))
+  assert.equal(blocked.result.gatePassed, false)
+  const failed = await runLoop(auto({ limits: { maxIterations: 1 } }), happy({ scoper: scoped(), judge: verdict('FAIL'), shipper: never('shipper') }))
+  assert.equal(failed.result.gatePassed, false)
+  assert.ok(!failed.roles.includes('shipper'))
+})
+
+test('the scoper\'s questions stop the run, and milestones never take the light path', async () => {
+  const q = await runLoop(auto(), happy({ scoper: scoped({ spec: spec({ blockingQuestions: ['Which format?'] }) }) }))
+  assert.equal(q.result.terminationReason, 'needs_clarification')
+  const ms = await runLoop(auto({ milestone: { id: 'M1', title: 't', index: 0, total: 1, last: true } }), happy({ scoper: never('scoper') }))
+  assert.equal(ms.result.status, 'ready')
+})
+
+test('a light run resumed from its evidence stays light', async () => {
+  const { result, roles } = await runLoop(auto({ spec: spec(), plan: plan(), light: true }), happy({ scoper: never('scoper'), simplifier: never('simplifier') }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.path, 'light')
+  assert.ok(!roles.includes('simplifier'))
+})

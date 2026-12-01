@@ -207,6 +207,16 @@ Stating the user-facing change first, and having the judge look at it, keeps the
 
 **Rejected.** Failing a run when tests dominate the diff: a ratio is a weak, subjective signal, and the gate never lets such a signal override evidence. Exploring the product inside every run: it costs time, and only open-ended requests need it.
 
+## Small work takes a light path, with the same gate
+
+**Choice.** A single run starts with a scoper (Sonnet) that writes the specification and a plan and judges the size. When the plan is one task on at most 8 files with a required check, and the scoper says small, the run skips the separate definer and planner calls, builds once, and skips simplify. The reviewer and judge keep their models, and the gate is unchanged. `--light`, `--full` and `path` override the choice.
+
+**Why.** On three small, well-specified requirements, areteloop cost 8 to 11 times a single session and took 7 to 9 times as long, with the same hidden-test results; every run paid every stage whatever the change's size ([#23](https://github.com/kiyeonjeon21/areteloop/issues/23)).
+The same measurements showed where quality came from: a strong reviewer caught a catastrophic-backtracking regex that a Sonnet reviewer and most single sessions shipped. So the light path cuts the definer, planner, decomposition, integration and simplify calls, not review or judgement.
+The size check is in code as well as in the scoper's answer, so a scoper that misjudges a multi-task plan still sends it to the full path.
+
+**Rejected.** Cheaper models for the reviewer and judge: they are where the loop catches what a single session misses. Skipping review for small diffs: the measured defect was in a one-function change.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
