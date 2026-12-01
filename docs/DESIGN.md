@@ -284,6 +284,18 @@ A check the plan did not require is marked `(optional)` in the report and in sta
 **Rejected.** Rejecting the plan: the planner wanted the output read, which is legitimate, and the planner is now told to write an assertive check or use `readFirst`.
 Judging commands with pipes or tests: whether those can fail depends on their logic, and guessing would move real checks out of the gate.
 
+## The user chooses where a roadmap stops
+
+**Choice.** `--until <milestone>` on a roadmap or its resume stops after that milestone passes.
+`/areteloop:stop --after-milestone` marks the running roadmap in `run.json` without stopping its workflow; the milestone record after the current milestone carries the request, through the same hook-checked stamp as the budget, and the roadmap ends there with `stopped_after_milestone`.
+Both apply to one attempt: a resume clears the request and takes its own `--until`.
+
+**Why.** A user who decided to stop after M5 of six had to watch `events.jsonl` in a loop and kill the workflow by hand; M6's definer had already started, and a slower watcher would have let it build on the branch ([#47](https://github.com/kiyeonjeon21/areteloop/issues/47)).
+Checkpoints stop where the roadmapper decides, and `--max-milestones` limits the roadmap's size, not how much of it is built now.
+
+**Rejected.** Interrupting the milestone in progress: its gate is the evidence that the work so far is sound.
+Checking the request in every agent's stamp: only the boundary acts on it, and the milestone record is the one call that always runs there.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

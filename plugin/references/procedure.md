@@ -73,7 +73,7 @@ Name a run branch only if the output has `runBranch`; otherwise say that no bran
 
 When the workflow completes, the plugin has already stored its result.
 Report it to the user from the returned value, without running any command.
-When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `needs_review`, `budget_reached`, or a failed milestone), say so in the first line, with what it needs from them.
+When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `needs_review`, `budget_reached`, `stopped_after_milestone`, or a failed milestone), say so in the first line, with what it needs from them.
 Then report:
 
 - the status and termination reason, and the detail if there is one;

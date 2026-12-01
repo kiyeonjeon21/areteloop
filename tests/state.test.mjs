@@ -56,6 +56,50 @@ test('the root package.json scripts reach the workflow, bounded and redacted', (
   } finally { r.cleanup() }
 })
 
+test('--until names the milestone a roadmap stops after, at start and on resume', () => {
+  assert.equal(parseUserArgs('roadmap', 'docs/SPEC.md --auto --until M3').until, 'M3')
+  assert.equal(parseUserArgs('resume', '--until M5').until, 'M5')
+  assert.throws(() => parseUserArgs('all', '--until M3 add a flag'), /--until works with \/areteloop:roadmap/)
+  assert.throws(() => parseUserArgs('roadmap', '--until "M3; rm" spec.md'), /--until takes a milestone id/)
+  const r = tempRepo()
+  try {
+    const a = prepare(parseUserArgs('roadmap', 'Build a CLI in steps --auto --until M2'), r.dir)
+    assert.equal(a.until, 'M2')
+    finish(a.runId, { status: 'stopped', terminationReason: 'stopped_after_milestone' }, r.dir)
+    assert.equal(prepare(parseUserArgs('resume', '--until M3'), r.dir).until, 'M3')
+    finish(a.runId, { status: 'stopped', terminationReason: 'stopped_after_milestone' }, r.dir)
+    assert.equal(prepare(parseUserArgs('resume', ''), r.dir).until, undefined, 'each attempt chooses its own stop')
+    const plain = tempRepo()
+    try {
+      const b = prepare({ phase: 'all', requirement: 'x' }, plain.dir)
+      finish(b.runId, { status: 'stopped', terminationReason: 'max_iterations' }, plain.dir)
+      assert.throws(() => prepare(parseUserArgs('resume', '--until M2'), plain.dir), /only when resuming a roadmap/)
+    } finally { plain.cleanup() }
+  } finally { r.cleanup() }
+})
+
+test('stop --after-milestone leaves a roadmap running with a request that status shows and resume clears', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare(parseUserArgs('roadmap', 'Build a CLI in steps --auto'), r.dir)
+    const out = execFileSync('node', [STATE, 'stop'], { cwd: r.dir, input: '--after-milestone\n', encoding: 'utf8' })
+    assert.match(out, /will stop after the milestone in progress passes or fails its quality gate/)
+    const run = () => JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json'), 'utf8'))
+    assert.equal(run().status, 'running')
+    assert.equal(run().stopAfterMilestone, true)
+    assert.match(status(a.runId, r.dir), /^Stop requested: the roadmap ends after the milestone in progress\.$/m)
+    assert.throws(() => execFileSync('node', [STATE, 'stop'], { cwd: r.dir, input: '--now\n', encoding: 'utf8', stdio: 'pipe' }), /Unknown option --now/)
+    finish(a.runId, { status: 'stopped', terminationReason: 'stopped_after_milestone' }, r.dir)
+    prepare(parseUserArgs('resume', ''), r.dir)
+    assert.equal(run().stopAfterMilestone, undefined)
+    const plain = tempRepo()
+    try {
+      prepare({ phase: 'all', requirement: 'x' }, plain.dir)
+      assert.throws(() => stop(undefined, plain.dir, { afterMilestone: true }), /not a roadmap/)
+    } finally { plain.cleanup() }
+  } finally { r.cleanup() }
+})
+
 test('a dirty working tree is refused and left untouched', () => {
   const r = tempRepo()
   try {

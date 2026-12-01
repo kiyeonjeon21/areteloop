@@ -143,6 +143,11 @@ async function main() {
 
   phase('Milestones')
   const ms = S.roadmap.milestones
+  if (A.until !== undefined) {
+    const at = ms.findIndex(m => m.id === A.until)
+    if (at < 0) throw halt('unknown_milestone', `--until ${A.until} names no milestone of this roadmap (${ms.map(m => m.id).join(', ')}). Nothing was built.`)
+    if (ms.slice(0, at + 1).every(m => S.passed.has(m.id))) return report('stopped', 'stopped_after_milestone', `Milestone ${A.until} has already passed; nothing was built. /areteloop:resume without --until builds the rest.`)
+  }
   for (let i = 0; i < ms.length; i++) {
     const m = ms[i]
     if (S.passed.has(m.id)) continue
@@ -155,7 +160,7 @@ async function main() {
     if (BUDGETED && res && typeof res.withinBudget === 'boolean') S.withinBudget = res.withinBudget
     const stat = { id: m.id, tokens: tokensSpent() - tokensAtStart, agentCalls: res && Number.isInteger(res.agentCalls) ? res.agentCalls : 0, iterations: res && Number.isInteger(res.iterations) ? res.iterations : 0 }
     S.stats.push(stat)
-    await recordMilestone(m, res, stat)
+    const stopRequested = await recordMilestone(m, res, stat)
     if (res && res.terminationReason === 'budget_reached') {
       throw halt('budget_reached', `Milestone ${m.id} paused at the budget: ${res.detail} The milestones that passed are kept, and resume continues this one from its evidence.`)
     }
@@ -167,14 +172,19 @@ async function main() {
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
-    // A person looks at what a checkpoint milestone produced before the rest is built, even with
-    // --auto: when tests cannot judge the output, building on an unusable one wastes the run (issue #32).
-    if (m.checkpoint && m.checkpoint.needed && i < ms.length - 1) {
-      S.checkpoint = m
-      return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. Before the remaining ${ms.length - i - 1} milestone(s) are built, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
-    }
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
+    const rest = ms.length - i - 1
+    // A person looks at what a checkpoint milestone produced before the rest is built, even with
+    // --auto: when tests cannot judge the output, building on an unusable one wastes the run (issue #32).
+    if (m.checkpoint && m.checkpoint.needed && rest) {
+      S.checkpoint = m
+      return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. Before the remaining ${rest} milestone(s) are built, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
+    }
+    // The user chose where this attempt ends: --until, or /areteloop:stop --after-milestone (issue #47).
+    if (rest && (A.until === m.id || stopRequested)) {
+      return report('stopped', 'stopped_after_milestone', `Milestone ${m.id} passed its quality gate, and the roadmap stopped there as you asked. ${rest} milestone(s) are left; /areteloop:resume builds them.`)
+    }
   }
   const last = S.last
   if (!last) return report('ready', 'quality_gate_passed', 'Every milestone had already passed.')
@@ -297,7 +307,9 @@ async function recordMilestone(m, res, stat) {
     requiredChecks: res && Array.isArray(res.requiredChecks) ? res.requiredChecks : [],
     unresolved: res && Array.isArray(res.unresolved) ? res.unresolved : [],
   }
-  await recordConst({ result }, 'milestone', 'record milestone')
+  // The milestone record also says whether the user asked the roadmap to stop here (issue #47).
+  const r = await recordConst({ result }, 'milestone', 'record milestone', true)
+  return !!(r && r.run && r.run.stopAfterMilestone === true)
 }
 
 async function recordReport(result) {
@@ -310,15 +322,18 @@ async function recordReport(result) {
 
 // The schema makes the value a constant, so the recorder can only return it unchanged,
 // and the plugin hook records it like any other evidence.
-async function recordConst(value, phaseName, label) {
+async function recordConst(value, phaseName, label, askStop = false) {
   const properties = {}
   for (const [k, v] of Object.entries(value)) properties[k] = { type: 'object', const: v }
-  const schema = stamp({ type: 'object', properties, required: Object.keys(value) }, phaseName, 0)
-  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as {"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0}, and return the value given here unchanged.\n` + json(value)
+  const schema = stamp({ type: 'object', properties, required: Object.keys(value) }, phaseName, 0, false, askStop)
+  const runStamp = askStop
+    ? `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0, "stopAfterMilestone": false}, unless the plugin tells you stopAfterMilestone must be true`
+    : `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0}`
+  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the value given here unchanged.\n` + json(value)
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label, phase: 'Report', schema, model, effort: 'low' })
-      if (r) return true
+      if (r) return r
     } catch (e) {
       if (/budget/i.test(String((e && e.message) || e))) break
     }
@@ -327,9 +342,10 @@ async function recordConst(value, phaseName, label) {
   return false
 }
 
-function stamp(schema, phaseName, it, budgeted = false) {
+function stamp(schema, phaseName, it, budgeted = false, askStop = false) {
   const props = { runId: { type: 'string', const: RUN }, phase: { type: 'string', const: phaseName }, iteration: { type: 'integer', const: it } }
   if (budgeted) props.withinBudget = { type: 'boolean', description: 'true; the plugin checks it against the run\'s limits and tells you when it must be false' }
+  if (askStop) props.stopAfterMilestone = { type: 'boolean', description: 'false; the plugin tells you when the user asked the roadmap to stop after this milestone' }
   const run = obj(props)
   return Object.assign({}, schema, {
     properties: Object.assign({ run }, schema.properties),
@@ -391,6 +407,8 @@ function nextSteps(status, reason) {
       `Then run /areteloop:resume with your answer to: ${S.checkpoint.checkpoint.question} The milestones not built yet are planned again from it. /areteloop:resume without an answer builds them as planned; not resuming leaves the branch as it is.`,
     ] : [],
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],
+    stopped_after_milestone: [`Review the commits on ${REPO.runBranch} so far. Run /areteloop:resume to build the remaining milestones, optionally with --until <milestone> to stop again.`],
+    unknown_milestone: ['Run /areteloop:status to see the milestone ids, then run /areteloop:resume --until <one of them>.'],
     quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
@@ -504,6 +522,7 @@ function validateArgs(a) {
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.afterCheckpoint !== undefined && typeof a.afterCheckpoint !== 'boolean') p.push('afterCheckpoint must be true or false')
+  if (a.until !== undefined && (typeof a.until !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/.test(a.until))) p.push('until must be a milestone id')
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')
   return p

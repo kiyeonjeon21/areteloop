@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage } from '../plugin/scripts/hook.mjs'
-import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
+import { prepare, storeWorkflowArgs, stop } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -367,6 +367,19 @@ test('a plan whose checks the tester could not run is sent back to the planner b
   assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny')
   const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
   assert.match(hooks.hooks.PreToolUse[0].matcher, /(^|\|)StructuredOutput(\||$)/)
+})
+
+test('a milestone record\'s stopAfterMilestone is accepted only when it matches the user\'s request', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'roadmap', requirement: 'Build a CLI in steps', auto: true }, r.dir)
+    const so = stopAfterMilestone => screenOutput({ agent_type: 'areteloop:recorder', tool_name: 'StructuredOutput', tool_input: { run: { runId: a.runId, phase: 'milestone', iteration: 0, stopAfterMilestone }, result: {} }, cwd: r.dir })
+    assert.equal(so(false), null)
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /stopAfterMilestone is false .*no stop was requested/)
+    assert.match(stop(a.runId, r.dir, { afterMilestone: true }), /will stop after the milestone in progress/)
+    assert.equal(so(true), null)
+    assert.match(so(false).hookSpecificOutput.permissionDecisionReason, /stopAfterMilestone is true .*the user asked the roadmap to stop after this milestone.*Submit again with stopAfterMilestone true/)
+  } finally { r.cleanup() }
 })
 
 test('every agent\'s withinBudget is accepted only when true, from the run\'s working time and measured tokens', () => {

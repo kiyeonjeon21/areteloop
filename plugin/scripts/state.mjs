@@ -10,7 +10,7 @@
 //   state.mjs finish <runId>            store the recorded final report, print the report
 //                                       (reads the result JSON on stdin only if none was recorded)
 //   state.mjs status [runId] [--json]   print a run report
-//   state.mjs stop [runId]              mark a run whose workflow is no longer running as stopped
+//   state.mjs stop [runId] [--after-milestone]  mark a run whose workflow is no longer running as stopped, or ask a roadmap to stop after its current milestone
 
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -155,8 +155,9 @@ function newRunId() {
 // ---------------------------------------------------------------------------
 
 const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens' }
-const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
-const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
+const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', '--until', ...Object.keys(LIMIT_FLAGS)]
+const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --until, --auto'
+const MILESTONE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/
 
 // Flags are read only at the start and at the end of the text. Everything between them is the
 // requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
@@ -204,6 +205,7 @@ export function parseUserArgs(phase, text) {
   if (phase === 'resume') input.clarifications = body
   else input.requirement = body
   if (input.runId !== undefined && !SAFE_ID.test(input.runId)) throw new UserError(`Unknown run id "${input.runId}".`)
+  if (input.until !== undefined && !['roadmap', 'resume'].includes(phase)) throw new UserError('--until works with /areteloop:roadmap and /areteloop:resume of a roadmap.')
   return input
 }
 
@@ -234,7 +236,10 @@ function applyFlag(input, name, value) {
     if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
     input.flags.models[m[1]] = m[2]
   } else if (name === '--base') input.base = value
-  else input.runId = value
+  else if (name === '--until') {
+    if (!MILESTONE_ID.test(value)) throw new UserError('--until takes a milestone id, for example --until M3.')
+    input.until = value
+  } else input.runId = value
 }
 
 // Removes one pair of quotes around the whole text, and only when it is the only pair:
@@ -347,7 +352,7 @@ function createRun(phase, input, facts, config) {
   writeJSON(join(runDir(root, runId), 'run.json'), run)
   if (copied) writeFileSync(copied, redact(readFileSync(spec.path, 'utf8')))
   setCurrent(root, runId)
-  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath, auto: !!input.auto } : {})
+  return workflowArgs(run, phase, facts, phase === 'roadmap' ? { specPath, auto: !!input.auto, ...untilArg(input) } : {})
 }
 
 const SPEC_EXTENSIONS = /\.(md|markdown|txt|rst|adoc)$/i
@@ -445,10 +450,13 @@ function resumeRun(input, facts, config) {
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   if (input.flags && input.flags.path) run.path = input.flags.path
+  if (input.until !== undefined && run.kind !== 'roadmap') throw new UserError('--until works only when resuming a roadmap.')
   closeOpenAttempt(root, run, 'interrupted')
   const stoppedFor = run.terminationReason
   run.status = 'running'
   delete run.terminationReason
+  // A request to stop after a milestone belongs to the attempt it was made in.
+  delete run.stopAfterMilestone
   run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
@@ -459,7 +467,7 @@ function resumeRun(input, facts, config) {
     // A run stopped at a checkpoint for the user to look at a milestone's output: their answer
     // replans the milestones not built yet.
     const checkpoint = stoppedFor === 'needs_review' ? { afterCheckpoint: true } : {}
-    return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance })
+    return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance, ...untilArg(input) })
   }
   return workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id)), ...guidance })
 }
@@ -536,6 +544,10 @@ function roadmapResume(run, evs) {
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
   }
   return extra
+}
+
+function untilArg(input) {
+  return input.until ? { until: input.until } : {}
 }
 
 function workflowArgs(run, phase, facts, extra) {
@@ -969,7 +981,7 @@ function closeOpenAttempt(root, run, reason, endedAt) {
   last.terminationReason = reason
 }
 
-export function stop(runId, cwd) {
+export function stop(runId, cwd, { afterMilestone = false } = {}) {
   const root = mainRoot(cwd)
   if (!root) throw new UserError('Not inside a git repository.')
   const id = runId || readCurrent(root) || listRuns(root)[0]
@@ -979,6 +991,14 @@ export function stop(runId, cwd) {
   const run = readJSON(path)
   if (!run) throw new UserError(`Run ${id} was not found.`)
   if (run.status !== 'running') return `Run ${id} is not running (status ${run.status}); nothing was changed.`
+  if (afterMilestone) {
+    // The workflow keeps running: the plugin hook makes the next milestone record carry the request,
+    // and the roadmap ends there, after the current milestone's gate (issue #47).
+    if (run.kind !== 'roadmap') throw new UserError(`Run ${id} is not a roadmap, so it has no milestones to stop after. Use /areteloop:stop to stop it now.`)
+    run.stopAfterMilestone = true
+    writeJSON(path, run)
+    return `Run ${id} will stop after the milestone in progress passes or fails its quality gate. Nothing else changes; /areteloop:resume builds the next milestone later.`
+  }
   closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
   run.status = 'stopped'
   run.terminationReason = 'stopped_by_user'
@@ -1100,6 +1120,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   const lines = []
   lines.push(`areteloop run ${run.runId} (plugin ${run.pluginVersion})`)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
+  if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
   const att = d.attempt
   lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
   if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)
@@ -1233,8 +1254,11 @@ function main(argv) {
       return finish(rest[0], () => { const t = readStdin().trim(); return t ? parseJSON(t, 'The workflow result') : null }, cwd)
     case 'stop': {
       // The run id comes on stdin, from the skill's quoted heredoc, or as an argument.
-      const id = rest[0] || readStdin().trim().split(/\s+/)[0] || undefined
-      return stop(id, cwd)
+      const words = rest.length ? rest : readStdin().trim().split(/\s+/).filter(Boolean)
+      const afterMilestone = words.includes('--after-milestone')
+      const unknown = words.find(w => w.startsWith('--') && w !== '--after-milestone')
+      if (unknown) throw new UserError(`Unknown option ${unknown}. /areteloop:stop takes a run id and --after-milestone.`)
+      return stop(words.find(w => !w.startsWith('--')), cwd, { afterMilestone })
     }
     case 'status': {
       const asJson = rest.includes('--json')
@@ -1242,7 +1266,7 @@ function main(argv) {
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId]')
+      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId] [--after-milestone]')
   }
 }
 

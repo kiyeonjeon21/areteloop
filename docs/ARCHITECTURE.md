@@ -52,10 +52,12 @@ No step depends on a model deciding what to do next.
           workflow('areteloop:loop', { milestone, carriedChecks, ... })  ─► the full loop and gate
           record the milestone result ─► hook
           gate not passed ─► stop: milestone_failed
+          --until this milestone, or a stop requested ─► stop: stopped_after_milestone
         Report ─► hook finalizes the run
 ```
 
 All milestones share one run id and one run branch, so the guard's rules apply unchanged.
+`/areteloop:stop --after-milestone` only sets `stopAfterMilestone` in `run.json`; the milestone record's stamp carries a `stopAfterMilestone` the hook accepts only when it matches, which is how the workflow, unable to read files, learns of the request at the milestone boundary.
 Project-wide checks of passed milestones stay required in later ones.
 A check with the same name or the same command (ignoring spacing, and counting `pnpm x`, `npm run x` and `yarn x` as one package script) as an earlier one runs once, under the earlier name, and the report lists the merge.
 A check whose package script only runs other package scripts joined by `&&`, at least one of them a check too, is replaced by its parts, so no suite runs twice in a pass.

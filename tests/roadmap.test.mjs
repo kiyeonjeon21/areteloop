@@ -106,6 +106,64 @@ test('a carried check keeps the longest time it took, so later milestones give i
   assert.match(m3, /"name": "test-M1"[\s\S]*?"timeoutSeconds": 620/)
 })
 
+test('--until stops the roadmap after the named milestone passes, before the next one starts', async () => {
+  // Issue #47: the user watched events.jsonl to stop after M5, and M6's definer had already started.
+  const { result, workflows } = await runRoadmap(roadmapArgs({ until: 'M2' }), milestoneResponders({ shipper: never('shipper') }))
+  assert.equal(result.status, 'stopped')
+  assert.equal(result.terminationReason, 'stopped_after_milestone')
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1', 'M2'])
+  assert.deepEqual(result.milestones, ['M1 passed: title M1', 'M2 passed: title M2', 'M3 pending: title M3'])
+  assert.match(result.detail, /1 milestone\(s\) are left/)
+  assert.match(result.nextSteps.join(' '), /\/areteloop:resume builds|areteloop:resume to build/)
+})
+
+test('--until the last milestone finishes the roadmap as usual', async () => {
+  const { result } = await runRoadmap(roadmapArgs({ until: 'M3' }), milestoneResponders())
+  assert.equal(result.terminationReason, 'quality_gate_passed')
+})
+
+test('--until a milestone that already passed builds nothing', async () => {
+  const { result, roles } = await runRoadmap(roadmapArgs({ roadmap: roadmapOut(), passedMilestones: [{ id: 'M1' }, { id: 'M2' }], until: 'M2' }), milestoneResponders({ roadmapper: never('roadmapper'), definer: never('definer') }))
+  assert.equal(result.terminationReason, 'stopped_after_milestone')
+  assert.match(result.detail, /M2 has already passed; nothing was built/)
+  assert.deepEqual(roles, [])
+})
+
+test('--until a milestone the roadmap does not have stops before building anything', async () => {
+  const { result, roles } = await runRoadmap(roadmapArgs({ until: 'M9' }), milestoneResponders({ definer: never('definer') }))
+  assert.equal(result.terminationReason, 'unknown_milestone')
+  assert.match(result.detail, /M1, M2, M3/)
+  assert.deepEqual(roles, ['roadmapper'])
+})
+
+test('a stop requested while a milestone runs ends the roadmap at that milestone\'s record', async () => {
+  // /areteloop:stop --after-milestone sets the request in run.json; the hook makes the milestone record carry it.
+  const { result, workflows, recorded } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    stopAfterMilestone: ({ prompt }) => /"milestone": "M1"/.test(prompt),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'stopped_after_milestone')
+  assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1'])
+  // Only the milestone record asks; every other recorder output has no such field.
+  const asked = recorded.filter(r => 'stopAfterMilestone' in r.result.run).map(r => r.result.run.phase)
+  assert.deepEqual(asked, ['milestone'])
+  assert.match(recorded[0].prompt, /"stopAfterMilestone": false\}, unless the plugin tells you stopAfterMilestone must be true/)
+})
+
+test('a stop request at the last milestone or at a failed one changes nothing about the outcome', async () => {
+  const last = await runRoadmap(roadmapArgs(), milestoneResponders({ stopAfterMilestone: () => true }))
+  assert.equal(last.result.terminationReason, 'stopped_after_milestone', 'stops after M1')
+  let judged = 0
+  const failed = await runRoadmap(roadmapArgs(), milestoneResponders({
+    judge: () => (++judged === 1 ? verdict('BLOCKED', { rationale: 'needs a database' }) : verdict('PASS')),
+    stopAfterMilestone: () => true,
+    shipper: never('shipper'),
+  }))
+  assert.equal(failed.result.terminationReason, 'milestone_failed')
+  const atEnd = await runRoadmap(roadmapArgs({ until: 'M3' }), milestoneResponders({ stopAfterMilestone: ({ prompt }) => /"milestone": "M3"/.test(prompt) }))
+  assert.equal(atEnd.result.terminationReason, 'quality_gate_passed')
+})
+
 test('a later milestone that breaks an earlier one fails its gate', async () => {
   const { result } = await runRoadmap(roadmapArgs({ limits: { maxIterations: 1 } }), milestoneResponders({
     tester: ({ prompt }) => {

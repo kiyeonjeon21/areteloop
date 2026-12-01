@@ -68,6 +68,8 @@ function makeRuntime(responders, budget) {
     // withinBudget is not a constant: the plugin hook enforces it. Scenarios set it with a
     // `withinBudget` responder; otherwise the run is within its limits.
     if ('withinBudget' in opts.schema.properties.run.properties) run.withinBudget = responders.withinBudget ? !!responders.withinBudget(ctx) : true
+    // So is stopAfterMilestone: set it with a `stopAfterMilestone` responder; otherwise no stop was asked.
+    if ('stopAfterMilestone' in opts.schema.properties.run.properties) run.stopAfterMilestone = responders.stopAfterMilestone ? !!responders.stopAfterMilestone(ctx) : false
     const value = { run, ...r }
     const errors = validate(opts.schema, value)
     if (errors.length) throw new Error(`mock for ${role} does not match schema: ${errors.join('; ')}`)
