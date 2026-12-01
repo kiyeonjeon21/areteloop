@@ -11,13 +11,13 @@ When the user typed the slash command, ARGUMENTS are theirs: skip this step.
 When you started this skill yourself because the user asked for areteloop in their own words:
 
 - Build ARGUMENTS from what the user said and what was settled earlier in this conversation. Do not add features they did not ask for.
-- Put flags first, before the requirement, and add only the flags their words call for. The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, `--auto` (roadmap) only when they asked you to carry on to the end without stopping, and `--max-minutes N` or `--max-tokens N` only when they gave a time or usage limit ("within two hours" is `--max-minutes 120`).
+- Put flags first, before the requirement, and add only the flags their words call for. Add `--init-commit` only when they explicitly said to create the first commit without asking; never infer it from "carry on to the end". The default is local mode. "Only a plan" means `--mode plan`; add `--mode pr` only when they explicitly asked for a pull request, `--auto` (roadmap) only when they asked you to carry on to the end without stopping, and `--max-minutes N` or `--max-tokens N` only when they gave a time or usage limit ("within two hours" is `--max-minutes 120`).
 - Before preparing the run, tell the user in one line which command you are starting (`/areteloop:run` or `/areteloop:roadmap`), with which requirement and mode. Do not ask for confirmation: they already asked for areteloop. Every confirmation the steps below require still applies.
 
 ## 1. Arguments
 
 Do not parse ARGUMENTS yourself: the STATE script does, so flags are always read the same way.
-Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--max-minutes N`, `--max-tokens N` (for example `2m`), `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
+Supported flags, for reference when the user asks: `--mode plan|local|pr`, `--init-commit` (run and roadmap, in a directory without commits), `--max-iterations N`, `--max-stalled N`, `--max-agents N`, `--max-parallel N`, `--max-milestones N`, `--max-minutes N`, `--max-tokens N` (for example `2m`), `--auto` (roadmap), `--model ROLE=MODEL` (repeatable), `--base REF`, `--run ID`.
 Flags are read only at the start and the end; the text between them is kept exactly, so options mentioned in a requirement or an answer stay text.
 For resume, that text is the user's answers to earlier questions.
 
@@ -25,7 +25,10 @@ For resume, that text is the user's answers to earlier questions.
 
 Look at the preflight JSON shown above.
 
-- `inGitRepo` false, or `hasCommits` false: the project has no first commit yet. Only for the `all` and `roadmap` phases, offer to create it, using `bootstrap`:
+- `inGitRepo` false, or `hasCommits` false: the project has no first commit yet.
+  - If ARGUMENTS contain `--init-commit`, do not ask: go to step 3. The STATE script creates the first commit and refuses the same cases listed below.
+  - If you cannot ask the user (for example in a headless run), tell them to run again with `--init-commit`, and stop.
+  - Otherwise, only for the `all` and `roadmap` phases, offer to create it, using `bootstrap`:
   - If `bootstrap.refused` is set, show it and stop.
   - If `bootstrap.risky` or `bootstrap.heavy` is not empty, list them, ask the user to add them to `.gitignore`, and stop.
   - Otherwise show `bootstrap.fileCount` and the first `bootstrap.files`, and ask with AskUserQuestion whether to create the initial commit with them (and `git init` first when `bootstrap.needsInit` is true). This step needs the user's yes.
