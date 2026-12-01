@@ -260,6 +260,19 @@ The Bash tool moved each timed-out suite to the background instead of stopping i
 Asking the planner for a new limit: the evidence already gives one, and an agent call adds nothing to it.
 A limit above 30 minutes: that is how long Claude Code lets a background command run in an unattended session by default.
 
+## A composite check is replaced by its parts
+
+**Choice.** `state.mjs` passes the root `package.json` scripts to the workflow.
+Package-script commands with the same script are one command.
+When a check's script is only other package scripts joined by `&&`, and at least one of those is also a check, the composite is replaced by its parts: parts already planned run once, the others become checks named after the composite, and every part is required if the composite was.
+
+**Why.** A milestone ran `pnpm check`, which is typecheck, lint, unit, jsc and the world suite, next to each of those checks, so every pass ran the five-minute world suite twice ([#45](https://github.com/kiyeonjeon21/areteloop/issues/45)).
+The merge by command from #35 could not see it, because the command strings differ.
+
+**Rejected.** Dropping the parts and keeping the composite: a failure would then name only the composite, and the parts carry their own baselines and time measurements.
+Expanding any script: one with `||`, `;`, pipes, extra arguments or environment changes does not mean the same as its parts run one by one.
+Asking the planner alone: it is told not to list both, but the composite often arrives as a carried check from an earlier milestone.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

@@ -973,6 +973,55 @@ test('merging checks by command keeps a check required if either copy was', asyn
   assert.doesNotMatch(prompt, /"name": "test"/)
 })
 
+const SCRIPTS = {
+  check: 'pnpm typecheck && pnpm lint && pnpm test && pnpm test:jsc && pnpm test:world',
+  typecheck: 'tsc -b', lint: 'eslint .', test: 'vitest run', 'test:jsc': 'node jsc.mjs', 'test:world': 'vitest run -c world.config.ts',
+  ci: 'pnpm lint || true', serial: 'pnpm lint; pnpm test', piped: 'pnpm lint && pnpm test | tee out.txt', args: 'pnpm lint && pnpm test --coverage',
+}
+const withScripts = (over = {}) => baseArgs({ repo: { ...baseArgs().repo, scripts: SCRIPTS }, ...over })
+const testerEcho = ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => check(m[1])))
+
+test('a composite script and its parts both planned: the parts run once each, and the composite is not run', async () => {
+  // Issue #45: `pnpm check` ran typecheck, lint, unit, jsc and the world suite a second time in every pass.
+  const { result, calls } = await runLoop(withScripts({
+    carriedChecks: [
+      { name: 'Unit tests', command: 'pnpm test', kind: 'test', required: true },
+      { name: 'World tests', command: 'pnpm test:world', kind: 'test', required: true },
+      { name: 'Typecheck', command: 'pnpm typecheck', kind: 'typecheck', required: true },
+      { name: 'Lint', command: 'pnpm lint', kind: 'lint', required: true },
+      { name: 'Full check', command: 'pnpm check', kind: 'test', required: true },
+    ],
+  }), happy({ planner: plan({ checks: [{ name: 'test', command: 'npm run test', kind: 'test', required: true }] }), tester: testerEcho }))
+  assert.equal(result.status, 'ready')
+  const prompt = calls.find(c => c.label === 'test #1').prompt
+  const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+  // The missing part becomes its own check, where the composite was; `npm run test` is `pnpm test`.
+  assert.deepEqual(names, ['Unit tests', 'World tests', 'Typecheck', 'Lint', 'Full check: test:jsc'])
+  assert.doesNotMatch(prompt, /"pnpm check"/)
+  assert.deepEqual(result.summary.mergedChecks, ['test -> Unit tests', 'Full check -> Typecheck, Lint, Unit tests, Full check: test:jsc, World tests'])
+})
+
+test('a composite script stays a single check when none of its parts is planned, or when it is more than scripts joined by &&', async () => {
+  for (const [command, kept] of [['pnpm check', true], ['pnpm ci', true], ['pnpm serial', true], ['pnpm piped', true], ['pnpm args', true]]) {
+    const checks = [{ name: 'whole', command, kind: 'test', required: true }, ...(command === 'pnpm check' ? [] : [{ name: 'lint', command: 'pnpm lint', kind: 'lint', required: true }])]
+    const { calls } = await runLoop(withScripts(), happy({ planner: plan({ checks }), tester: testerEcho }))
+    assert.equal(/"name": "whole"/.test(calls.find(c => c.label === 'test #1').prompt), kept, command)
+  }
+  // Without the scripts (older state, no package.json) nothing changes.
+  const { calls } = await runLoop(baseArgs(), happy({ planner: plan({ checks: [{ name: 'whole', command: 'pnpm check', kind: 'test', required: true }, { name: 'lint', command: 'pnpm lint', kind: 'lint', required: true }] }), tester: testerEcho }))
+  assert.match(calls.find(c => c.label === 'test #1').prompt, /"name": "whole"/)
+})
+
+test('a part of a required composite becomes required', async () => {
+  const { calls } = await runLoop(withScripts(), happy({
+    planner: plan({ checks: [{ name: 'lint', command: 'pnpm lint', kind: 'lint', required: false }, { name: 'all', command: 'pnpm run check', kind: 'test', required: true }] }),
+    tester: testerEcho,
+  }))
+  const prompt = calls.find(c => c.label === 'test #1').prompt
+  assert.match(prompt, /"name": "lint",\s*"command": "pnpm lint",\s*"kind": "lint",\s*"required": true/)
+  assert.match(prompt, /"name": "all: test:world",\s*"command": "pnpm test:world"/)
+})
+
 // ---------------------------------------------------------------------------
 // What verification costs (issue #37)
 // ---------------------------------------------------------------------------

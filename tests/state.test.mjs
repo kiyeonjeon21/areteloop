@@ -38,6 +38,24 @@ test('a new run creates its own branch and excludes its state from git status', 
   } finally { r.cleanup() }
 })
 
+test('the root package.json scripts reach the workflow, bounded and redacted', () => {
+  const r = tempRepo()
+  try {
+    assert.equal(prepare({ phase: 'plan', requirement: 'x' }, r.dir).repo.scripts, undefined, 'no package.json')
+    writeFileSync(join(r.dir, 'package.json'), JSON.stringify({ scripts: {
+      check: 'pnpm lint && pnpm test', lint: 'eslint .', test: 'vitest run',
+      deploy: 'TOKEN=ghp_' + 'a'.repeat(36) + ' wrangler deploy',
+      'bad name': 'x', long: 'y'.repeat(1001), notString: 3,
+    } }))
+    sh(r.dir, 'git', ['add', 'package.json'])
+    sh(r.dir, 'git', ['commit', '-qm', 'pkg'])
+    const { scripts } = prepare({ phase: 'plan', requirement: 'x' }, r.dir).repo
+    assert.deepEqual(Object.keys(scripts), ['check', 'lint', 'test', 'deploy'])
+    assert.equal(scripts.check, 'pnpm lint && pnpm test')
+    assert.doesNotMatch(scripts.deploy, /ghp_a{36}/)
+  } finally { r.cleanup() }
+})
+
 test('a dirty working tree is refused and left untouched', () => {
   const r = tempRepo()
   try {
