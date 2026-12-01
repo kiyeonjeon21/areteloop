@@ -75,9 +75,9 @@ Each `agent()` call gets a prompt built in code from the run context and only th
 | planner | specification, judge feedback after an architecture failure |
 | builder | its tasks, the acceptance criteria, non-goals, constraints, plan approach, check commands |
 | tester | the check commands |
-| reviewer | specification, plan, latest verification evidence; reads the diff itself |
+| reviewer | specification, plan, latest verification evidence, the plan's `readFirst` outputs to read; reads the diff itself |
 | simplifier | acceptance criteria, non-blocking findings; reads the diff itself |
-| judge | specification, plan, verification and baseline evidence, review findings; reads the diff itself |
+| judge | specification, plan, verification and baseline evidence, review findings, the plan's `readFirst` outputs to read; reads the diff itself |
 | shipper | summary, criteria evidence, verification evidence, non-blocking notes |
 
 Each output is validated against a JSON Schema in `loop.js`.

@@ -186,6 +186,13 @@ A check whose script only joins other package scripts with `&&` (such as `"check
 A script with anything else in it, such as `||`, `;`, a pipe or extra arguments, stays one check.
 `/areteloop:status` and the report list every merge.
 
+## Checks that cannot fail
+
+A check has to be able to fail when what it verifies is not true.
+A plain `git diff`, `git diff --stat`, `git log`, `git show`, `git status`, `cat`, `ls`, `echo`, `head`, `tail` or `wc` exits 0 whatever it shows, so areteloop does not run it as a check: it moves it to the plan's `readFirst`, the material the reviewer and judge read, and the report lists it.
+`git diff --quiet`, `git diff --exit-code`, `git diff --check`, and any command combined with a pipe, `&&` or a test stay checks.
+In the report and in `/areteloop:status`, a check the plan did not require is marked `(optional)`.
+
 ## Slow checks
 
 A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when the tester measured it at a minute or more in this run.

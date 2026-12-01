@@ -273,6 +273,17 @@ The merge by command from #35 could not see it, because the command strings diff
 Expanding any script: one with `||`, `;`, pipes, extra arguments or environment changes does not mean the same as its parts run one by one.
 Asking the planner alone: it is told not to list both, but the composite often arrives as a carried check from an earlier milestone.
 
+## A check that cannot fail is material to read, not evidence
+
+**Choice.** A planned check whose command is a single plain `git diff` (without `--quiet`, `--exit-code` or `--check`), `git log`, `git show`, `git status`, `cat`, `ls`, `echo`, `head`, `tail` or `wc` is moved to the plan's `readFirst`.
+The reviewer and judge get that list as outputs to read, never as verification, and the report lists what was moved.
+A check the plan did not require is marked `(optional)` in the report and in status.
+
+**Why.** Plans included `git diff --stat` as checks named "main.ts did not grow (read the stat)", and the report listed them as `passed` next to real checks, so a reader would believe the constraint was verified ([#46](https://github.com/kiyeonjeon21/areteloop/issues/46)).
+
+**Rejected.** Rejecting the plan: the planner wanted the output read, which is legitimate, and the planner is now told to write an assertive check or use `readFirst`.
+Judging commands with pipes or tests: whether those can fail depends on their logic, and guessing would move real checks out of the gate.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

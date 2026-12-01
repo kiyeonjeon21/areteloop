@@ -99,6 +99,7 @@ const S = {
   checkpoint: null,
   withinBudget: true,
   mergedChecks: [],
+  readOnlyChecks: [],
 }
 
 let RESULT
@@ -173,6 +174,7 @@ async function main() {
       return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. Before the remaining ${ms.length - i - 1} milestone(s) are built, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
     }
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
+    for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
   }
   const last = S.last
   if (!last) return report('ready', 'quality_gate_passed', 'Every milestone had already passed.')
@@ -365,6 +367,7 @@ function report(status, reason, detail) {
       questions: S.roadmap ? S.roadmap.questions : [],
       verification: last && last.summary ? last.summary.verification : [],
       mergedChecks: S.mergedChecks,
+      readOnlyChecks: S.readOnlyChecks,
       verdict: last && last.summary ? last.summary.verdict : '',
     },
     ship: last ? last.ship : null,

@@ -559,6 +559,24 @@ test('status labels the latest verification and never shows a stale reason while
   } finally { r.cleanup() }
 })
 
+test('status shows a whole pass after a check ran again with a longer limit, and marks optional checks', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const c = (name, status, command = `npm run ${name}`) => ({ name, command, status, exitCode: status === 'passed' ? 0 : -1, failures: [] })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: { tasks: [{ id: 'T1' }], checks: [{ name: 'unit', required: true }, { name: 'world', required: true }, { name: 'size', required: false }] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, output: { checks: [c('unit', 'passed'), c('world', 'error'), c('size', 'passed')] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, output: { checks: [c('world', 'passed')] } })
+    const text = status(a.runId, r.dir)
+    const block = text.split('Latest verification (test, iteration 1):\n')[1].split('\n').slice(0, 3)
+    assert.deepEqual(block.map(l => l.trim().replace(/\s+/g, ' ')), [
+      'passed exit 0 unit: npm run unit',
+      'passed exit 0 world: npm run world',
+      'passed exit 0 size (optional): npm run size',
+    ])
+  } finally { r.cleanup() }
+})
+
 test('resume args stay small: baselines carry no output excerpts and the JSON is compact', () => {
   const r = tempRepo()
   try {
