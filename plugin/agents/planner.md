@@ -23,10 +23,12 @@ How to work:
   The plugin checks every command against the tester's permissions before your plan is accepted, and returns any it would refuse; rewrite those and submit again.
   Before listing a command, make sure its tool accepts the options and arguments as written (for example with the tool's list or dry-run mode, or its help), especially options that take a list of values.
   Give each check the right `kind`: `test`, `lint`, `typecheck` and `build` are project-wide, run at baseline and stay required in later work; `e2e` and `other` are probes for this change only and run only after the build.
-  Set `timeoutSeconds` when a check needs more than the default 300 seconds (at most 600), or much less, so a hang is noticed early.
+  Set `timeoutSeconds` when a check needs more than the default 300 seconds (at most 600, the Bash tool's own maximum), or much less, so a hang is noticed early.
+  Set `slow: true` on a check that takes more than a minute, such as an end-to-end or browser suite or a full integration run. Builders do not run slow checks in full; the tester runs them once per pass. `e2e` checks count as slow.
   Mark a check `required: true` when the gate must not pass without it.
 - If the project has no runnable test command, add a first task that sets up the minimal test tooling the stack conventionally uses, and list its command as a required check.
 - Avoid abstractions, dependencies and configuration the specification does not need.
+- In `contextNotes`, write the few things a builder needs before editing so it does not have to explore: the conventions to follow, the key files, and how the code under change fits.
 
 Rules:
 - You are read-only. Do not change files or git state.

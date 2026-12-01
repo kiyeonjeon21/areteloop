@@ -15,6 +15,9 @@ const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const PROTECTED_BRANCHES = ['main', 'master', 'trunk', 'develop']
 const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/
 const MAX_DEPTH = 3
+// Roles that leave slow checks to the tester (see slowCheck).
+const LEAVE_SLOW_TO_TESTER = ['builder', 'simplifier', 'judge']
+const SLOW_SECONDS = 60
 
 // ---------------------------------------------------------------------------
 // Lexer: splits a command into segments of words, with redirections.
@@ -283,6 +286,10 @@ export function decide(input) {
   }
   if (tool !== 'Bash') return null
   const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || '') }
+  if (LEAVE_SLOW_TO_TESTER.includes(role)) {
+    const slow = slowCheck(ctx.command, cwd, ctx)
+    if (slow) return deny(`areteloop leaves the slow check "${slow}" to the tester, which runs it in full after you. Run only the part that covers what you changed (one spec file or test name), or the fast checks.`)
+  }
   let why
   try {
     why = checkCommand(String(ti.command || ''), ctx, 0)
@@ -600,6 +607,30 @@ function activeRun(cwd, ctx) {
   if (!id) return null
   ctx.run = readJSON(join(runDir(root, id), 'run.json'))
   return ctx.run
+}
+
+// A builder, simplifier or judge running a whole slow suite repeats what the tester runs right
+// after (issue #37). A check is slow when its plan says so, when it is an end-to-end check, or when
+// the tester measured it at a minute or more in this run. Only the exact command is refused, so a
+// narrower run of the same suite stays possible.
+function slowCheck(command, cwd, ctx) {
+  const run = activeRun(cwd, ctx)
+  if (!run) return ''
+  const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
+  const want = norm(command)
+  if (!want) return ''
+  const events = readJSONL(join(runDir(mainRoot(cwd), run.runId), 'events.jsonl'))
+  for (const e of events) {
+    const o = e.output || {}
+    const planned = e.role === 'planner' ? o.checks : e.role === 'scoper' && o.plan ? o.plan.checks : null
+    for (const c of Array.isArray(planned) ? planned : []) {
+      if (c && norm(c.command) === want && (c.slow === true || c.kind === 'e2e')) return c.name
+    }
+    if (e.role === 'tester' && Array.isArray(o.checks)) {
+      for (const c of o.checks) if (c && norm(c.command) === want && Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS) return c.name
+    }
+  }
+  return ''
 }
 
 export function deny(reason) {

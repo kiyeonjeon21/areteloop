@@ -891,3 +891,66 @@ test('merging checks by command keeps a check required if either copy was', asyn
   assert.match(prompt, /"name": "quick",\s*"command": "npm test",\s*"kind": "test",\s*"required": true/)
   assert.doesNotMatch(prompt, /"name": "test"/)
 })
+
+// ---------------------------------------------------------------------------
+// What verification costs (issue #37)
+// ---------------------------------------------------------------------------
+
+const slowPlan = () => plan({
+  checks: [
+    { name: 'unit', command: 'npm test', kind: 'test', required: true },
+    { name: 'world', command: 'npm run test:world', kind: 'test', required: true },
+    { name: 'e2e', command: 'npx playwright test', kind: 'e2e', required: true },
+    { name: 'integration', command: 'npm run test:int', kind: 'other', required: true, slow: true },
+  ],
+  contextNotes: 'Handlers live in src/routes; tests mirror them under test/.',
+})
+const timed = (name, durationSeconds, status = 'passed', over = {}) => ({ ...check(name, status, status === 'passed' ? [] : [{ id: 'x', message: 'boom' }]), durationSeconds, attempts: 1, ...over })
+
+test('builders run fast checks and leave slow suites to the tester: planned slow, end-to-end, or measured slow at baseline', async () => {
+  const { calls } = await runLoop(baseArgs(), happy({
+    planner: slowPlan(),
+    tester: ({ prompt }) => testOut([timed('unit', 4), timed('world', 95), ...(prompt.includes('"e2e"') ? [timed('e2e', 600), timed('integration', 200)] : [])]),
+  }))
+  const builder = calls.find(c => c.role === 'builder').prompt
+  const fast = builder.split('## Fast checks you may run while working')[1].split('##')[0]
+  const slow = builder.split('## Slow checks: do not run these in full')[1].split('##')[0]
+  assert.match(fast, /"unit"/)
+  assert.doesNotMatch(fast, /"world"|"e2e"|"integration"/)
+  // world was planned as a normal test but took 95 s at baseline.
+  for (const n of ['world', 'e2e', 'integration']) assert.match(slow, new RegExp(`"${n}"`))
+  assert.match(slow, /run only the part that covers what you changed/)
+  assert.match(builder, /## Notes from the planner on the code you will change\nHandlers live in src\/routes/)
+  // The tester reports durations, and retries a failing slow check once on its own.
+  const test1 = calls.find(c => c.label === 'test #1').prompt
+  assert.match(test1, /durationSeconds/)
+  assert.match(test1, /These checks are slow: "world", "e2e", "integration"\. If one fails, run it once more on its own/)
+  assert.doesNotMatch(calls.find(c => c.label === 'baseline').prompt, /These checks are slow/)
+})
+
+test('a slow check that passes on its retry passes, and the report and judge say it failed once', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: slowPlan(),
+    tester: ({ prompt }) => testOut([timed('unit', 4), timed('world', 30), ...(prompt.includes('"e2e"') ? [timed('e2e', 600, 'passed', { attempts: 2 }), timed('integration', 200)] : [])]),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.summary.flaky, ['e2e: failed once, then passed when run on its own'])
+  assert.match(calls.find(c => c.role === 'judge').prompt, /"name": "e2e"[\s\S]*?"attempts": 2/)
+})
+
+test('the judge is told not to re-run what the tester ran at this HEAD, and a second look starts from the previous one', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    reviewer: [reviewOut([finding('R1')]), reviewOut(), reviewOut()],
+    builder: [built(['T1'], sha(1)), built([], sha(2)), built([], sha(3))],
+    judge: [verdict('FAIL'), verdict('PASS')],
+    tester: ({ calls }) => testOut([check('test'), check('lint')], { headSha: sha(calls.filter(c => c.role === 'builder').length) }),
+  }))
+  assert.equal(result.status, 'ready')
+  const reviews = calls.filter(c => c.role === 'reviewer').map(c => c.prompt)
+  assert.doesNotMatch(reviews[0], /Your previous review/)
+  assert.match(reviews[1], new RegExp(`You reviewed this work at ${sha(1)}[\\s\\S]*git diff ${sha(1)}\\.\\.HEAD[\\s\\S]*"id": "R1"`))
+  const judges = calls.filter(c => c.role === 'judge').map(c => c.prompt)
+  assert.match(judges[0], new RegExp(`The tester ran the checks above at ${sha(2)}\\. Do not run them again`))
+  assert.doesNotMatch(judges[0], /Your previous verdict/)
+  assert.match(judges[1], new RegExp(`At ${sha(2)} you returned FAIL with the fixes below[\\s\\S]*evaluate every criterion[\\s\\S]*"fix sum"`))
+})

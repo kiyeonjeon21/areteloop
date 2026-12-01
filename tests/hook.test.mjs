@@ -524,3 +524,31 @@ test('SubagentStop records an areteloop agent\'s usage in its run, and prints no
     assert.equal(recordUsage(input), false)
   } finally { r.cleanup(); rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('builders, the simplifier and the judge leave slow checks to the tester; narrower runs stay allowed', () => {
+  // Issue #37: the full end-to-end suite was started about 230 times in five milestones.
+  const r = repoWithRun({ verdict: null })
+  try {
+    appendFileSync(r.events, JSON.stringify({ role: 'planner', phase: 'plan', output: { checks: [
+      { name: 'unit', command: 'npm test', kind: 'test' },
+      { name: 'e2e', command: 'npx playwright test', kind: 'e2e' },
+      { name: 'integration', command: 'npm run test:int', kind: 'other', slow: true },
+      { name: 'world', command: 'npm run test:world', kind: 'test' },
+    ] } }) + '\n')
+    // world was measured slow by the tester.
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'baseline', output: { checks: [{ name: 'world', command: 'npm run test:world', durationSeconds: 95 }, { name: 'unit', command: 'npm test', durationSeconds: 4 }] } }) + '\n')
+    for (const role of ['builder', 'simplifier', 'judge']) {
+      for (const cmd of ['npx playwright test', '  npx  playwright test ', 'npm run test:int', 'npm run test:world']) {
+        const d = bash(role, cmd, r.dir)
+        assert.ok(denied(d), `${role}: ${cmd}`)
+      }
+      assert.match(bash(role, 'npx playwright test', r.dir).hookSpecificOutput.permissionDecisionReason, /slow check "e2e" to the tester/)
+      assert.equal(bash(role, 'npm test', r.dir), null, `${role}: fast check`)
+      assert.equal(bash(role, 'npx playwright test tests/login.spec.ts', r.dir), null, `${role}: narrower run`)
+    }
+    assert.equal(bash('tester', 'npx playwright test', r.dir), null)
+    assert.equal(bash('reviewer', 'npm run test:world', r.dir), null)
+  } finally { r.cleanup() }
+  // Outside a run nothing is slow.
+  assert.equal(bash('builder', 'npx playwright test', '/tmp'), null)
+})
