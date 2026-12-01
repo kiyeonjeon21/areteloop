@@ -130,6 +130,9 @@ When a roadmap stops after listing its milestones, the report gives an estimate 
 A milestone's minutes count only working time; when the run was stopped in between, the elapsed time is shown next to it.
 Its tokens are read from the agents' transcripts when each agent ends: output, input, and how much of the input came from the prompt cache.
 Status also lists tokens by role and the commands that took the most time, with how often each role ran them, so you can see when most of a run went to one slow test suite.
+An agent the hook did not measure, such as one from an attempt on a version before 0.4.1, is filled in from its transcript when Claude Code still has it (under `~/.claude/projects/`).
+When some agents' usage still cannot be read, the token line says how many of the run's agents and attempts it covers, so a partial number is never shown as the whole.
+The first line names the plugin version that created the run and, when it differs, the one running the current attempt.
 
 ## Roadmaps
 

@@ -296,6 +296,17 @@ Checkpoints stop where the roadmapper decides, and `--max-milestones` limits the
 **Rejected.** Interrupting the milestone in progress: its gate is the evidence that the work so far is sound.
 Checking the request in every agent's stamp: only the boundary acts on it, and the milestone record is the one call that always runs there.
 
+## Status never shows part of a run's cost as the whole
+
+**Choice.** Status counts the agents that recorded output and the attempts they ran in, and says how many of them its token numbers cover when that is not all.
+It first fills in agents of ended attempts that have no usage entry, from their transcripts when Claude Code still has them, matched by agent id and by the run stamp inside.
+Each attempt records the plugin version that ran it.
+
+**Why.** A roadmap created on 0.2.1 and resumed on 0.5.0 showed 115k output tokens from the latest attempts as the run's tokens; its transcripts held about 1.37m, and the header still said `plugin 0.2.1` while 0.5.0 was running ([#48](https://github.com/kiyeonjeon21/areteloop/issues/48)).
+
+**Rejected.** Backfilling the attempt in progress: the hook records its agents when they stop, and reading a transcript still being written would count it twice or half.
+A separate backfill command: the numbers would stay wrong until someone knew to run it.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

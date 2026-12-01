@@ -532,6 +532,9 @@ test('SubagentStop records an areteloop agent\'s usage in its run, and prints no
     assert.equal(lines[0].agentId, 'a1')
     assert.equal(lines[0].milestone, 'M2')
     assert.equal(lines[0].tokens.output, 228)
+    // An agent already recorded (status may have filled it in from its transcript) is not counted twice.
+    assert.equal(recordUsage(input), false)
+    assert.equal(readFileSync(usagePath, 'utf8').trim().split('\n').length, 1)
     // A transcript for a run that does not exist here records nothing.
     writeFileSync(path, transcript('20261129-000000-zzzz'))
     assert.equal(recordUsage(input), false)
