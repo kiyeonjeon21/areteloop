@@ -773,23 +773,103 @@ test('a plan with only probes skips the baseline instead of asking the tester to
   assert.ok(!calls.some(c => c.label === 'baseline'))
 })
 
-test('every check reaches the tester with a time limit, and a check that hangs is a failing check', async () => {
-  let n = 0
-  const { result, calls } = await runLoop(baseArgs(), happy({
+test('every check reaches the tester with a time limit, one at a time, stopped at its limit', async () => {
+  const { calls } = await runLoop(baseArgs(), happy({
     planner: probePlan({ timeoutSeconds: 5000 }),
-    tester: ({ prompt }) => {
-      if (!prompt.includes('"probe"')) return testOut([check('suite')])
-      return ++n === 1 ? testOut([check('suite'), { ...check('probe', 'error', [], -1), errorKind: 'timeout' }, check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])
-    },
+    tester: ({ prompt }) => testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])]),
   }))
   const first = calls.find(c => c.label === 'test #1').prompt
-  assert.match(first, /"name": "probe"[\s\S]*?"timeoutSeconds": 600/, 'clamped to the maximum')
+  assert.match(first, /"name": "probe"[\s\S]*?"timeoutSeconds": 1800/, 'clamped to the maximum')
   assert.match(first, /"name": "syntax"[\s\S]*?"timeoutSeconds": 300/, 'the default')
-  assert.match(first, /Bash tool's timeout set to its timeoutSeconds/)
-  // The timeout went to a builder as a failing check, not to the planner.
+  assert.match(first, /one at a time, never two at once/)
+  assert.match(first, /Bash tool's timeout set to that limit, at most 600 seconds/)
+  assert.match(first, /moves the check to the background, wait for it to finish until its timeoutSeconds have passed/)
+  assert.match(first, /stop it with the TaskStop tool before the next check/)
+})
+
+const timedOut = (name, seconds) => ({ ...check(name, 'error', [], -1), errorKind: 'timeout', durationSeconds: seconds })
+
+test('a check still running at its limit runs again alone with twice the limit, and no builder is sent to fix it', async () => {
+  // Issue #44: checks that passed in 310 s against a 300 s limit failed a milestone with repeated_failure.
+  const prompts = []
+  const { result, calls, roles } = await runLoop(baseArgs(), happy({
+    planner: probePlan(),
+    tester: ({ prompt }) => {
+      prompts.push(prompt)
+      if (/Run these verification checks again/.test(prompt)) return testOut([{ ...check('probe'), durationSeconds: 310 }])
+      return testOut([check('suite'), ...(prompt.includes('"probe"') ? [timedOut('probe', 300), check('syntax')] : [])])
+    },
+  }))
   assert.equal(result.status, 'ready')
-  assert.ok(calls.some(c => c.role === 'builder' && /Make check \\"probe\\" pass/.test(c.prompt)))
-  assert.ok(!calls.some(c => c.label === 'revise checks'))
+  assert.equal(roles.filter(r => r === 'builder').length, 1, 'only the planned build')
+  const again = calls.find(c => c.label === 'test #1, longer limits').prompt
+  assert.match(again, /"name": "probe"[\s\S]*?"timeoutSeconds": 600/)
+  assert.doesNotMatch(again, /"name": "suite"|"name": "syntax"/, 'the other checks\' results stand')
+  // The merged evidence has every check, and the probe passed.
+  assert.deepEqual(result.summary.verification.map(v => v.split(' (')[0] + ' ' + v.split(') ')[1].split(',')[0]), ['passed suite', 'passed probe', 'passed syntax'])
+  assert.deepEqual(result.trace.find(t => t.event === 'limits_raised').checks, [{ name: 'probe', from: 300, to: 600 }])
+  // The review and the judge see the passing run.
+  assert.match(calls.find(c => c.role === 'judge').prompt, /"name": "probe"[\s\S]*?"status": "passed"/)
+})
+
+test('time limits come from measured durations: twice the longest run, in this run and in earlier milestones', async () => {
+  const { result, calls } = await runLoop(baseArgs({
+    carriedChecks: [{ name: 'world', command: 'npm run test:world', kind: 'test', required: true, durationSeconds: 310 }],
+  }), happy({
+    planner: plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }] }),
+    tester: testOut([{ ...check('world'), durationSeconds: 320 }, { ...check('test'), durationSeconds: 400 }]),
+  }))
+  assert.equal(result.status, 'ready')
+  const baseline = calls.find(c => c.label === 'baseline').prompt
+  assert.match(baseline, /"name": "world"[\s\S]*?"timeoutSeconds": 620/)
+  assert.doesNotMatch(baseline, /durationSeconds": 310/, 'the measurement is not handed to the tester as a check field')
+  assert.match(baseline, /"name": "test"[\s\S]*?"timeoutSeconds": 300/)
+  const test1 = calls.find(c => c.label === 'test #1').prompt
+  assert.match(test1, /"name": "world"[\s\S]*?"timeoutSeconds": 640/)
+  assert.match(test1, /"name": "test"[\s\S]*?"timeoutSeconds": 800/)
+  // Measured slow, so builders leave it to the tester.
+  assert.match(calls.find(c => c.role === 'builder').prompt.split('## Slow checks')[1], /"world"/)
+  // A later milestone gets the longest finished run and the planned limit.
+  assert.deepEqual(result.requiredChecks.map(c => [c.name, c.durationSeconds]), [['world', 320], ['test', 400]])
+})
+
+test('a check that finished well within its limit before and now does not is hanging: it goes to the builders', async () => {
+  let n = 0
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: probePlan(),
+    tester: ({ prompt }) => {
+      if (!prompt.includes('"probe"')) return testOut([{ ...check('suite'), durationSeconds: 20 }])
+      return ++n === 1 ? testOut([timedOut('suite', 300), check('probe'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(!calls.some(c => /longer limits/.test(c.label)))
+  assert.ok(calls.some(c => c.role === 'builder' && /Make check \\"suite\\" pass/.test(c.prompt)))
+})
+
+test('a check still running at the longest limit stops the run with check_timeout', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: probePlan({ timeoutSeconds: 1800 }),
+    tester: ({ prompt }) => testOut([check('suite'), ...(prompt.includes('"probe"') ? [timedOut('probe', 1800), check('syntax')] : [])]),
+    shipper: never('shipper'),
+  }))
+  assert.equal(result.terminationReason, 'check_timeout')
+  assert.match(result.detail, /probe/)
+  assert.match(result.nextSteps.join(' '), /split command/)
+  assert.ok(!calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)))
+})
+
+test('a baseline check still running at its limit runs again with a longer one', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: probePlan(),
+    tester: ({ prompt }) => {
+      if (/Run these verification checks again/.test(prompt)) return testOut([{ ...check('suite'), durationSeconds: 450 }])
+      return testOut([prompt.includes('"probe"') ? check('suite') : timedOut('suite', 300), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])])
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(calls.some(c => c.label === 'baseline, longer limits'))
+  assert.match(calls.find(c => c.label === 'test #1').prompt, /"name": "suite"[\s\S]*?"timeoutSeconds": 900/)
 })
 
 test('commit shas are constrained by the schema, so a malformed one is retried by the runtime', async () => {

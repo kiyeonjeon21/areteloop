@@ -36,7 +36,11 @@ const BLOCKING_SEVERITIES = ['critical', 'high']
 // Project-wide check kinds. Only these run at baseline: a probe for code not written yet tells the
 // baseline nothing, and can fail or hang for reasons unrelated to the project's health.
 const PROJECT_KINDS = ['test', 'lint', 'typecheck', 'build']
-const CHECK_TIMEOUT = { default: 300, min: 10, max: 600 }
+// Seconds. A check longer than the Bash tool's own limit (BASH_TIMEOUT_MAX) is moved to the
+// background by Claude Code and waited for; background commands may run 30 minutes in unattended
+// runs by default, which is the longest limit (see docs/RESEARCH.md).
+const CHECK_TIMEOUT = { default: 300, min: 10, max: 1800 }
+const BASH_TIMEOUT_MAX = 600
 // A check that took this long is slow: builders, the simplifier and the judge leave it to the
 // tester, and a failing run of it is retried once on its own before it counts.
 const SLOW_SECONDS = 60
@@ -101,7 +105,7 @@ const CHECK = obj({
   kind: { type: 'string', enum: ['test', 'lint', 'typecheck', 'build', 'e2e', 'other'] },
   required: bool,
 })
-CHECK.properties.timeoutSeconds = { type: 'integer', description: 'how long the check may run before it counts as hung; default 300, at most 600' }
+CHECK.properties.timeoutSeconds = { type: 'integer', description: 'how long the check may run before it counts as hung; default 300, at most 1800. areteloop raises it to twice the longest time the check has taken' }
 CHECK.properties.slow = { type: 'boolean', description: 'true when the check takes more than a minute (an end-to-end or browser suite, a full integration run). Only the tester runs slow checks in full' }
 
 const PLAN = obj({
@@ -285,8 +289,13 @@ const S = {
   spec: A.spec || null,
   plan: A.plan || null,
   baseline: A.baseline || null,
+  // The longest time each check has taken in this run and in earlier milestones, by name. A check
+  // that hit its limit took at least that long. Time limits and the slow list are derived from it.
+  measured: new Map(),
+  // The same, from runs that finished: what tells a check that hangs from one that is just long.
+  finished: new Map(),
   // Names of checks measured slow in this run (see SLOW_SECONDS).
-  measuredSlow: new Set(measuredSlowNames(A.baseline)),
+  measuredSlow: new Set(),
   // The head and findings of the latest review and verdict, so a later look can start from them.
   reviewed: null,
   judged: null,
@@ -302,6 +311,9 @@ const S = {
   withinBudget: true,
   mergedChecks: [],
 }
+
+for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) noteDuration(c.name, c.durationSeconds, true)
+noteDurations(A.baseline, [])
 
 let RESULT
 try {
@@ -641,30 +653,89 @@ function acceptBuild(out, tasks) {
   markDone(out.completedTaskIds, tasks)
 }
 
-async function runTests(phaseTitle, it) {
+// Runs the planned checks, or only the named ones, once.
+async function testOnce(phaseTitle, it, only) {
   const baseline = phaseTitle === 'Baseline'
   const planned = S.plan ? S.plan.checks : []
-  const checks = (baseline ? planned.filter(c => PROJECT_KINDS.includes(c.kind)) : planned).map(withTimeout)
+  const checks = (baseline ? planned.filter(c => PROJECT_KINDS.includes(c.kind)) : planned)
+    .filter(c => !only || only.includes(c.name))
+    .map(withTimeout)
   if (baseline && S.plan && !checks.length) {
     log('no project-wide checks to record at baseline; the probes for this change run after the build')
-    return { headSha: S.head, checks: [], workingTreeClean: true, notes: 'no project-wide checks' }
+    return { test: { headSha: S.head, checks: [], workingTreeClean: true, notes: 'no project-wide checks' }, atLimit: [] }
   }
   const prompt = [
-    baseline
-      ? 'Run the verification checks on the unchanged code to record the baseline. Failures here are pre-existing.'
-      : 'Run the verification checks on the current code and report exactly what happened.',
+    only
+      ? 'Run these verification checks again on the current code: they were still running at their time limit, which is now longer. Report exactly what happened.'
+      : baseline
+        ? 'Run the verification checks on the unchanged code to record the baseline. Failures here are pre-existing.'
+        : 'Run the verification checks on the current code and report exactly what happened.',
     checks.length
       ? section('Checks to run, in order', json(checks))
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
-    checks.length ? 'Run each check with the Bash tool\'s timeout set to its timeoutSeconds (in milliseconds: timeoutSeconds x 1000). A check still running then is status error, errorKind timeout.' : '',
+    checks.length ? `Run the checks one at a time, never two at once. Give each its timeoutSeconds: run it with the Bash tool's timeout set to that limit, at most ${BASH_TIMEOUT_MAX} seconds (in milliseconds: seconds x 1000). If the limit is longer and the tool moves the check to the background, wait for it to finish until its timeoutSeconds have passed in total. A check still running at its timeoutSeconds is status error, errorKind timeout: stop it with the TaskStop tool before the next check, and report durationSeconds as its limit.` : '',
     'Report how long each check ran in durationSeconds.',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
-  const out = await call('tester', phaseTitle, it, prompt, TEST, { label: phaseTitle === 'Baseline' ? 'baseline' : `test #${it}` })
+  const label = only ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
+  const out = await call('tester', phaseTitle, it, prompt, TEST, { label })
   const normalized = normalizeTest(out, checks)
-  for (const name of measuredSlowNames(normalized)) S.measuredSlow.add(name)
-  if (phaseTitle !== 'Baseline') S.lastTest = normalized
-  return normalized
+  // Judged against what was known before this run: a check that used to finish well within its
+  // limit and now does not is hanging, which is the code's problem, not the limit's.
+  const atLimit = normalized.checks
+    .filter(c => c.required && c.status === 'error' && c.errorKind === 'timeout')
+    .map(c => ({ c, ranWith: (checks.find(x => x.name === c.name) || {}).timeoutSeconds }))
+    .filter(x => Number.isInteger(x.ranWith) && !hangs(x.c.name, x.ranWith))
+  noteDurations(normalized, checks)
+  return { test: normalized, atLimit }
+}
+
+// A check that runs past its time limit is not failing code (issue #44): checks passed in 310 s
+// against a 300 s limit, and builders sent to fix them found nothing to fix. Such a check counts as
+// having taken at least its limit, which doubles the limit derived from it, and it runs again on
+// the same code with no builder in between; the other checks' results stand. Only a check that used
+// to finish in under half its limit is treated as hanging, and goes to the builders as failing.
+async function runTests(phaseTitle, it) {
+  let { test, atLimit } = await testOnce(phaseTitle, it)
+  while (atLimit.length) {
+    const capped = atLimit.filter(x => x.ranWith >= CHECK_TIMEOUT.max)
+    if (capped.length) {
+      throw halt('check_timeout', `These required checks were still running at the longest time limit areteloop allows (${CHECK_TIMEOUT.max} s):\n${describeChecks(capped.map(x => x.c))}`)
+    }
+    const raised = atLimit.map(x => ({ name: x.c.name, from: x.ranWith, to: limitOf(x.c.name) }))
+    log(`${raised.length} required check(s) were still running at their time limit; they run again with longer limits (${raised.map(x => `${x.name}: ${x.from} s to ${x.to} s`).join(', ')})`)
+    S.trace.push({ iteration: it, event: 'limits_raised', checks: raised })
+    const again = await testOnce(phaseTitle, it, raised.map(x => x.name))
+    test = Object.assign({}, again.test, {
+      checks: test.checks.map(c => again.test.checks.find(x => x.name === c.name) || c),
+      workingTreeClean: test.workingTreeClean !== false && again.test.workingTreeClean !== false,
+    })
+    atLimit = again.atLimit
+  }
+  if (phaseTitle !== 'Baseline') S.lastTest = test
+  return test
+}
+
+function hangs(name, ranWith) {
+  const before = S.finished.get(name)
+  return Number.isInteger(before) && before * 2 <= ranWith
+}
+
+function noteDurations(test, checks) {
+  if (!test || !Array.isArray(test.checks)) return
+  for (const c of test.checks) {
+    const p = checks.find(x => x.name === c.name)
+    const took = Number.isInteger(c.durationSeconds) ? c.durationSeconds : 0
+    if (c.status !== 'error') noteDuration(c.name, took, true)
+    else if (c.errorKind === 'timeout' && p) noteDuration(c.name, Math.max(took, p.timeoutSeconds), false)
+  }
+}
+
+function noteDuration(name, seconds, finished) {
+  if (typeof name !== 'string' || !Number.isInteger(seconds) || seconds <= 0) return
+  if (!(S.measured.get(name) >= seconds)) S.measured.set(name, seconds)
+  if (finished && !(S.finished.get(name) >= seconds)) S.finished.set(name, seconds)
+  if (seconds >= SLOW_SECONDS) S.measuredSlow.add(name)
 }
 
 async function review(it) {
@@ -1020,10 +1091,6 @@ function isSlow(c) {
   return c.slow === true || c.kind === 'e2e' || S.measuredSlow.has(c.name)
 }
 
-function measuredSlowNames(test) {
-  return test && Array.isArray(test.checks) ? test.checks.filter(c => Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS).map(c => c.name) : []
-}
-
 function integratePrompt(usable) {
   return [
     `Integrate ${usable.length} finished worktree lane(s) into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}, in the order below. Run exactly these steps there.`,
@@ -1112,7 +1179,12 @@ function markDone(reported, tasks) {
 // A check with the same name or the same command as an earlier one is the same check: it runs
 // once, under the earlier name, required if either copy was, with the longer time limit.
 function withCarriedChecks(checks) {
-  const carried = Array.isArray(A.carriedChecks) ? A.carriedChecks.map(c => Object.assign({}, c, { required: true })) : []
+  // A carried check's measured time is already in S.measured; agents get the check alone.
+  const carried = Array.isArray(A.carriedChecks) ? A.carriedChecks.map(c => {
+    const x = Object.assign({}, c, { required: true })
+    delete x.durationSeconds
+    return x
+  }) : []
   const out = []
   for (const c of carried.concat(checks)) {
     const prev = out.find(x => x.name === c.name || sameCommand(x.command, c.command))
@@ -1133,9 +1205,26 @@ function sameCommand(a, b) {
   return norm(a) === norm(b)
 }
 
+// A check's time limit: what was planned (or the default), raised to twice the longest time it has
+// taken in this run or an earlier milestone, within CHECK_TIMEOUT.
 function withTimeout(c) {
-  const t = Number.isInteger(c.timeoutSeconds) ? c.timeoutSeconds : CHECK_TIMEOUT.default
+  const planned = Number.isInteger(c.timeoutSeconds) ? c.timeoutSeconds : CHECK_TIMEOUT.default
+  const seen = S.measured.get(c.name)
+  const t = Math.max(planned, Number.isInteger(seen) ? seen * 2 : 0)
   return Object.assign({}, c, { timeoutSeconds: Math.min(CHECK_TIMEOUT.max, Math.max(CHECK_TIMEOUT.min, t)) })
+}
+
+function carriedCheck(c) {
+  const out = { name: c.name, command: c.command, kind: c.kind, required: true }
+  if (Number.isInteger(c.timeoutSeconds)) out.timeoutSeconds = c.timeoutSeconds
+  if (c.slow === true) out.slow = true
+  if (S.finished.has(c.name)) out.durationSeconds = S.finished.get(c.name)
+  return out
+}
+
+function limitOf(name) {
+  const c = S.plan && S.plan.checks.find(x => x.name === name)
+  return withTimeout(c || { name }).timeoutSeconds
 }
 
 function unrunnable(test, kinds) {
@@ -1268,7 +1357,8 @@ function report(status, reason, detail, output) {
     ship: S.ship ? { status: S.ship.status, branch: S.ship.branch, prUrl: S.ship.prUrl, title: S.ship.title } : null,
     unresolved,
     preexistingFailures: S.preexisting,
-    requiredChecks: S.plan ? S.plan.checks.filter(c => c.required).map(c => ({ name: c.name, command: c.command, kind: c.kind, required: true })) : [],
+    // With the planned limit and the longest finished run, so later milestones give the check enough time.
+    requiredChecks: S.plan ? S.plan.checks.filter(c => c.required).map(c => carriedCheck(c)) : [],
     milestone: MS ? MS.id : undefined,
     trace: S.trace,
     tokensSpent: tokensSpent(),
@@ -1337,6 +1427,7 @@ function nextSteps(status, reason) {
     budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). Run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
     check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
+    check_timeout: [`A required check was still running after ${CHECK_TIMEOUT.max / 60} minutes (see detail). Run it by hand to see how long it takes, then run /areteloop:resume with a split command in your answer, for example one end-to-end project or test directory per check.`],
     pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
   }
   return steps[reason] || steps[status] || []

@@ -87,6 +87,25 @@ test('earlier milestones\' required checks stay required in later milestones', a
   for (const name of ['test-M1', 'test-M2', 'test-M3']) assert.match(lastTest.prompt, new RegExp(`"name": "${name}"`))
 })
 
+test('a carried check keeps the longest time it took, so later milestones give it enough time', async () => {
+  // Issue #44: carried checks lost their limits and got 300 s, although they took 310 s in every milestone.
+  const seconds = { 'test-M1': 310, 'test-M2': 20 }
+  let pass = 0
+  const { result, workflows, calls } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    tester: ({ prompt }) => {
+      pass++
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      return testOut(names.map(n => ({ ...check(n), durationSeconds: n === 'test-M1' && pass > 4 ? 290 : seconds[n] || 5 })))
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(workflows[1].args.carriedChecks, [{ name: 'test-M1', command: 'npm test -- M1', kind: 'test', required: true, durationSeconds: 310 }])
+  // The longest run is kept when a later milestone measures it again, shorter.
+  assert.equal(workflows[2].args.carriedChecks.find(c => c.name === 'test-M1').durationSeconds, 310)
+  const m3 = calls.filter(c => c.role === 'tester').at(-1).prompt
+  assert.match(m3, /"name": "test-M1"[\s\S]*?"timeoutSeconds": 620/)
+})
+
 test('a later milestone that breaks an earlier one fails its gate', async () => {
   const { result } = await runRoadmap(roadmapArgs({ limits: { maxIterations: 1 } }), milestoneResponders({
     tester: ({ prompt }) => {
