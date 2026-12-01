@@ -780,7 +780,7 @@ test('budget flags are parsed and validated, and prepare shows the limits', () =
   } finally { r.cleanup() }
 })
 
-test('tokens of earlier attempts reach the next one, and status reports time, tokens and per-milestone cost', () => {
+test('status reports time and measured tokens against the limits, and per-milestone cost', () => {
   const r = tempRepo()
   try {
     const cwd = process.cwd()
@@ -796,17 +796,17 @@ test('tokens of earlier attempts reach the next one, and status reports time, to
     addEvent(r.dir, a.runId, { at: t(40), role: 'definer', phase: 'define', iteration: 0, milestone: 'M1', output: { blockingQuestions: [], acceptanceCriteria: [] } })
     addEvent(r.dir, a.runId, { at: t(30), role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { checks: [] } })
     addEvent(r.dir, a.runId, { at: t(28), role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [], tokens: 120000, tokensSpent: 150000 } } })
-    addEvent(r.dir, a.runId, { at: t(27), role: 'recorder', phase: 'budget', iteration: 0, output: { withinTime: true, tokensSpent: 160000 } })
-    // The attempt is interrupted after the budget check; a resume follows.
+    appendFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'usage.jsonl'), JSON.stringify({ role: 'roadmapper', milestone: null, turns: 4, tokens: { input: 1, output: 160000, cacheRead: 0, cacheWrite: 0 }, commands: [] }) + '\n')
+    // The attempt is interrupted; a resume follows. Limits are kept by the plugin hook from the
+    // run's evidence, so no token count is handed to the workflow.
     const res = prepare({ phase: 'resume' }, r.dir)
-    assert.equal(res.tokensBefore, 160000, 'the highest total the interrupted attempt recorded')
+    assert.equal(res.tokensBefore, undefined)
     const d = statusData(a.runId, r.dir)
     assert.equal(d.budget.tokens, 160000)
     assert.deepEqual(d.milestones.map(m => [m.id, m.minutes, m.agents, m.tokens]), [['M1', 12, 2, 120000], ['M2', null, null, null]])
     const text = status(a.runId, r.dir)
     assert.match(text, /^Time working: \d+ min of 120, across 2 attempt\(s\)$/m)
-    assert.match(text, /^Output token limit: 160k of 1\.0m used/m)
-    assert.match(text, /^Tokens: not measured for this run/m)
+    assert.match(text, /^Output token limit: 160k of 1\.0m used, measured from the agents' transcripts$/m)
     assert.match(text, /M1 +passed +one +\(12 min working, 2 agent outputs, 120k output tokens \(runtime count\)\)/)
     // The estimate for a new roadmap in this repository comes from that passed milestone.
     finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)

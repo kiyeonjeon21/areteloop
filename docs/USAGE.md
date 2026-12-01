@@ -120,8 +120,9 @@ A run that reaches a limit stops with `budget_reached`; passed milestones are ke
 
 How the limits are measured:
 
-- Output tokens are counted by the workflow runtime, for the current attempt; earlier attempts' counts come from the evidence each attempt recorded. An attempt that was interrupted counts only up to its last record.
-- The workflow cannot read a clock. Before each milestone it asks a recorder agent whether the run is within its time, and the plugin's hook accepts only the true answer, computed from the run's recorded start and end times.
+- Time is the run's working time from its recorded attempts.
+- Output tokens are measured from each agent's transcript when it ends, over every attempt (see `/areteloop:status`). If no agent's tokens can be measured, a token limit stops the run rather than going unchecked.
+- The workflow cannot read a clock or a file. With a limit, every agent also reports whether the run is still within it, the plugin's hook accepts only the true answer, and the workflow reads the latest one before each milestone and iteration. No agent is spent on the check.
 
 When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
 `/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.

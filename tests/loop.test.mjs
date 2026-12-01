@@ -641,23 +641,26 @@ test('property: a check that cannot run never leads to Ship', async () => {
   }
 })
 
-test('a single run checks its time limit between iterations, never before the first', async () => {
-  const recorder = ctx => (ctx.opts.schema.properties.withinTime ? { withinTime: false, tokensSpent: ctx.opts.schema.properties.tokensSpent.const } : happy().recorder(ctx))
-  // Iteration 1 fails the gate; the check before iteration 2 says the time is up.
-  const { result, calls, recorded } = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy({ recorder, judge: [verdict('FAIL'), verdict('PASS')], shipper: never('shipper') }))
+test('a single run checks its time limit between iterations from its agents\' answers, never before the first', async () => {
+  // Iteration 1 fails the gate, and its judge reports that the time is up.
+  const { result, calls, recorded } = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy({ withinBudget: ({ role }) => role !== 'judge', judge: [verdict('FAIL'), verdict('PASS')], shipper: never('shipper') }))
   assert.equal(result.terminationReason, 'budget_reached')
   assert.match(result.detail, /used its 30 minutes/)
-  assert.equal(recorded.filter(r => r.label === 'budget check').length, 1)
+  assert.equal(result.withinBudget, false)
   assert.equal(calls.filter(c => c.role === 'builder').length, 1, 'iteration 2 never built')
-  const ok = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy())
+  assert.deepEqual(recorded.map(r => r.label), ['record report'], 'no agent is spent on the check')
+  // An answer of false before the first iteration does not stop it: a step in progress finishes.
+  const ok = await runLoop(baseArgs({ limits: { maxMinutes: 30 } }), happy({ withinBudget: () => false }))
   assert.equal(ok.result.status, 'ready')
-  assert.equal(ok.recorded.filter(r => r.label === 'budget check').length, 0, 'a run that passes in one iteration is never checked')
+  // Once an agent has said the time is up, later prompts carry that, so agents need not be refused first.
+  assert.match(ok.calls[0].prompt, /"withinBudget": true\}/)
+  assert.ok(ok.calls.slice(1).every(c => /"withinBudget": false\}/.test(c.prompt)))
 })
 
-test('a single run stops at its output token limit between iterations and reports its tokens', async () => {
-  const { result } = await runLoop(baseArgs({ limits: { maxTokens: 5000 } }), happy({ judge: verdict('FAIL'), shipper: never('shipper') }), { budget: countingBudget(1000) })
-  assert.equal(result.terminationReason, 'budget_reached')
-  assert.ok(result.tokensSpent >= 5000)
+test('the latest answer counts: a run back within its limit is not stopped by an older answer', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxTokens: 50000 } }), happy({ withinBudget: ({ role }) => role !== 'reviewer', judge: [verdict('FAIL'), verdict('PASS')] }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.iterations, 2)
 })
 
 // ---------------------------------------------------------------------------

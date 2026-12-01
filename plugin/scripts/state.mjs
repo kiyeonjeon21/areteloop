@@ -530,8 +530,7 @@ function roadmapResume(run, evs) {
 }
 
 function workflowArgs(run, phase, facts, extra) {
-  const evs = events(run.repo.root, run.runId)
-  const budgetFacts = { tokensBefore: tokensBefore(run, evs) }
+  const budgetFacts = {}
   if (run.kind === 'roadmap') {
     const est = estimate(run.repo.root)
     if (est) budgetFacts.estimate = est
@@ -576,29 +575,6 @@ export function elapsedMs(run, now = Date.now()) {
     if (Number.isFinite(start) && Number.isFinite(end) && end > start) ms += end - start
   }
   return ms
-}
-
-// Output tokens each attempt recorded. The workflow can count only its own invocation
-// (budget.spent()), so it records that running total with every milestone record, budget check
-// and final report; an attempt's tokens are the highest total it recorded.
-function tokensPerAttempt(run, evs) {
-  const hist = run.history || []
-  return hist.map((h, i) => {
-    const end = i + 1 < hist.length ? hist[i + 1].startedAt : null
-    let max = 0
-    for (const e of evs) {
-      if (e.role !== 'recorder' || !e.at || e.at < h.startedAt || (end && e.at >= end)) continue
-      const o = e.output || {}
-      const t = [o.tokensSpent, o.report && o.report.tokensSpent, o.result && o.result.tokensSpent].find(Number.isInteger)
-      if (t > max) max = t
-    }
-    return max
-  })
-}
-
-// Tokens of every attempt before the current one.
-function tokensBefore(run, evs) {
-  return tokensPerAttempt(run, evs).slice(0, -1).reduce((a, b) => a + b, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,7 +980,7 @@ export function statusData(runId, cwd) {
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
-  const budgetUse = { elapsedMs: elapsedMs(run), tokens: tokensPerAttempt(run, ev).reduce((a, b) => a + b, 0), maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
+  const budgetUse = { elapsedMs: elapsedMs(run), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use) } : null
   return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
@@ -1093,10 +1069,10 @@ export function status(runId, cwd, { asJson = false } = {}) {
       lines.push('Commands that took the most time (all roles):')
       for (const c of slow) lines.push(`  ${String(Math.round(c.seconds / 60)).padStart(4)} min  ${String(c.runs).padStart(3)} run(s)  ${c.command.slice(0, 100)}  (${Object.entries(c.roles).map(([r, n]) => `${r} ${n}`).join(', ')})`)
     }
-  } else if (b.tokens) {
+  } else if (d.events) {
     lines.push('Tokens: not measured for this run. areteloop reads them from the agents\' transcripts since 0.4.1.')
   }
-  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, as the workflow runtime counts them`)
+  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, measured from the agents' transcripts`)
   if (d.change && (d.change.product.added || d.change.tests.added)) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))
