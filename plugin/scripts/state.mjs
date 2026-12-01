@@ -16,6 +16,7 @@ import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync
 import { homedir } from 'node:os'
 import { join, resolve, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
@@ -275,19 +276,21 @@ export function prepare(input, cwd) {
   if (!facts.inGitRepo) throw new UserError('areteloop runs inside a git repository. Run `git init` and commit first, or pass --init-commit to have areteloop create the first commit.')
   if (!facts.hasCommits) throw new UserError('The repository has no commits yet. Make an initial commit first, or pass --init-commit to have areteloop create it.')
   const root = facts.root
-  const { config, errors } = loadConfig(root, input.flags || {})
+  const { config, errors, warnings } = loadConfig(root, input.flags || {})
   if (errors.length) throw new UserError(`Invalid configuration:\n${errors.join('\n')}`)
 
   ensureExcluded(root)
 
-  if (phase === 'resume') return resumeRun(input, facts, config)
-
-  let run = null
-  if (ATTACH_PHASES.includes(phase)) run = attachableRun(root, facts, phase, input.runId)
-  if (phase === 'build' && !run) throw new UserError('Nothing to build: run /areteloop:plan first, or use /areteloop:run.')
-
-  if (run) return attach(run, phase, input, facts, config)
-  return createRun(phase, input, facts, config)
+  const out = (() => {
+    if (phase === 'resume') return resumeRun(input, facts, config)
+    let run = null
+    if (ATTACH_PHASES.includes(phase)) run = attachableRun(root, facts, phase, input.runId)
+    if (phase === 'build' && !run) throw new UserError('Nothing to build: run /areteloop:plan first, or use /areteloop:run.')
+    if (run) return attach(run, phase, input, facts, config)
+    return createRun(phase, input, facts, config)
+  })()
+  if (warnings.length) out.warnings = warnings
+  return out
 }
 
 function createRun(phase, input, facts, config) {
@@ -847,7 +850,31 @@ export function finalizeRun(root, runId, result) {
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   cleanupWorktrees(root, runId)
+  notify(root, runId, clean)
   return true
+}
+
+// The user's notifyCommand (from their own configuration only) runs when a run ends or is
+// stopped, so a run waiting for an answer is not found only by polling (issue #33). It gets the
+// facts in environment variables, never in the command text, and it cannot affect the run.
+const NOTIFY_TIMEOUT_MS = 10000
+
+export function notify(root, runId, result) {
+  const command = loadConfig(root).config.notifyCommand
+  if (!command) return false
+  const detail = String(result.detail || '').split('\n')[0].slice(0, 300)
+  try {
+    const r = spawnSync(command, {
+      shell: true,
+      cwd: root,
+      stdio: 'ignore',
+      timeout: NOTIFY_TIMEOUT_MS,
+      env: { ...process.env, ARETELOOP_RUN_ID: runId, ARETELOOP_STATUS: String(result.status || ''), ARETELOOP_REASON: String(result.terminationReason || ''), ARETELOOP_DETAIL: redact(detail), ARETELOOP_REPO: root },
+    })
+    return r.status === 0
+  } catch {
+    return false
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -919,6 +946,7 @@ export function stop(runId, cwd) {
   writeJSON(path, run)
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
+  notify(root, id, { status: 'stopped', terminationReason: 'stopped_by_user', detail: '' })
   return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
 }
 

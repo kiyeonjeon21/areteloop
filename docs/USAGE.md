@@ -149,6 +149,7 @@ areteloop keeps what users will notice in the gate:
 
 - The definer writes `userVisibleChanges` first: what a user of the product will notice once the work ships, and how to see it (a screen, a page, a command and its output). Internal work, such as a refactoring, has none and says why.
 - The judge checks each one the way a user would, with the project's own tools (a dev server, a headless browser the project uses, the CLI), and reports what it ran and saw. The gate stays closed until every one is met; a passing test that asserts it is supporting evidence, not proof.
+- Some changes cannot be seen live under the constraints you gave, for example a retry path that needs tables from a migration you apply later. The definer checks each change against your constraints and, only then, marks it `not_possible`, quotes the constraint in `blockedBy`, and names the `substituteEvidence` the judge must check instead (named tests, a dry run). The judge reports how it checked each change, and the gate accepts substitute evidence only for changes declared that way. If the judge could not check a change the specification did not declare, the definer decides once, from your constraints, before the run asks you anything. The report says which changes were verified by substitute evidence, and why not live.
 - In a roadmap, each milestone states its `userOutcome`, which becomes its definer's starting point.
 - An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
 - `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users.
@@ -234,6 +235,10 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "allowCoAuthorTrailer": false
 }
 ```
+
+`notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
+It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
+For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
 
 `allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
 Set it to `true` to keep Claude Code's default attribution in areteloop commits.

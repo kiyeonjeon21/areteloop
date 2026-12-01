@@ -86,6 +86,9 @@ const SPEC = obj({
       id: { type: 'string', description: 'UV-1, UV-2, ...' },
       description: { type: 'string', description: 'the change as a user experiences it' },
       howToObserve: { type: 'string', description: 'how the judge can see it the way a user would: the screen, page, command or output to open, and what it shows' },
+      liveCheck: { type: 'string', enum: ['possible', 'not_possible'], description: 'not_possible only when a constraint the user stated keeps the judge from seeing it live (for example a migration the user applies later, or no paid API calls)' },
+      blockedBy: { type: 'string', description: 'for not_possible: the user\'s constraint that prevents a live check, quoted; empty otherwise' },
+      substituteEvidence: { type: 'string', description: 'for not_possible: what the judge accepts instead, named so it can be checked (test names, a dry-run command, a rendered output); empty otherwise' },
     }),
   },
   noUserVisibleChangeReason: { type: 'string', description: 'why nothing changes for users, when userVisibleChanges is empty (for example an internal refactoring); empty otherwise' },
@@ -215,7 +218,12 @@ const JUDGE = obj({
   userVisible: {
     type: 'array',
     description: 'one entry per user-visible change in the specification, checked the way a user would see it',
-    items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, evidence: { type: 'string', description: 'what you ran or opened, and what it showed' } }),
+    items: obj({
+      id: str,
+      status: { type: 'string', enum: ['met', 'unmet', 'unknown'] },
+      how: { type: 'string', enum: ['observed', 'substitute', 'none'], description: 'observed: you saw it the way a user would. substitute: the specification declares it not_possible and you checked its substituteEvidence. none: you could not check it' },
+      evidence: { type: 'string', description: 'what you ran or opened, and what it showed' },
+    }),
   },
   confidence: { type: 'number', description: '0 to 1; advisory only' },
 })
@@ -373,6 +381,7 @@ async function loop() {
   let redefined = false
   let replanned = false
   let checksRevised = false
+  let declaredOnce = false
   const startIteration = Number.isInteger(A.iterationsUsed) ? A.iterationsUsed + 1 : 1
 
   for (let it = startIteration; ; it++) {
@@ -441,6 +450,18 @@ async function loop() {
     }
     prevSignature = signature
 
+    const unobserved = undeclaredUnobserved(judge)
+    if (unobserved.length && !declaredOnce) {
+      declaredOnce = true
+      const declared = await declareUnobservable(unobserved, it)
+      log(`iteration ${it}: the judge could not check ${unobserved.length} user-visible change(s) live; ${declared.length ? `the specification now declares ${declared.join(', ')} not checkable live under the user's constraints, with substitute evidence` : 'none is impossible to check under the user\'s constraints'}`)
+      if (declared.length) {
+        // Nothing to build: the next iteration verifies again and asks the judge with the declaration.
+        prevSignature = null
+        tasks = []
+        continue
+      }
+    }
     if (judge && judge.rootCause === 'requirements' && !redefined) {
       redefined = true
       log('judge found a requirements problem: returning to Define and Plan once')
@@ -690,7 +711,8 @@ async function simplifyAndVerify(it) {
 async function judgeRun(it) {
   const prompt = [
     `Judge whether the changes between ${REPO.baseSha} and HEAD satisfy the specification. Inspect the diff and the code yourself; do not rely on any agent's description of its own work.`,
-    S.spec && (S.spec.userVisibleChanges || []).length ? 'Check every entry of userVisibleChanges the way a user would see it, following its howToObserve, and report each in userVisible. Passing tests alone do not make one met.' : '',
+    S.spec && (S.spec.userVisibleChanges || []).length ? 'Check every entry of userVisibleChanges the way a user would see it, following its howToObserve, and report each in userVisible with how you checked it. Passing tests alone do not make one met.' : '',
+    S.spec && (S.spec.userVisibleChanges || []).some(substituteAllowed) ? `The specification declares that ${S.spec.userVisibleChanges.filter(substituteAllowed).map(u => u.id).join(', ')} cannot be checked live under the user's constraints. For those, check the named substituteEvidence yourself (read and run the tests, run the dry run) and report how: substitute. For every other change, substitute evidence does not count.` : '',
     section('Specification', json(S.spec)),
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks.map(t => ({ id: t.id, title: t.title, files: t.files })) })) : '',
     section('Verification evidence (commands and exit codes)', json(testSummary(S.lastTest))),
@@ -778,10 +800,14 @@ function gateOf(ev, blocking, judge) {
       }
       for (const u of judge.unrelatedChanges) reasons.push(`unrelated change: ${u}`)
       for (const u of judge.unjustifiedComplexity) reasons.push(`unjustified complexity: ${u}`)
-      // Passing tests are not enough: what a user will notice must be seen to be true.
+      // Passing tests are not enough: what a user will notice must be seen to be true. Substitute
+      // evidence counts only where the specification declared, up front, the user's constraint that
+      // keeps it from being seen live.
       for (const uv of S.spec ? S.spec.userVisibleChanges || [] : []) {
         const c = (judge.userVisible || []).find(x => x.id === uv.id)
         if (!c || c.status !== 'met') reasons.push(`user-visible change ${uv.id} ${c ? c.status : 'not checked'}: ${uv.description}`)
+        else if (c.how === 'substitute' && !substituteAllowed(uv)) reasons.push(`user-visible change ${uv.id} was met only by substitute evidence, which its specification does not allow: ${uv.description}`)
+        else if (c.how === 'none') reasons.push(`user-visible change ${uv.id} was not checked: ${uv.description}`)
       }
       if (judge.verdict !== 'PASS') {
         reasons.push(`judge verdict ${judge.verdict}`)
@@ -792,6 +818,47 @@ function gateOf(ev, blocking, judge) {
   const pass = reasons.length === 0 && !!judge && judge.verdict === 'PASS'
   if (judge && judge.verdict === 'PASS' && !pass) log('judge said PASS but objective conditions failed; the gate stays closed')
   return { pass, reasons }
+}
+
+function substituteAllowed(uv) {
+  return uv.liveCheck === 'not_possible' && !!String(uv.blockedBy || '').trim() && !!String(uv.substituteEvidence || '').trim()
+}
+
+// User-visible changes the judge could not check live although the specification did not say
+// they cannot be. The constraint may be real (issue #33: a migration the user applies later), so
+// the definer decides once, from the user's own constraints, before anyone is asked.
+function undeclaredUnobserved(judge) {
+  if (!judge || !S.spec) return []
+  return (S.spec.userVisibleChanges || []).filter(uv => {
+    const c = (judge.userVisible || []).find(x => x.id === uv.id)
+    return c && c.status === 'unknown' && !substituteAllowed(uv)
+  }).map(uv => ({ uv, check: (judge.userVisible || []).find(x => x.id === uv.id) }))
+}
+
+async function declareUnobservable(list, it) {
+  const prompt = [
+    'The independent judge could not check these user-visible changes live. Decide for each one, from the constraints the user stated and nothing else, whether a live check is impossible under them.',
+    section('Requirement (from the user)', A.requirement),
+    A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
+    section('Changes the judge could not check, with what it tried', json(list.map(x => ({ id: x.uv.id, description: x.uv.description, howToObserve: x.uv.howToObserve, judge: x.check.evidence })))),
+    section('Current specification', json(S.spec)),
+    'Return the specification unchanged except for these changes\' liveCheck, blockedBy and substituteEvidence. Set not_possible only when a stated constraint prevents the live check; then quote that constraint in blockedBy, and name in substituteEvidence what already covers the change (test names, a dry-run command) after reading them in the repository. Otherwise keep possible: a check that is merely hard is not impossible.',
+  ].join('\n')
+  const out = await call('definer', 'Define', it, prompt, SPEC, { label: 'declare unobservable changes' })
+  const ids = new Set(list.map(x => x.uv.id))
+  const declared = []
+  // Only the three fields change, and only for these changes: the rest of the specification stays as it was.
+  S.spec = Object.assign({}, S.spec, {
+    userVisibleChanges: S.spec.userVisibleChanges.map(uv => {
+      const n = ids.has(uv.id) && (out.userVisibleChanges || []).find(x => x.id === uv.id)
+      if (!n) return uv
+      const next = Object.assign({}, uv, { liveCheck: n.liveCheck, blockedBy: n.blockedBy, substituteEvidence: n.substituteEvidence })
+      if (substituteAllowed(next)) declared.push(uv.id)
+      return next
+    }),
+  })
+  S.trace.push({ iteration: it, event: 'unobservable_declared', declared })
+  return declared
 }
 
 function remediationTasks(ev, blocking, judge, it) {
@@ -1219,7 +1286,8 @@ function summarize() {
     acceptanceCriteria: S.spec ? S.spec.acceptanceCriteria.map(c => `${c.id}${c.required ? '' : ' (optional)'}: ${c.description}`) : [],
     userVisibleChanges: S.spec ? (S.spec.userVisibleChanges || []).map(u => {
       const c = S.lastJudge && (S.lastJudge.userVisible || []).find(x => x.id === u.id)
-      return `${u.id}${c ? ` ${c.status}` : ''}: ${u.description}`
+      const via = c && c.status === 'met' && c.how === 'substitute' ? ` (verified by ${u.substituteEvidence}; not live because of: ${u.blockedBy})` : ''
+      return `${u.id}${c ? ` ${c.status}` : ''}: ${u.description}${via}`
     }) : [],
     questions: S.spec ? S.spec.blockingQuestions : [],
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],

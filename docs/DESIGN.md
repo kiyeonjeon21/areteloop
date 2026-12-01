@@ -244,6 +244,15 @@ The tester's run is the evidence the gate uses, so the other runs added time wit
 A guard on every variant of a slow command: a narrower run (one spec file) is exactly what a builder should do, so only the exact command is refused.
 Raising the check time limit above 600 seconds: that is the Bash tool's own maximum.
 
+## Substitute evidence is declared before the judge looks
+
+**Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.
+
+**Why.** In a roadmap whose requirement kept new tables out of verification, the judge could not see one retry path live, returned it as unknown, and the run stopped for a person for about four hours, although the branch already had a test driving exactly that path ([#33](https://github.com/kiyeonjeon21/areteloop/issues/33)).
+Letting the judge accept substitutes on its own would reopen the path the user-visible rule closed: a passing test standing in for what users see. Declaring the substitute up front, tied to a constraint the user wrote, keeps that decision with the user's words and visible in the report.
+
+**Rejected.** Letting the judge accept covering tests whenever it cannot observe a change. Always stopping for the user: the evidence and the constraint were both already in the run.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

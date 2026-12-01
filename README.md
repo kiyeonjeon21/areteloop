@@ -101,7 +101,8 @@ mkdir wordstat && cd wordstat            # with docs/SPEC.md written
 ## Configuration
 
 Optional.
-`~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits`, `models` and `allowCoAuthorTrailer`; flags override both.
+`~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits`, `models`, `path` and `allowCoAuthorTrailer`; flags override both.
+`notifyCommand`, a command run when a run ends or stops, is read only from `~/.claude/areteloop.json`.
 
 | Setting | Default |
 |---|---|
