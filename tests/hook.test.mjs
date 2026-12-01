@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync } from 'node:fs'
+import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs, screenBudget } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -389,6 +390,50 @@ test('a budget check is accepted only with the true answer, computed from every 
     assert.equal(screenOutput({ agent_type: 'areteloop:recorder', tool_input: { run: { runId: a.runId, phase: 'report' }, report: {} }, cwd: r.dir }), null)
     assert.ok(denied(screenBudget({ run: { runId: '20200101-000000-dead', phase: 'budget' }, withinTime: true }, r.dir)))
   } finally { r.cleanup() }
+})
+
+test('a builder must report the real HEAD where it worked, or submit again', () => {
+  // Issue #21: a malformed headSha passed the schema and halted a run whose code was complete.
+  const r = tempRepo()
+  try {
+    const head = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    const so = (output, cwd = r.dir) => screenOutput({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:builder', tool_name: 'StructuredOutput', tool_input: { run: { runId: 'x', phase: 'build', iteration: 1 }, ...output }, cwd })
+    assert.equal(so({ status: 'done', headSha: head }), null)
+    assert.equal(so({ merged: true, headSha: head.slice(0, 7) }), null, 'a short sha of HEAD is fine')
+    // The last one differs from HEAD in its last character, whatever that character is.
+    for (const bad of ['HEAD', 'abc1234', head.slice(0, 6), head.slice(0, 39) + (head.endsWith('0') ? '1' : '0')]) {
+      const d = so({ status: 'done', headSha: bad })
+      assert.ok(denied(d), bad)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, new RegExp(`HEAD of your working directory, ${head}`))
+    }
+    // In a worktree, HEAD is the worktree's, not the main repository's.
+    const wt = join(r.dir, '.claude', 'worktrees', 'wf_aaaaaaaa-bbb-1')
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'worktree-wf_aaaaaaaa-bbb-1', wt, 'HEAD'])
+    writeFileSync(join(wt, 'a.txt'), 'a')
+    sh(wt, 'git', ['add', 'a.txt'])
+    sh(wt, 'git', ['commit', '-qm', 'lane'])
+    const laneHead = sh(wt, 'git', ['rev-parse', 'HEAD'])
+    assert.equal(so({ status: 'done', headSha: laneHead }, wt), null)
+    assert.ok(denied(so({ status: 'done', headSha: head }, wt)), 'the main repository HEAD is wrong inside the worktree')
+    // Outside a repository nothing can be checked, so nothing is refused here.
+    assert.equal(screenHead({ headSha: 'abc1234' }, '/'), null)
+    // Other roles are not checked this way.
+    assert.equal(screenOutput({ agent_type: 'areteloop:tester', tool_input: { headSha: 'x', checks: [] }, cwd: r.dir }), null)
+  } finally { r.cleanup() }
+})
+
+test('the hook and the state script still run when the plugin is reached through a symbolic link', () => {
+  // Found while benchmarking: under /var (a link to /private/var on macOS) both scripts printed
+  // nothing, so the guard silently allowed everything. A linked ~/.claude would do the same.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-link-')))
+  try {
+    const link = join(dir, 'plugin')
+    symlinkSync(fileURLToPath(new URL('../plugin', import.meta.url)), link)
+    const out = execFileSync('node', [join(link, 'scripts', 'hook.mjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'areteloop:builder', tool_name: 'Bash', tool_input: { command: 'git reset --hard' }, cwd: '/tmp' }), encoding: 'utf8' })
+    assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny')
+    const pre = execFileSync('node', [join(link, 'scripts', 'state.mjs'), 'preflight'], { cwd: '/', encoding: 'utf8' })
+    assert.equal(JSON.parse(pre).inGitRepo, false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('the scoper\'s planned checks are screened against the tester\'s guard like the planner\'s', () => {

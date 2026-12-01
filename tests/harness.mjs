@@ -31,7 +31,10 @@ export function validate(schema, value, path = '$') {
         if (!Array.isArray(v)) { errors.push(`${p}: expected array`); return }
         v.forEach((x, i) => check(s.items || {}, x, `${p}[${i}]`))
         break
-      case 'string': if (typeof v !== 'string') errors.push(`${p}: expected string`); break
+      case 'string':
+        if (typeof v !== 'string') errors.push(`${p}: expected string`)
+        else if (s.pattern && !new RegExp(s.pattern).test(v)) errors.push(`${p}: ${JSON.stringify(v)} does not match ${s.pattern}`)
+        break
       case 'boolean': if (typeof v !== 'boolean') errors.push(`${p}: expected boolean`); break
       case 'integer': if (!Number.isInteger(v)) errors.push(`${p}: expected integer`); break
       case 'number': if (typeof v !== 'number') errors.push(`${p}: expected number`); break

@@ -10,8 +10,7 @@
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID, isEntry } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
 import { finalizeRun, elapsedMs } from './state.mjs'
 
@@ -40,6 +39,17 @@ export function expandWorkflowArgs(input) {
 const isDenied = d => !!(d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny')
 const asTester = (command, cwd) => decide({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_input: { command }, cwd })
 
+// A builder's reported HEAD is used in later git steps, so it must be the real one where the
+// builder worked (its worktree, or the main repository for integration and revert steps).
+// Where git cannot answer, nothing is refused: the schema and the workflow still check the format.
+export function screenHead(out, cwd) {
+  const head = git(['rev-parse', 'HEAD'], cwd, { allowFail: true })
+  if (!head || !/^[0-9a-f]{40}$/.test(head)) return null
+  const got = out.headSha.trim().toLowerCase()
+  if (got.length >= 7 && head.startsWith(got)) return null
+  return deny(`headSha must be the HEAD of your working directory, ${head}. Submit again with that value.`)
+}
+
 // The workflow cannot read a clock, so a budget check asks a recorder whether the run is still
 // within its time limit, and only the true answer, computed here from run.json, is accepted.
 // Without a time limit every answer is true.
@@ -64,6 +74,7 @@ export function screenOutput(input) {
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
   if (role === 'areteloop:recorder' && out.run && out.run.phase === 'budget') return screenBudget(out, cwd)
+  if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
   if (!Array.isArray(planned)) return null
@@ -116,7 +127,7 @@ export function record(input) {
   return true
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   let input = null
   try {
     input = JSON.parse(readFileSync(0, 'utf8'))

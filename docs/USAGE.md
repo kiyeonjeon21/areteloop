@@ -67,6 +67,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |
 | `--light`, `--full` | auto | Single runs: always take the light path, or never. See Light path. |
+| `--init-commit` | off | `run` and `roadmap` in a directory without commits: create the first commit without asking, after the same safety checks. For unattended runs. |
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
 | `--max-minutes N` | none | Stop when the run has worked this many minutes, counted over all its attempts (1-2880). |
@@ -147,6 +148,15 @@ areteloop keeps what users will notice in the gate:
 - In a roadmap, each milestone states its `userOutcome`, which becomes its definer's starting point.
 - An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
 - `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users.
+
+## Baseline and time limits for checks
+
+Before any change, the baseline runs the plan's project-wide checks (kinds `test`, `lint`, `typecheck`, `build`) to record what already fails.
+Probes for the change itself (`e2e`, `other`) run only after the build: on unchanged code they cannot pass, and a probe for code that does not exist yet can hang.
+Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
+
+Every check has a time limit, `timeoutSeconds` (default 300, at most 600, the Bash tool's own maximum), which the tester passes as the Bash timeout.
+A check still running then is reported as `timeout` and counts as a failing check.
 
 ## Light path
 
@@ -233,6 +243,17 @@ claude -p --permission-mode acceptEdits --allowedTools "Bash(npm test:*)" \
 `claude -p` waits for idle background work for 10 minutes by default; raise `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` for long runs.
 The skill grants itself its own state script and the `areteloop:loop` workflow; your agents still need permission for the commands they run.
 To start areteloop from a plain request in `-p`, also allow the skill, for example `Skill(areteloop:run)`.
+
+A new project has no commits, and in `-p` there is no one to answer the question about the first commit, so pass `--init-commit`:
+
+```sh
+mkdir mdtoc && cd mdtoc && git init      # or an existing directory without commits
+claude -p --allowedTools "Skill(areteloop:roadmap)" \
+  '/areteloop:roadmap --auto --init-commit --max-minutes 40 Build a small zero-dependency Node.js CLI called mdtoc ...'
+```
+
+`--init-commit` runs `git init` if needed and commits the directory's files as they are, after the same checks as the interactive offer: it refuses the home directory and the filesystem root, and any secret files (`.env`, keys, credentials) or dependency folders such as `node_modules/`.
+It never applies to a repository that already has commits.
 
 ## Reading results
 

@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -155,7 +155,7 @@ function newRunId() {
 
 const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens' }
 const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', ...Object.keys(LIMIT_FLAGS)]
-const FLAG_LIST = '--mode, --light, --full, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
+const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --auto'
 
 // Flags are read only at the start and at the end of the text. Everything between them is the
 // requirement (or, for resume, the clarification), kept byte for byte: answers about command-line
@@ -206,10 +206,11 @@ export function parseUserArgs(phase, text) {
   return input
 }
 
-const BOOLEAN_FLAGS = ['--auto', '--light', '--full']
+const BOOLEAN_FLAGS = ['--auto', '--init-commit', '--light', '--full']
 
 function setBoolean(input, name) {
   if (name === '--auto') input.auto = true
+  else if (name === '--init-commit') input.initCommit = true
   else {
     const path = name.slice(2)
     if (input.flags.path && input.flags.path !== path) throw new UserError('Use --light or --full, not both.')
@@ -263,9 +264,16 @@ export function firstWord(text) {
 export function prepare(input, cwd) {
   const phase = input.phase || 'all'
   if (!PHASES.includes(phase)) throw new UserError(`Unknown phase "${phase}".`)
-  const facts = inspect(cwd)
-  if (!facts.inGitRepo) throw new UserError('areteloop runs inside a git repository. Run `git init` and commit first.')
-  if (!facts.hasCommits) throw new UserError('The repository has no commits yet. Make an initial commit first.')
+  let facts = inspect(cwd)
+  if (input.initCommit && !(facts.inGitRepo && facts.hasCommits)) {
+    // --init-commit is the user's consent, given up front, to the first commit the skill would
+    // otherwise ask about. bootstrap() refuses exactly what it refuses interactively.
+    if (!['all', 'roadmap'].includes(phase)) throw new UserError('--init-commit works with /areteloop:run and /areteloop:roadmap.')
+    bootstrap(cwd)
+    facts = inspect(cwd)
+  }
+  if (!facts.inGitRepo) throw new UserError('areteloop runs inside a git repository. Run `git init` and commit first, or pass --init-commit to have areteloop create the first commit.')
+  if (!facts.hasCommits) throw new UserError('The repository has no commits yet. Make an initial commit first, or pass --init-commit to have areteloop create it.')
   const root = facts.root
   const { config, errors } = loadConfig(root, input.flags || {})
   if (errors.length) throw new UserError(`Invalid configuration:\n${errors.join('\n')}`)
@@ -1104,7 +1112,7 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   try {
     process.stdout.write(main(process.argv.slice(2)) + '\n')
   } catch (e) {
