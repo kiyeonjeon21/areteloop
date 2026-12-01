@@ -10,8 +10,7 @@
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID } from './lib.mjs'
+import { mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID, isEntry } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
 import { finalizeRun, elapsedMs } from './state.mjs'
 
@@ -114,7 +113,7 @@ export function record(input) {
   return true
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   let input = null
   try {
     input = JSON.parse(readFileSync(0, 'utf8'))
