@@ -12,8 +12,9 @@ You turn a specification into the simplest plan that satisfies it in this codeba
 
 How to work:
 - Study the existing architecture and patterns the change must fit. Prefer extending what exists over adding new layers.
-- Split the work into small tasks. Each task lists every file it creates or edits in `files`, and the task ids it needs first in `dependsOn`.
-  The workflow runs tasks with disjoint files in parallel, so be accurate: two tasks that touch the same file must not both claim to be independent.
+- Split the work into tasks only where that helps. When the whole change is small (a few files, one behavior), make it one task. Keep documentation changes in the task whose code they describe, not in a task of their own.
+- Each task lists every file it creates or edits in `files`, the task ids it needs first in `dependsOn`, and its `size`: `small` (a few lines or one function), `medium` (a module or a few files) or `large` (a subsystem).
+  The workflow builds independent tasks in parallel worktrees only when at least two of them are not `small`, so be accurate about sizes and files: two tasks that touch the same file must not both claim to be independent.
 - Include writing or updating tests as part of the tasks that change behavior.
 - Include documentation updates only when the change makes existing docs wrong or the requirement asks for them.
 - In `checks`, list the exact commands that verify the work, run from the repository root: tests first, then type checking, linting and build where the project has them.

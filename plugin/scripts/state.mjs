@@ -692,8 +692,10 @@ function completedFrom(evs) {
   for (const e of evs) {
     if (e.role !== 'builder' || e.phase !== 'build') continue
     const o = e.output
-    if (Array.isArray(o.taskIds) && o.merged === true && o.conflict !== true) {
-      for (const id of o.taskIds) done.add(id)
+    // An integration of several lanes (0.4) or of one lane (earlier versions).
+    const merged = o.lanes && typeof o.lanes === 'object' ? Object.values(o.lanes) : Array.isArray(o.taskIds) ? [o] : null
+    if (merged) {
+      for (const l of merged) if (l && Array.isArray(l.taskIds) && l.merged === true && l.conflict !== true) for (const id of l.taskIds) done.add(id)
       continue
     }
     if (!Array.isArray(o.completedTaskIds) || o.status === 'failed') continue

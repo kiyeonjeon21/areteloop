@@ -105,6 +105,7 @@ const PLAN = obj({
       files: { type: 'array', items: str, description: 'repository paths this task creates or edits' },
       dependsOn: { type: 'array', items: str, description: 'task ids that must be finished first' },
       acceptanceCriteria: { type: 'array', items: str, description: 'acceptance criterion ids this task serves' },
+      size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'small: a few lines or one function; medium: a module or a few files; large: a subsystem' },
     }),
   },
   checks: { type: 'array', items: CHECK },
@@ -152,11 +153,15 @@ const BUILD = obj({
 // A planner's revision of the checks only; the tasks stay as planned.
 const REVISED_CHECKS = obj({ checks: { type: 'array', items: CHECK }, notes: str })
 
-const INTEGRATE = obj({ merged: bool, conflict: bool, headSha: sha, conflictFiles: strs, notes: str })
-const integrateSchema = taskIds => Object.assign({}, INTEGRATE, {
-  properties: Object.assign({ taskIds: { type: 'array', items: str, const: taskIds, description: 'exactly the task ids given in the prompt' } }, INTEGRATE.properties),
-  required: ['taskIds'].concat(INTEGRATE.required),
-})
+// One integration call merges a group's lanes in order. Each lane's task ids are schema constants,
+// so the outcome of every lane is reported against exactly the tasks it built.
+const integrateSchema = laneTaskIds => {
+  const lanes = {}
+  laneTaskIds.forEach((taskIds, i) => {
+    lanes[`lane${i + 1}`] = obj({ taskIds: { type: 'array', items: str, const: taskIds, description: 'exactly the task ids given for this lane' }, merged: bool, conflict: bool, conflictFiles: strs })
+  })
+  return obj({ lanes: obj(lanes), headSha: sha, notes: str })
+}
 
 const REVERT = obj({ reverted: bool, headSha: sha, notes: str })
 
@@ -480,7 +485,10 @@ async function build(tasks, it, allowParallel) {
   const waves = toWaves(tasks)
   for (const wave of waves) {
     const lanes = toLanes(wave)
-    if (allowParallel && lanes.length > 1 && L.maxParallel > 1) {
+    // Worktrees and their integration cost agent calls; they pay off only for substantial
+    // independent work. Small lanes are built together in the main tree.
+    const substantial = lanes.filter(l => l.some(t => t.size !== 'small'))
+    if (allowParallel && substantial.length > 1 && L.maxParallel > 1) {
       await buildParallel(lanes, it)
     } else {
       await buildSequential(wave, it)
@@ -502,25 +510,37 @@ async function buildParallel(lanes, it) {
       call('builder', 'Build', it, builderPrompt(lane, base), BUILD, { label: `build ${ids(lane)} (worktree)`, isolation: 'worktree' })
         .catch(e => ({ __error: e })),
     ))
-    // Integrate one lane at a time onto the run branch; a conflict re-runs that lane sequentially.
+    // Integrate every usable lane in one call, in order; a lane that failed, conflicted or was not
+    // reached is rebuilt sequentially on the integrated code.
+    const usable = []
+    const rebuild = []
     for (let j = 0; j < group.length; j++) {
       const lane = group[j]
       const r = results[j]
       if (!r || r.__error || r.status === 'failed' || !validLane(r)) {
         log(`lane ${ids(lane)} did not produce a usable branch; rebuilding it in the main tree`)
-        await buildSequential(lane, it)
-        continue
-      }
-      const merge = await call('builder', 'Build', it, integratePrompt(r, lane), integrateSchema(lane.map(t => t.id)), { label: `integrate ${ids(lane)}` })
-      if (merge.merged && !merge.conflict) {
-        setHead(merge.headSha)
-        markDone(r.completedTaskIds, lane)
+        rebuild.push(lane)
       } else {
-        log(`lane ${ids(lane)} conflicted on ${merge.conflictFiles.join(', ') || 'unknown files'}; rebuilding it sequentially on the integrated code`)
-        S.trace.push({ iteration: it, event: 'worktree_conflict', tasks: lane.map(t => t.id), files: merge.conflictFiles })
-        await buildSequential(lane, it)
+        usable.push({ lane, r })
       }
     }
+    if (usable.length) {
+      const merge = await call('builder', 'Build', it, integratePrompt(usable), integrateSchema(usable.map(u => u.lane.map(t => t.id))), { label: `integrate ${usable.map(u => ids(u.lane)).join(' ')}` })
+      setHead(merge.headSha)
+      usable.forEach((u, k) => {
+        const out = merge.lanes[`lane${k + 1}`]
+        if (out && out.merged && !out.conflict) {
+          markDone(u.r.completedTaskIds, u.lane)
+          return
+        }
+        if (out && out.conflict) {
+          log(`lane ${ids(u.lane)} conflicted on ${out.conflictFiles.join(', ') || 'unknown files'}; rebuilding it sequentially on the integrated code`)
+          S.trace.push({ iteration: it, event: 'worktree_conflict', tasks: u.lane.map(t => t.id), files: out.conflictFiles })
+        }
+        rebuild.push(u.lane)
+      })
+    }
+    for (const lane of group.filter(l => rebuild.includes(l))) await buildSequential(lane, it)
   }
 }
 
@@ -858,13 +878,16 @@ function builderPrompt(tasks, worktreeBase) {
   ].join('\n')
 }
 
-function integratePrompt(r, lane) {
+function integratePrompt(usable) {
   return [
-    `Integrate a finished worktree lane (tasks ${ids(lane)}; report taskIds exactly as ${JSON.stringify(lane.map(t => t.id))}) into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}. Run exactly these steps there:`,
-    `1. Confirm \`git rev-parse --abbrev-ref HEAD\` prints ${REPO.runBranch} and \`git status --porcelain\` is empty; otherwise report merged=false and explain.`,
-    `2. \`git merge --no-ff --no-edit ${r.branch}\``,
-    '3. If the merge conflicts: `git merge --abort`, report conflict=true with the conflicting files, and stop. Do not resolve conflicts.',
-    `4. If it merged: \`git worktree remove ${r.worktreePath}\` and \`git branch -d ${r.branch}\`, then report merged=true with the new HEAD sha.`,
+    `Integrate ${usable.length} finished worktree lane(s) into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}, in the order below. Run exactly these steps there.`,
+    `First confirm \`git rev-parse --abbrev-ref HEAD\` prints ${REPO.runBranch} and \`git status --porcelain\` is empty; otherwise report every lane merged=false and explain in notes.`,
+    ...usable.map((u, k) => [
+      `lane${k + 1} (tasks ${ids(u.lane)}; report taskIds exactly as ${JSON.stringify(u.lane.map(t => t.id))}):`,
+      `  \`git merge --no-ff --no-edit ${u.r.branch}\`. If it conflicts: \`git merge --abort\`, report this lane conflict=true with the conflicting files, report every later lane merged=false and conflict=false, and stop. Do not resolve conflicts.`,
+      `  If it merged: \`git worktree remove ${u.r.worktreePath}\` and \`git branch -d ${u.r.branch}\`, and report this lane merged=true.`,
+    ].join('\n')),
+    'Finally report the run branch HEAD sha.',
   ].join('\n')
 }
 

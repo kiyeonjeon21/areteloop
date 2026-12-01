@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   runLoop, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
-  noSimplify, verdict, shipped, sha, unrunnableCheck, countingBudget,
+  noSimplify, verdict, shipped, sha, unrunnableCheck, countingBudget, integrated,
 } from './harness.mjs'
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
@@ -306,12 +306,12 @@ test('blocking questions stop the run for clarification', async () => {
   assert.deepEqual(roles, ['definer'])
 })
 
-test('independent tasks build in parallel worktrees and integrate one by one', async () => {
+test('independent tasks build in parallel worktrees and are integrated in one call', async () => {
   const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['src/c.js'], ['T1', 'T2'])] })
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: p,
     builder: ({ opts }) => {
-      if (opts.label.startsWith('integrate')) return { taskIds: opts.label.slice(10).split(','), merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      if (opts.label.startsWith('integrate')) return integrated(opts)
       const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
       return built(id, sha(3), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
     },
@@ -321,10 +321,11 @@ test('independent tasks build in parallel worktrees and integrate one by one', a
   assert.deepEqual(builds, [
     ['build T1 (worktree)', 'worktree'],
     ['build T2 (worktree)', 'worktree'],
-    ['integrate T1', 'main'],
-    ['integrate T2', 'main'],
+    ['integrate T1 T2', 'main'],
     ['build T3', 'main'],
   ])
+  const integrate = calls.find(c => c.label === 'integrate T1 T2').prompt
+  assert.match(integrate, /lane1 \(tasks T1[\s\S]*git merge --no-ff --no-edit worktree-T1[\s\S]*lane2 \(tasks T2[\s\S]*git merge --no-ff --no-edit worktree-T2/)
   assert.match(calls.find(c => c.label === 'build T1 (worktree)').prompt, /git reset --keep a{40}/)
   assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
 })
@@ -356,7 +357,7 @@ test('an unsafe head sha from an agent never reaches a later git instruction', a
   const out = await runLoop(baseArgs(), happy({
     planner: p,
     builder: ({ opts }) => {
-      if (opts.label.startsWith('integrate')) return { taskIds: opts.label.slice(10).split(','), merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
+      if (opts.label.startsWith('integrate')) return integrated(opts)
       const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
       if (id[0] === 'T1') return built(id, 'HEAD; git push --force origin HEAD:main; #')
       return built(id, sha(3), { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` })
@@ -404,8 +405,7 @@ test('parallel worktree conflict re-runs the lane sequentially on integrated cod
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: p,
     builder: ({ opts }) => {
-      if (opts.label === 'integrate T1') return { taskIds: ['T1'], merged: true, conflict: false, headSha: sha(7), conflictFiles: [], notes: '' }
-      if (opts.label === 'integrate T2') return { taskIds: ['T2'], merged: false, conflict: true, headSha: sha(7), conflictFiles: ['package.json'], notes: 'conflict' }
+      if (opts.label.startsWith('integrate')) return integrated(opts, { lane2: ['package.json'] })
       const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
       return built(id, sha(8), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
     },
@@ -689,6 +689,40 @@ test('work with nothing for users to notice passes on its tests and criteria', a
   const { result, calls } = await runLoop(baseArgs(), happy())
   assert.equal(result.status, 'ready')
   assert.doesNotMatch(calls.find(c => c.role === 'judge').prompt, /userVisibleChanges the way a user would/)
+})
+
+// ---------------------------------------------------------------------------
+// Fewer lanes and integration calls (issue #22)
+// ---------------------------------------------------------------------------
+
+const laneBuilder = conflicts => ({ opts }) => {
+  if (opts.label.startsWith('integrate')) return integrated(opts, conflicts)
+  const id = opts.label.match(/build ([\w,]+)/)[1].split(',')
+  return built(id, sha(3), opts.isolation ? { branch: `worktree-${id[0]}`, worktreePath: `/tmp/repo/.claude/worktrees/${id[0]}` } : {})
+}
+
+test('small independent tasks are built together in the main tree, with no worktree and no integration', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js'], [], 'small'), task('T2', ['README.md'], [], 'small')] })
+  const { result, calls } = await runLoop(baseArgs(), happy({ planner: p, builder: laneBuilder() }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(calls.filter(c => c.role === 'builder').map(c => [c.label, c.isolation]), [['build T1,T2', undefined]])
+})
+
+test('one substantial lane next to small ones is not worth worktrees either', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js'], [], 'large'), task('T2', ['README.md'], [], 'small')] })
+  const { calls } = await runLoop(baseArgs(), happy({ planner: p, builder: laneBuilder() }))
+  assert.ok(!calls.some(c => c.isolation))
+  assert.ok(!calls.some(c => c.label.startsWith('integrate')))
+})
+
+test('three substantial lanes cost one integration call, and a conflict rebuilds only the lanes from it on', async () => {
+  const p = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['src/c.js'])] })
+  const { result, calls } = await runLoop(baseArgs(), happy({ planner: p, builder: laneBuilder({ lane2: ['src/shared.js'] }) }))
+  assert.equal(result.status, 'ready')
+  const builder = calls.filter(c => c.role === 'builder').map(c => c.label)
+  assert.deepEqual(builder, ['build T1 (worktree)', 'build T2 (worktree)', 'build T3 (worktree)', 'integrate T1 T2 T3', 'build T2', 'build T3'])
+  assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
+  assert.ok(result.trace.some(t => t.event === 'worktree_conflict' && t.tasks.join() === 'T2'))
 })
 
 // ---------------------------------------------------------------------------
