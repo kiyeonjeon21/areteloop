@@ -125,6 +125,9 @@ How the limits are measured:
 
 When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
 `/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.
+A milestone's minutes count only working time; when the run was stopped in between, the elapsed time is shown next to it.
+Its tokens are read from the agents' transcripts when each agent ends: output, input, and how much of the input came from the prompt cache.
+Status also lists tokens by role and the commands that took the most time, with how often each role ran them, so you can see when most of a run went to one slow test suite.
 
 ## Roadmaps
 

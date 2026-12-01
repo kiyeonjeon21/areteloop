@@ -7,8 +7,10 @@
 //              state.mjs prepare printed with the stored run context (no permission decision).
 // PostToolUse: on StructuredOutput, appends the agent's validated output to the run's
 //              events.jsonl, so evidence never depends on an agent reporting it.
+// SubagentStop: appends what the agent used (tokens, turns, commands and their time), read from
+//              its transcript, to the run's usage.jsonl. It never blocks the agent.
 
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { git, mainRoot, runDir, appendJSONL, readJSON, redact, SAFE_ID, isEntry } from './lib.mjs'
 import { decide, deny } from './guard.mjs'
@@ -127,6 +129,82 @@ export function record(input) {
   return true
 }
 
+// What an agent used, from its transcript. The transcript's format is not a documented interface
+// (docs/RESEARCH.md), so everything here is defensive: a line or field that does not look as
+// expected is skipped, and a transcript without a run stamp yields nothing.
+// - The run comes from the stamp every areteloop prompt starts with ("areteloop run <id>, phase ...").
+// - An API response is written as several lines with the same message id: each id counts once.
+// - A Bash call's time runs from its tool_use line to the tool_result line that answers it.
+const STAMP = /areteloop run ([A-Za-z0-9_-]+), phase ([a-z]+)(?:, iteration (\d+))?(?:, milestone ([A-Za-z0-9_-]+))?/
+const MAX_TRANSCRIPT_BYTES = 200 * 1024 * 1024
+
+export function summarizeTranscript(text) {
+  const messages = new Map()
+  const bash = new Map()
+  const commands = []
+  let stamp = null
+  let first = null
+  let last = null
+  for (const line of String(text).split('\n')) {
+    if (!line.trim()) continue
+    let e
+    try { e = JSON.parse(line) } catch { continue }
+    if (!e || typeof e !== 'object') continue
+    const at = typeof e.timestamp === 'string' && Number.isFinite(Date.parse(e.timestamp)) ? e.timestamp : null
+    if (at) { if (!first || at < first) first = at; if (!last || at > last) last = at }
+    const m = e.message && typeof e.message === 'object' ? e.message : null
+    if (!m) continue
+    const blocks = Array.isArray(m.content) ? m.content : []
+    if (e.type === 'user' && !stamp) {
+      const text = typeof m.content === 'string' ? m.content : blocks.filter(b => b && b.type === 'text').map(b => b.text).join('\n')
+      const s = STAMP.exec(text || '')
+      if (s) stamp = { runId: s[1], phase: s[2], iteration: s[3] === undefined ? null : Number(s[3]), milestone: s[4] || null }
+    }
+    if (e.type === 'assistant' && typeof m.id === 'string' && m.usage && typeof m.usage === 'object') {
+      const prev = messages.get(m.id) || {}
+      const u = m.usage
+      const n = k => (Number.isInteger(u[k]) && u[k] >= 0 ? u[k] : 0)
+      messages.set(m.id, {
+        input: Math.max(prev.input || 0, n('input_tokens')),
+        output: Math.max(prev.output || 0, n('output_tokens')),
+        cacheRead: Math.max(prev.cacheRead || 0, n('cache_read_input_tokens')),
+        cacheWrite: Math.max(prev.cacheWrite || 0, n('cache_creation_input_tokens')),
+      })
+    }
+    for (const b of blocks) {
+      if (!b || typeof b !== 'object') continue
+      if (e.type === 'assistant' && b.type === 'tool_use' && b.name === 'Bash' && typeof b.id === 'string' && at && !bash.has(b.id) && b.input && typeof b.input.command === 'string') {
+        bash.set(b.id, { command: b.input.command, at })
+      }
+      if (e.type === 'user' && b.type === 'tool_result' && bash.has(b.tool_use_id) && at) {
+        const call = bash.get(b.tool_use_id)
+        bash.delete(b.tool_use_id)
+        commands.push({ command: call.command.trim().slice(0, 300), seconds: Math.max(0, Math.round((Date.parse(at) - Date.parse(call.at)) / 1000)) })
+      }
+    }
+  }
+  if (!stamp || !SAFE_ID.test(stamp.runId)) return null
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  for (const v of messages.values()) for (const k of Object.keys(tokens)) tokens[k] += v[k]
+  return { ...stamp, startedAt: first, endedAt: last, turns: messages.size, tokens, commands }
+}
+
+export function recordUsage(input) {
+  const agentType = String(input.agent_type || '')
+  if (!agentType.startsWith('areteloop:')) return false
+  const path = input.agent_transcript_path
+  if (typeof path !== 'string' || !path.endsWith('.jsonl') || !existsSync(path) || statSync(path).size > MAX_TRANSCRIPT_BYTES) return false
+  const u = summarizeTranscript(readFileSync(path, 'utf8'))
+  if (!u) return false
+  const root = mainRoot(input.cwd || process.cwd())
+  if (!root) return false
+  const dir = runDir(root, u.runId)
+  if (!existsSync(join(dir, 'run.json'))) return false
+  const { runId, ...rest } = u
+  appendJSONL(join(dir, 'usage.jsonl'), redact({ at: new Date().toISOString(), role: agentType.slice('areteloop:'.length), agentId: input.agent_id || null, ...rest }))
+  return true
+}
+
 if (isEntry(import.meta.url)) {
   let input = null
   try {
@@ -142,6 +220,9 @@ if (isEntry(import.meta.url)) {
       if (d) process.stdout.write(JSON.stringify(d))
     } else if (input.hook_event_name === 'PostToolUse') {
       record(input)
+    } else if (input.hook_event_name === 'SubagentStop') {
+      // Prints nothing: a SubagentStop output could keep the agent running.
+      recordUsage(input)
     }
   } catch (e) {
     process.stderr.write(`areteloop hook: ${e.message}\n`)

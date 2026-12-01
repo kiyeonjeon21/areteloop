@@ -167,6 +167,16 @@ areteloop's differentiators:
 
 - **verified** The runtime enforces a JSON Schema `pattern` on structured output: an agent told to return `"HEAD-not-a-sha"` for a property with `pattern: '^[0-9a-f]{7,40}$'` was refused and submitted a valid value (Claude Code 2.1.332, 2026-12-01). areteloop puts that pattern on every commit sha the workflow uses.
 
+## Learned while building v0.4.1
+
+- **verified** In one turn, a parent workflow and the child it starts with `workflow()` read the same `budget.spent()`: the child saw 355 at its start, the parent's value before the call, and 570 at its end, the parent's value after it (Claude Code 2.1.333, 2026-12-01).
+- **verified** `SubagentStop` fires for workflow agents started with a plugin `agentType` (input `agent_type: "<plugin>:<agent>"`), for agents of a child workflow, and for plain workflow agents (`workflow-subagent`). Its input has `agent_id`, `cwd` and `agent_transcript_path`.
+- **verified** That transcript is JSONL. Assistant lines carry `message.id` and `message.usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`); one API response is split over several lines with the same `message.id`, so each id must count once. With that, the output tokens of the child's agent and of a plain agent equaled their `budget.spent()` differences exactly (215 and 191).
+- **verified** The first user line holds the workflow's prompt, behind a harness preamble, so areteloop's stamp (`areteloop run <id>, phase ...`) is readable there. Lines have `timestamp`; a Bash `tool_use` block and the `tool_result` block with its id give the command's duration (2.7 s for `sleep 2`).
+- **verified** In a real light-path run with this plugin, the hook recorded one usage line for each of the 8 agents. They summed to 9,080 output tokens; the workflow's `budget.spent()` at its report was 8,774, before the recorder's own 905.
+- **assumption** The transcript format is not a documented interface. areteloop reads it only to report usage: a line or field that does not match is skipped, a transcript without the stamp is ignored, and no gate or limit depends on it.
+- **verified** In a 0.3.0 roadmap (issue #34), the status header's 34.1m "output tokens" was the sum of the highest `budget.spent()` each attempt recorded, while the milestones, measured as differences inside the workflow, summed to about 0.9m. In an interactive session `budget.spent()` evidently does not start at 0 when the workflow starts, so only differences are meaningful; status no longer shows that sum as the run's tokens.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

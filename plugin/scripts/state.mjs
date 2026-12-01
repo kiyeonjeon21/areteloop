@@ -601,16 +601,81 @@ function tokensBefore(run, evs) {
   return tokensPerAttempt(run, evs).slice(0, -1).reduce((a, b) => a + b, 0)
 }
 
-// What earlier milestones in this repository took, from their recorded evidence: the time from
-// a milestone's first recorded step to its passing record, its agent outputs, and its tokens.
-export function milestoneStats(root, runId, evs) {
+// ---------------------------------------------------------------------------
+// Usage: what the agents used, as the plugin hook read it from their transcripts (usage.jsonl)
+// ---------------------------------------------------------------------------
+
+export function usage(root, runId) {
+  return readJSONL(join(runDir(root, runId), 'usage.jsonl'))
+}
+
+const TOKEN_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite']
+
+export function sumUsage(list) {
+  const t = { agents: list.length, turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  for (const u of list) {
+    if (Number.isInteger(u.turns)) t.turns += u.turns
+    for (const k of TOKEN_KINDS) if (u.tokens && Number.isInteger(u.tokens[k])) t[k] += u.tokens[k]
+  }
+  t.allInput = t.input + t.cacheRead + t.cacheWrite
+  return t
+}
+
+// The commands agents ran, grouped by command, costliest first, with how often each role ran them.
+export function commandStats(list) {
+  const by = new Map()
+  for (const u of list) {
+    for (const c of Array.isArray(u.commands) ? u.commands : []) {
+      if (!c || typeof c.command !== 'string') continue
+      const key = c.command.trim().replace(/\s+/g, ' ')
+      const s = by.get(key) || { command: key, runs: 0, seconds: 0, roles: {} }
+      s.runs++
+      s.seconds += Number.isInteger(c.seconds) ? c.seconds : 0
+      s.roles[u.role] = (s.roles[u.role] || 0) + 1
+      by.set(key, s)
+    }
+  }
+  return [...by.values()].sort((a, b) => b.seconds - a.seconds || b.runs - a.runs)
+}
+
+// The part of [from, to] that fell inside the run's attempts. Time a stopped run spent waiting
+// for a resume is not working time.
+export function activeMs(run, from, to, now = Date.now()) {
+  const a = Date.parse(from)
+  const b = Date.parse(to)
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0
+  let ms = 0
+  for (const h of run.history || []) {
+    const start = Date.parse(h.startedAt)
+    const end = h.endedAt ? Date.parse(h.endedAt) : now
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue
+    ms += Math.max(0, Math.min(b, end) - Math.max(a, start))
+  }
+  return ms
+}
+
+// What earlier milestones in this repository took, from their recorded evidence: the working time
+// from a milestone's first recorded step to its passing record (and the elapsed time, which also
+// counts stops), its agent outputs, and its tokens. Tokens are measured from the agents'
+// transcripts; runs from before that have only the workflow runtime's output count.
+export function milestoneStats(root, runId, evs, run = readJSON(join(runDir(root, runId), 'run.json')), use = usage(root, runId)) {
   const stats = []
   for (const rec of evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output && e.output.result && e.output.result.gatePassed === true)) {
     const id = rec.output.result.milestone
-    const steps = evs.filter(e => e.milestone === id && e.at && e.at <= rec.at)
+    const steps = evs.filter(e => e.milestone === id && e.role !== 'recorder' && e.at && e.at <= rec.at)
     if (!steps.length || !rec.at) continue
     const first = steps.reduce((m, e) => (e.at < m ? e.at : m), steps[0].at)
-    stats.push({ runId, id, minutes: Math.max(1, Math.round((Date.parse(rec.at) - Date.parse(first)) / 60000)), agents: steps.length, tokens: Number.isInteger(rec.output.result.tokens) ? rec.output.result.tokens : null })
+    const wall = Math.max(1, Math.round((Date.parse(rec.at) - Date.parse(first)) / 60000))
+    const minutes = run ? Math.max(1, Math.round(activeMs(run, first, rec.at) / 60000)) : wall
+    const mine = use.filter(u => u.milestone === id)
+    const measured = mine.length > 0
+    const sum = sumUsage(mine)
+    stats.push({
+      runId, id, minutes, wallMinutes: wall, agents: steps.length,
+      tokens: measured ? sum.output : Number.isInteger(rec.output.result.tokens) ? rec.output.result.tokens : null,
+      inputTokens: measured ? sum.allInput : null,
+      measured,
+    })
   }
   return stats
 }
@@ -626,7 +691,8 @@ export function runEstimate(root, exceptId) {
     const result = readJSON(join(dir, 'result.json'))
     if (!run || run.kind === 'roadmap' || !result || result.gatePassed !== true || !['light', 'full'].includes(result.path)) continue
     const minutes = Math.max(1, Math.round(run.history.reduce((s, h) => s + (h.durationMs || 0), 0) / 60000))
-    ;(by[result.path] = by[result.path] || []).push({ minutes, agents: result.agentCalls, tokens: result.tokensSpent })
+    const use = usage(root, id)
+    ;(by[result.path] = by[result.path] || []).push({ minutes, agents: result.agentCalls, tokens: use.length ? sumUsage(use).output : result.tokensSpent })
   }
   const span = (list, key, unit) => {
     const v = list.map(x => x[key]).filter(Number.isInteger)
@@ -901,6 +967,7 @@ export function statusData(runId, cwd) {
   const run = readJSON(join(dir, 'run.json'))
   if (!run) throw new UserError(`Run ${id} was not found.`)
   const ev = events(root, id)
+  const use = usage(root, id)
   const result = readJSON(join(dir, 'result.json'))
   const byRole = {}
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
@@ -922,7 +989,7 @@ export function statusData(runId, cwd) {
     const passed = new Set(results.filter(e => e.output.result.gatePassed === true).map(e => e.output.result.milestone))
     // Milestones run in order, so a running roadmap is working on the first one not yet passed.
     const active = rm && running ? rm.output.milestones.find(m => !passed.has(m.id)) : null
-    const stats = milestoneStats(root, id, ev)
+    const stats = milestoneStats(root, id, ev, run, use)
     milestones = rm ? rm.output.milestones.map(m => {
       const last = [...results].reverse().find(e => e.output.result.milestone === m.id)
       const r = last && last.output.result
@@ -931,14 +998,21 @@ export function statusData(runId, cwd) {
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
       else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
-      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null }
+      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false }
     }) : []
   }
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
   const budgetUse = { elapsedMs: elapsedMs(run), tokens: tokensPerAttempt(run, ev).reduce((a, b) => a + b, 0), maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
-  return { change, promisesUsers, budget: budgetUse, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use) } : null
+  return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+}
+
+function byRoleUsage(list) {
+  const roles = {}
+  for (const u of list) (roles[u.role] = roles[u.role] || []).push(u)
+  return Object.entries(roles).map(([role, l]) => ({ role, ...sumUsage(l) })).sort((a, b) => b.allInput - a.allInput)
 }
 
 const STALE_MS = 30 * 60 * 1000
@@ -1000,14 +1074,29 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')
     const w = Math.max(...d.milestones.map(m => m.state.length))
-    const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min, ${m.agents} agent outputs${m.tokens === null ? '' : `, ${fmtTokens(m.tokens)} output tokens`})`)
+    const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
+    const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
     for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${cost(m)}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   const b = d.budget
   const minutes = Math.round(b.elapsedMs / 60000)
   if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)`)
-  if (b.tokens || b.maxTokens) lines.push(`Output tokens recorded: ${fmtTokens(b.tokens)}${b.maxTokens ? ` of ${fmtTokens(b.maxTokens)}` : ''} (counted at milestones, budget checks and reports)`)
+  if (d.usage) {
+    const u = d.usage.total
+    lines.push(`Tokens, from ${u.agents} agent transcript(s): ${fmtTokens(u.output)} output, ${fmtTokens(u.allInput)} input (${fmtTokens(u.cacheRead)} cache read, ${fmtTokens(u.cacheWrite)} cache write, ${fmtTokens(u.input)} uncached)`)
+    lines.push('By role:')
+    const w = Math.max(...d.usage.byRole.map(r => r.role.length))
+    for (const r of d.usage.byRole) lines.push(`  ${r.role.padEnd(w)}  ${r.agents} agent(s), ${r.turns} turn(s), ${fmtTokens(r.output)} output, ${fmtTokens(r.allInput)} input`)
+    const slow = d.usage.commands.filter(c => c.seconds >= 60).slice(0, 5)
+    if (slow.length) {
+      lines.push('Commands that took the most time (all roles):')
+      for (const c of slow) lines.push(`  ${String(Math.round(c.seconds / 60)).padStart(4)} min  ${String(c.runs).padStart(3)} run(s)  ${c.command.slice(0, 100)}  (${Object.entries(c.roles).map(([r, n]) => `${r} ${n}`).join(', ')})`)
+    }
+  } else if (b.tokens) {
+    lines.push('Tokens: not measured for this run. areteloop reads them from the agents\' transcripts since 0.4.1.')
+  }
+  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, as the workflow runtime counts them`)
   if (d.change && (d.change.product.added || d.change.tests.added)) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))

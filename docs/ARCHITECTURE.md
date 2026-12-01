@@ -7,7 +7,7 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 | Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
 | Workflows | `plugin/workflows/loop.js`, `plugin/workflows/milestones.js` | All orchestration. `loop` runs one requirement through every phase and the gate; `milestones` splits a specification and runs `loop` once per milestone. |
 | Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns reports unchanged. |
-| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence capture, and a permission guard. |
+| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, and a permission guard. |
 
 There is no server, database, package dependency or network service.
 The scripts need Node.js 20 or newer and git.
@@ -92,6 +92,7 @@ Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignor
 | `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-phase start, end and duration |
 | `args.json` | `state.mjs` `prepare` | the full workflow args of the latest attempt, which `hook.mjs` puts into the Workflow call in place of the reference `{areteloopArgs: {runId, attempt}}` |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
+| `usage.jsonl` | `hook.mjs` on `SubagentStop` | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
 

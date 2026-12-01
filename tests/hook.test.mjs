@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -444,4 +444,60 @@ test('the scoper\'s planned checks are screened against the tester\'s guard like
   assert.match(d.hookSpecificOutput.permissionDecisionReason, /out: `npm test > out\.txt`/)
   // The scoper is read-only.
   assert.ok(denied(decide({ agent_type: 'areteloop:scoper', tool_name: 'Edit', tool_input: { file_path: '/tmp/x' } })))
+})
+
+// A subagent transcript with the shapes Claude Code 2.1.333 writes (docs/RESEARCH.md): one API
+// response split over several lines with the same message id, tool calls answered by user lines.
+function transcript(runId, { milestone = 'M2' } = {}) {
+  const at = s => `2026-12-01T13:47:${String(s).padStart(2, '0')}.000Z`
+  const usage = (output, read) => ({ input_tokens: 2, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: 1000 })
+  const lines = [
+    { type: 'user', timestamp: at(30), message: { role: 'user', content: `[Workflow harness] The computed task text follows:\n  areteloop run ${runId}, phase test, iteration 2, milestone ${milestone} (2 of 3). Report "run" exactly as ...\n  Run the checks.` } },
+    { type: 'attachment', timestamp: at(30) },
+    { type: 'assistant', timestamp: at(31), message: { id: 'msg_1', role: 'assistant', usage: usage(91, 0), content: [{ type: 'text', text: 'running' }] } },
+    { type: 'assistant', timestamp: at(32), message: { id: 'msg_1', role: 'assistant', usage: usage(177, 4308), content: [{ type: 'tool_use', id: 'toolu_a', name: 'Bash', input: { command: 'npm  test', description: 'tests' } }] } },
+    { type: 'assistant', message: { id: 'msg_1', role: 'assistant', usage: usage(177, 4308), content: [{ type: 'tool_use', id: 'toolu_a', name: 'Bash', input: { command: 'npm  test' } }] } },
+    { type: 'user', timestamp: at(52), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content: 'ok TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123' }] } },
+    'not json',
+    { type: 'assistant', timestamp: at(55), message: { id: 'msg_2', role: 'assistant', usage: usage(51, 4301), content: [{ type: 'tool_use', id: 'toolu_b', name: 'StructuredOutput', input: {} }] } },
+    { type: 'user', timestamp: at(56), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_b', content: 'done' }] } },
+  ]
+  return lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n'
+}
+
+test('an agent\'s transcript is summarized once per API response, with each command\'s time', () => {
+  const u = summarizeTranscript(transcript('20261129-000000-abcd'))
+  assert.deepEqual(u.tokens, { input: 4, output: 177 + 51, cacheRead: 4308 + 4301, cacheWrite: 2000 })
+  assert.equal(u.turns, 2)
+  assert.deepEqual([u.runId, u.phase, u.iteration, u.milestone], ['20261129-000000-abcd', 'test', 2, 'M2'])
+  assert.deepEqual(u.commands, [{ command: 'npm  test', seconds: 20 }])
+  assert.equal(u.startedAt, '2026-12-01T13:47:30.000Z')
+  assert.equal(u.endedAt, '2026-12-01T13:47:56.000Z')
+  // A transcript without areteloop's stamp is not attributed to any run.
+  assert.equal(summarizeTranscript(transcript('20261129-000000-abcd').replace(/areteloop run/, 'some run')), null)
+  assert.equal(summarizeTranscript('garbage\n{}'), null)
+})
+
+test('SubagentStop records an areteloop agent\'s usage in its run, and prints nothing', () => {
+  const r = repoWithRun({ verdict: null })
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-transcript-')))
+  try {
+    const path = join(dir, 'agent-a1.jsonl')
+    writeFileSync(path, transcript(r.runId))
+    const usagePath = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'usage.jsonl')
+    const input = { hook_event_name: 'SubagentStop', agent_type: 'areteloop:tester', agent_id: 'a1', agent_transcript_path: path, cwd: r.dir }
+    assert.equal(recordUsage({ ...input, agent_type: 'other:tester' }), false)
+    assert.equal(recordUsage({ ...input, agent_transcript_path: join(dir, 'missing.jsonl') }), false)
+    const out = execFileSync('node', [HOOK], { input: JSON.stringify(input), encoding: 'utf8' })
+    assert.equal(out, '')
+    const lines = readFileSync(usagePath, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0].role, 'tester')
+    assert.equal(lines[0].agentId, 'a1')
+    assert.equal(lines[0].milestone, 'M2')
+    assert.equal(lines[0].tokens.output, 228)
+    // A transcript for a run that does not exist here records nothing.
+    writeFileSync(path, transcript('20261129-000000-zzzz'))
+    assert.equal(recordUsage(input), false)
+  } finally { r.cleanup(); rmSync(dir, { recursive: true, force: true }) }
 })
