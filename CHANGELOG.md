@@ -4,6 +4,27 @@
 
 All notable changes to this project are listed here.
 
+## [0.5.0] - 2026-12-01
+
+### Features
+
+- Declare up front which user-visible changes cannot be checked live, and notify when a run stops (#33) (#42)
+- **roadmap:** Check the riskiest assumption first, and stop at checkpoints for a person to look (#32) (#43)
+
+### Bug fixes
+
+- **loop:** Run a check once when an earlier one has the same command (#35) (#38)
+- **status:** Count working minutes per milestone, and measure tokens from agent transcripts (#34) (#39)
+
+### Performance
+
+- Check the budget from every agent's stamp instead of a recorder agent (#36) (#40)
+- Leave slow checks to the tester, and start a second review from the first (#37) (#41)
+
+### Documentation
+
+- Record the 0.5.0 runs, and set version 0.5.0
+
 ## [0.4.0] - 2026-12-01
 
 ### Features
