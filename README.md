@@ -69,7 +69,7 @@ The slash commands work too:
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones and build them in order, each behind its own gate. |
 | `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its evidence, or build a plan-only run. |
 | `/areteloop:status` | Report of the active or latest run. |
-| `/areteloop:stop` | Mark a run stopped after its workflow was cancelled or the session ended, and remove its leftover worktrees. |
+| `/areteloop:stop` | Mark a run stopped after its workflow was cancelled or the session ended, and remove its leftover worktrees. `--after-milestone` lets a running roadmap finish the milestone in progress and stop there. |
 | `/areteloop:define`, `/areteloop:plan` | Specification, or specification and plan, without changing code. |
 | `/areteloop:build` | Implement the latest plan. |
 | `/areteloop:test`, `/areteloop:review` | Verification report, or independent review, of the current branch. |
@@ -96,7 +96,7 @@ mkdir wordstat && cd wordstat            # with docs/SPEC.md written
 - In a directory without commits, areteloop offers to run `git init` and create the initial commit, after you confirm. It refuses if secrets or dependency folders would be committed.
 - Every milestone runs the full loop and must pass its own quality gate before the next one starts. The first milestone that does not pass stops the roadmap; `/areteloop:resume` retries it.
 - Project-wide checks (tests, lint, type checks, build) from earlier milestones stay required, so a later milestone cannot break an earlier one.
-- All milestones share one branch. `--auto` builds without stopping after the list, and `--mode pr` opens one draft pull request after the last milestone.
+- All milestones share one branch. `--auto` builds without stopping after the list, `--until M3` stops after milestone M3, and `--mode pr` opens one draft pull request after the last milestone.
 
 ### Choosing how to start
 

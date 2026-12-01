@@ -50,7 +50,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
 | `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
 | `/areteloop:status` | Report of the active or latest run | no |
-| `/areteloop:stop [run id]` | Mark a run stopped when its workflow is no longer running, and remove its leftover build worktrees | no |
+| `/areteloop:stop [run id] [--after-milestone]` | Mark a run stopped when its workflow is no longer running, and remove its leftover build worktrees; with `--after-milestone`, let a running roadmap finish the milestone in progress and stop there | no |
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones; stops after the list unless `--auto` | not until resumed or `--auto` |
 | `/areteloop:resume [answers]` | Continue a stopped run or roadmap from its recorded evidence | depends on the run |
 
@@ -70,6 +70,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--init-commit` | off | `run` and `roadmap` in a directory without commits: create the first commit without asking, after the same safety checks. For unattended runs. |
 | `--auto` | off | Roadmap only: build every milestone without stopping after the list. |
 | `--max-milestones N` | 8 | Roadmap only: the most milestones a specification may be split into (1-20). |
+| `--until ID` | none | Roadmap and roadmap resume only: stop after milestone `ID` passes its gate. Applies to this attempt; `/areteloop:resume` builds the rest. |
 | `--max-minutes N` | none | Stop when the run has worked this many minutes, counted over all its attempts (1-2880). |
 | `--max-tokens N` | none | Stop when the run has used this many output tokens over all its attempts; `500k` and `2m` work (1000 to 1000000000). |
 
@@ -141,6 +142,12 @@ Without `--auto` the run stops there, so you can review the list; `/areteloop:re
 Each milestone runs the whole loop (define, plan, baseline, build, test, review, simplify, judge) on the same branch, and must pass its own quality gate.
 Project-wide checks of earlier milestones (kinds `test`, `lint`, `typecheck`, `build`) stay required in later ones; a milestone's own acceptance probes do not carry over.
 The first milestone that does not pass stops the roadmap with `milestone_failed`. `/areteloop:resume` retries that milestone with a full iteration budget and never rebuilds a passed one.
+
+### Stopping after a milestone
+
+`/areteloop:roadmap docs/SPEC.md --auto --until M3`, or `/areteloop:resume --until M5`, builds milestones up to the one named and stops after it passes its gate, with `stopped_after_milestone`.
+To decide while a roadmap is running, `/areteloop:stop --after-milestone` lets the milestone in progress finish its gate, and the roadmap stops before the next one starts; the workflow is not interrupted.
+Nothing is lost either way, and `/areteloop:resume` continues with the next milestone.
 
 ### The riskiest assumption first
 
@@ -337,6 +344,8 @@ Termination reasons:
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option) after the planner revised it. Resume with the corrected command. |
+| `stopped_after_milestone` | The roadmap stopped after the milestone you named with `--until`, or after the one in progress when you ran `/areteloop:stop --after-milestone`. Resume to build the rest. |
+| `unknown_milestone` | `--until` named no milestone of the roadmap; nothing was built. |
 | `check_timeout` | A required check was still running at the longest time limit, 30 minutes. Resume with a split command in your answer. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 

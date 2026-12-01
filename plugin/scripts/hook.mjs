@@ -92,6 +92,22 @@ export function screenBudget(out, cwd) {
   return deny(`withinBudget is ${within} for this run (${why}). Submit again with withinBudget ${within}.`)
 }
 
+// A roadmap the user asked to stop after its current milestone (/areteloop:stop --after-milestone).
+// The milestone record carries stopAfterMilestone, and only the value in run.json is accepted, so
+// the workflow, which cannot read files, learns of the request at the milestone boundary.
+export function screenStopRequest(out, cwd) {
+  const claimed = out.run && out.run.stopAfterMilestone
+  if (typeof claimed !== 'boolean') return null
+  const runId = out.run.runId
+  if (typeof runId !== 'string' || !SAFE_ID.test(runId)) return deny('unknown run')
+  const root = mainRoot(cwd)
+  const run = root && readJSON(join(runDir(root, runId), 'run.json'))
+  if (!run) return deny(`run ${runId} was not found`)
+  const requested = run.stopAfterMilestone === true
+  if (claimed === requested) return null
+  return deny(`stopAfterMilestone is ${requested} for this run (${requested ? 'the user asked the roadmap to stop after this milestone' : 'no stop was requested'}). Submit again with stopAfterMilestone ${requested}.`)
+}
+
 // Screens a plan and a test report against the guard before they are accepted. A denied
 // StructuredOutput makes the agent correct its output and submit it again (docs/RESEARCH.md).
 // - planner: every check must be a command the read-only tester is allowed to run;
@@ -100,7 +116,7 @@ export function screenOutput(input) {
   const role = String(input.agent_type || '')
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
-  const budget = screenBudget(out, cwd)
+  const budget = screenBudget(out, cwd) || screenStopRequest(out, cwd)
   if (budget) return budget
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
