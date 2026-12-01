@@ -4,6 +4,25 @@
 
 All notable changes to this project are listed here.
 
+## [0.6.0] - 2026-12-01
+
+### Features
+
+- **roadmap:** Stop after a chosen milestone, with --until or /areteloop:stop --after-milestone (#47) (#52)
+
+### Bug fixes
+
+- **checks:** Derive time limits from measured durations, and re-run a check that hit its limit instead of sending builders (#44) (#49)
+- **checks:** Run a composite package script's parts once instead of running the composite next to them (#45) (#50)
+- **checks:** Give commands that cannot fail to the reviewer and judge to read, instead of reporting them as passed checks (#46) (#51)
+- **status:** Say how much of a run the token numbers cover, fill in unmeasured agents from their transcripts, and name the version of each attempt (#48) (#53)
+- **checks:** Time the tester's checks in the hook, and refuse a slow check inside wrappers, pipes and lists (#54)
+
+### Documentation
+
+- Explain how to start a run, and how plan mode fits
+- Record the 0.6.0 runs, and set version 0.6.0
+
 ## [0.5.0] - 2026-12-01
 
 ### Features
