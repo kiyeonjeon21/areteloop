@@ -93,10 +93,10 @@ Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignor
 
 | File | Writer | Content |
 |---|---|---|
-| `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-phase start, end and duration |
+| `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-attempt start, end, duration and plugin version, and a pending stop request |
 | `args.json` | `state.mjs` `prepare` | the full workflow args of the latest attempt, which `hook.mjs` puts into the Workflow call in place of the reference `{areteloopArgs: {runId, attempt}}` |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
-| `usage.jsonl` | `hook.mjs` on `SubagentStop` | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript |
+| `usage.jsonl` | `hook.mjs` on `SubagentStop`; `state.mjs` status for agents of ended attempts that have none (`backfilled`) | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
 

@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -342,7 +342,7 @@ function createRun(phase, input, facts, config) {
     models: config.models,
     repo: { root, baseSha, baseBranch, runBranch },
     status: 'running',
-    history: [{ phase, startedAt: new Date().toISOString() }],
+    history: [{ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION }],
   }
   // A file outside the repository (for example a Claude Code plan) is copied into the run's
   // evidence, so agents can read it and a resume does not depend on it staying where it was.
@@ -405,7 +405,7 @@ function attach(run, phase, input, facts, config) {
   closeOpenAttempt(root, run, 'interrupted')
   run.status = 'running'
   delete run.terminationReason
-  run.history.push({ phase, startedAt: new Date().toISOString() })
+  run.history.push({ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION })
   writeJSON(join(runDir(root, run.runId), 'run.json'), run)
   setCurrent(root, run.runId)
   const extra = {}
@@ -457,7 +457,7 @@ function resumeRun(input, facts, config) {
   delete run.terminationReason
   // A request to stop after a milestone belongs to the attempt it was made in.
   delete run.stopAfterMilestone
-  run.history.push({ phase: 'resume', startedAt: new Date().toISOString() })
+  run.history.push({ phase: 'resume', startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION })
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
 
@@ -682,11 +682,15 @@ export function milestoneStats(root, runId, evs, run = readJSON(join(runDir(root
     const mine = use.filter(u => u.milestone === id)
     const measured = mine.length > 0
     const sum = sumUsage(mine)
+    const worked = new Set(steps.map(e => e.agentId).filter(Boolean))
     stats.push({
       runId, id, minutes, wallMinutes: wall, agents: steps.length,
       tokens: measured ? sum.output : Number.isInteger(rec.output.result.tokens) ? rec.output.result.tokens : null,
       inputTokens: measured ? sum.allInput : null,
       measured,
+      // How many of the milestone's agents the numbers cover; earlier versions measured none.
+      agentsMeasured: new Set(mine.map(u => u.agentId).filter(id => worked.has(id))).size,
+      agentsWorked: worked.size,
     })
   }
   return stats
@@ -1030,7 +1034,8 @@ export function statusData(runId, cwd) {
   const run = readJSON(join(dir, 'run.json'))
   if (!run) throw new UserError(`Run ${id} was not found.`)
   const ev = events(root, id)
-  const use = usage(root, id)
+  let use = usage(root, id)
+  if (backfillUsage(root, id, run, ev, use)) use = usage(root, id)
   const result = readJSON(join(dir, 'result.json'))
   const byRole = {}
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
@@ -1061,15 +1066,70 @@ export function statusData(runId, cwd) {
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
       else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
-      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false }
+      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
   }
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
   const budgetUse = { elapsedMs: elapsedMs(run), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
-  const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use) } : null
+  const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
   return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+}
+
+// Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
+// not run. Their transcripts are found by agent id under Claude Code's project directory for this
+// repository (<config dir>/projects/<path with every other character as ->/<session>/subagents/
+// workflows/<workflow run id>/agent-<agent id>.jsonl; docs/RESEARCH.md), read the same defensive
+// way as the hook reads them, and kept only when their stamp names this run. Agents of the attempt
+// in progress are left to the hook, which records them when they stop.
+export function backfillUsage(root, runId, run, ev, use) {
+  const have = new Set(use.map(u => u.agentId).filter(Boolean))
+  const current = run.status === 'running' ? run.history[run.history.length - 1] : null
+  const missing = new Map()
+  for (const e of ev) {
+    if (typeof e.agentId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(e.agentId) || have.has(e.agentId) || missing.has(e.agentId)) continue
+    if (current && !(e.at < current.startedAt)) continue
+    missing.set(e.agentId, e)
+  }
+  if (!missing.size) return 0
+  const base = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')
+  const real = (() => { try { return realpathSync(root) } catch { return root } })()
+  const dirsOf = path => { try { return readdirSync(path, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name) } catch { return [] } }
+  let added = 0
+  for (const project of [...new Set([root, real].map(p => join(base, p.replace(/[^A-Za-z0-9]/g, '-'))))]) {
+    for (const session of dirsOf(project)) {
+      const flows = join(project, session, 'subagents', 'workflows')
+      for (const flow of dirsOf(flows)) {
+        for (const [agentId, e] of [...missing]) {
+          const file = join(flows, flow, `agent-${agentId}.jsonl`)
+          let st
+          try { st = lstatSync(file) } catch { continue }
+          if (!st.isFile() || st.size > MAX_TRANSCRIPT_BYTES) continue
+          const u = summarizeTranscript(readFileSync(file, 'utf8'))
+          if (!u || u.runId !== runId) continue
+          const { runId: _, ...rest } = u
+          appendJSONL(join(runDir(root, runId), 'usage.jsonl'), redact({ at: u.endedAt || new Date().toISOString(), role: e.role, agentId, backfilled: true, ...rest }))
+          missing.delete(agentId)
+          added++
+        }
+        if (!missing.size) return added
+      }
+    }
+  }
+  return added
+}
+
+// How much of the run the token numbers cover: agents that recorded output, and attempts in which
+// any did, against those whose usage was measured. Runs from before 0.4.1, and agents whose
+// transcripts were gone, were never measured, and the numbers must say so (issue #48).
+function usageCoverage(run, ev, use) {
+  const worked = new Set(ev.map(e => e.agentId).filter(Boolean))
+  const measuredIds = new Set(use.map(u => u.agentId).filter(id => worked.has(id)))
+  const inAttempt = (h, at) => at && at >= h.startedAt && (!h.endedAt || at <= h.endedAt)
+  const attempts = run.history.filter(h => ev.some(e => inAttempt(h, e.at)))
+  const measuredAttempts = attempts.filter(h => ev.some(e => inAttempt(h, e.at) && measuredIds.has(e.agentId)))
+  return { agents: worked.size, agentsMeasured: measuredIds.size, attempts: attempts.length, attemptsMeasured: measuredAttempts.length }
 }
 
 function byRoleUsage(list) {
@@ -1118,7 +1178,9 @@ export function status(runId, cwd, { asJson = false } = {}) {
   const { run, result } = d
   const now = Date.now()
   const lines = []
-  lines.push(`areteloop run ${run.runId} (plugin ${run.pluginVersion})`)
+  // The version that created the run is not necessarily the one running it now (issue #48).
+  const now_ = d.attempt.pluginVersion
+  lines.push(`areteloop run ${run.runId} (${now_ && now_ !== run.pluginVersion ? `created on plugin ${run.pluginVersion}, this attempt on ${now_}` : `plugin ${run.pluginVersion}`})`)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
   if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
   const att = d.attempt
@@ -1138,7 +1200,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')
     const w = Math.max(...d.milestones.map(m => m.state.length))
-    const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
+    const partial = m => (m.agentsMeasured < m.agentsWorked ? ` from ${m.agentsMeasured} of ${m.agentsWorked} agents` : '')
+    const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens${partial(m)}` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
     const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
     for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${cost(m)}`)
   }
@@ -1148,7 +1211,12 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)`)
   if (d.usage) {
     const u = d.usage.total
-    lines.push(`Tokens, from ${u.agents} agent transcript(s): ${fmtTokens(u.output)} output, ${fmtTokens(u.allInput)} input (${fmtTokens(u.cacheRead)} cache read, ${fmtTokens(u.cacheWrite)} cache write, ${fmtTokens(u.input)} uncached)`)
+    const cov = d.usage.coverage
+    const from = cov.agentsMeasured < cov.agents
+      ? `from ${cov.agentsMeasured} of the ${cov.agents} agents that worked on this run (${cov.attemptsMeasured} of ${cov.attempts} attempts), so the run used more than this`
+      : `from ${u.agents} agent transcript(s)`
+    lines.push(`Tokens, ${from}: ${fmtTokens(u.output)} output, ${fmtTokens(u.allInput)} input (${fmtTokens(u.cacheRead)} cache read, ${fmtTokens(u.cacheWrite)} cache write, ${fmtTokens(u.input)} uncached)`)
+    if (cov.agentsMeasured < cov.agents) lines.push('  The others ran before areteloop measured usage (0.4.1), or their transcripts are gone.')
     lines.push('By role:')
     const w = Math.max(...d.usage.byRole.map(r => r.role.length))
     for (const r of d.usage.byRole) lines.push(`  ${r.role.padEnd(w)}  ${r.agents} agent(s), ${r.turns} turn(s), ${fmtTokens(r.output)} output, ${fmtTokens(r.allInput)} input`)
@@ -1160,7 +1228,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   } else if (d.events) {
     lines.push('Tokens: not measured for this run. areteloop reads them from the agents\' transcripts since 0.4.1.')
   }
-  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, measured from the agents' transcripts`)
+  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, measured from the agents' transcripts${d.usage && d.usage.coverage.agentsMeasured < d.usage.coverage.agents ? ' that could be read' : ''}`)
   if (d.change && (d.change.product.added || d.change.tests.added)) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))

@@ -1150,3 +1150,93 @@ test('resuming after a checkpoint tells the roadmap that the answer is about the
     assert.equal(prepare({ phase: 'resume' }, r.dir).afterCheckpoint, undefined)
   } finally { r.cleanup() }
 })
+
+// ---------------------------------------------------------------------------
+// What status says about a run's cost (issue #48)
+// ---------------------------------------------------------------------------
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/.claude-plugin/plugin.json', import.meta.url)), 'utf8')).version
+
+function editRun(dir, runId, fn) {
+  const path = join(dir, '.git', 'areteloop', 'runs', runId, 'run.json')
+  const run = JSON.parse(readFileSync(path, 'utf8'))
+  fn(run)
+  writeFileSync(path, JSON.stringify(run))
+}
+
+function stampedTranscript(runId, output, milestone = 'M1') {
+  const at = s => `2026-12-01T10:00:${String(s).padStart(2, '0')}.000Z`
+  return [
+    { type: 'user', timestamp: at(1), message: { role: 'user', content: `areteloop run ${runId}, phase build, iteration 1, milestone ${milestone} (1 of 2). Report "run" exactly as ...` } },
+    { type: 'assistant', timestamp: at(9), message: { id: 'msg_1', role: 'assistant', usage: { input_tokens: 3, output_tokens: output, cache_read_input_tokens: 900, cache_creation_input_tokens: 100 }, content: [{ type: 'text', text: 'done' }] } },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n'
+}
+
+test('status names the plugin version of the attempt in progress when it differs from the one that created the run', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    assert.match(status(a.runId, r.dir), new RegExp(`^areteloop run ${a.runId} \\(plugin ${PLUGIN_VERSION.replace(/\./g, '\\.')}\\)$`, 'm'))
+    editRun(r.dir, a.runId, run => { run.pluginVersion = '0.2.1' })
+    assert.match(status(a.runId, r.dir), new RegExp(`\\(created on plugin 0\\.2\\.1, this attempt on ${PLUGIN_VERSION.replace(/\./g, '\\.')}\\)`))
+    // An attempt from before versions were recorded per attempt shows what is known.
+    editRun(r.dir, a.runId, run => { delete run.history[0].pluginVersion })
+    assert.match(status(a.runId, r.dir), /\(plugin 0\.2\.1\)/)
+  } finally { r.cleanup() }
+})
+
+test('status says when its token numbers cover only some of the run, and fills them in from transcripts it can find', () => {
+  const r = tempRepo()
+  const config = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
+  const saved = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = config
+  try {
+    const a = prepare({ phase: 'roadmap', requirement: 'Build a CLI in steps', auto: true }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    // Two earlier attempts on old versions, and the current one.
+    editRun(r.dir, a.runId, run => {
+      run.history = [
+        { phase: 'roadmap', startedAt: '2026-11-29T10:00:00.000Z', endedAt: '2026-11-29T12:00:00.000Z' },
+        { phase: 'resume', startedAt: '2026-11-30T10:00:00.000Z', endedAt: '2026-11-30T12:00:00.000Z' },
+        { phase: 'resume', startedAt: '2026-12-01T09:00:00.000Z', pluginVersion: PLUGIN_VERSION },
+      ]
+    })
+    const ev = (agentId, at) => addEvent(r.dir, a.runId, { at, role: 'builder', phase: 'build', iteration: 1, milestone: 'M1', agentId, output: {} })
+    ev('a1', '2026-11-29T11:00:00.000Z')
+    ev('a2', '2026-11-30T11:00:00.000Z')
+    ev('a3', '2026-12-01T10:00:00.000Z')
+    ev('a4', '2026-12-01T10:30:00.000Z')
+    appendFileSync(join(dir, 'usage.jsonl'), ['a3', 'a4'].map(agentId => JSON.stringify({ at: '2026-12-01T10:31:00.000Z', role: 'builder', agentId, milestone: 'M1', turns: 1, tokens: { input: 0, output: 1000, cacheRead: 0, cacheWrite: 0 }, commands: [] })).join('\n') + '\n')
+    let text = status(a.runId, r.dir)
+    assert.match(text, /^Tokens, from 2 of the 4 agents that worked on this run \(1 of 3 attempts\), so the run used more than this: 2k output/m)
+    assert.match(text, /The others ran before areteloop measured usage \(0\.4\.1\), or their transcripts are gone\./)
+
+    // a1's transcript is still on disk, under the project directory Claude Code keeps for this repository.
+    const project = join(config, 'projects', realpathSync(r.dir).replace(/[^A-Za-z0-9]/g, '-'))
+    const flows = join(project, 'session-1', 'subagents', 'workflows', 'wf_old-1')
+    mkdirSync(flows, { recursive: true })
+    writeFileSync(join(flows, 'agent-a1.jsonl'), stampedTranscript(a.runId, 5000))
+    // A transcript of another run with a matching agent id is not this run's.
+    writeFileSync(join(flows, 'agent-a2.jsonl'), stampedTranscript('20200101-000000-dead', 7000))
+    text = status(a.runId, r.dir)
+    assert.match(text, /^Tokens, from 3 of the 4 agents that worked on this run \(2 of 3 attempts\), so the run used more than this: 7k output/m)
+    const lines = readFileSync(join(dir, 'usage.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.deepEqual(lines.map(l => [l.agentId, !!l.backfilled]), [['a3', false], ['a4', false], ['a1', true]])
+    assert.equal(lines[2].tokens.output, 5000)
+    assert.equal(lines[2].milestone, 'M1')
+    // Idempotent.
+    status(a.runId, r.dir)
+    assert.equal(readFileSync(join(dir, 'usage.jsonl'), 'utf8').trim().split('\n').length, 3)
+
+    // An agent of the attempt in progress is left to the hook, even when its transcript exists.
+    ev('a5', '2026-12-01T11:00:00.000Z')
+    writeFileSync(join(flows, 'agent-a5.jsonl'), stampedTranscript(a.runId, 100))
+    status(a.runId, r.dir)
+    assert.ok(!readFileSync(join(dir, 'usage.jsonl'), 'utf8').includes('"a5"'))
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = saved
+    rmSync(config, { recursive: true, force: true })
+    r.cleanup()
+  }
+})
