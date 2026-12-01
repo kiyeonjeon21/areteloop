@@ -242,7 +242,23 @@ The tester's run is the evidence the gate uses, so the other runs added time wit
 
 **Rejected.** Re-running only the checks that cover the files a fix touched: the tester's full pass is still needed once, and with the other roles no longer running suites, a fix iteration already costs one full pass. Deciding coverage per file would be a guess.
 A guard on every variant of a slow command: a narrower run (one spec file) is exactly what a builder should do, so only the exact command is refused.
-Raising the check time limit above 600 seconds: that is the Bash tool's own maximum.
+
+## A check that runs past its time limit runs again with a longer one
+
+**Choice.** A check's time limit is what the plan says (default 300 seconds), raised to twice the longest time it has taken in this run or an earlier milestone, at most 30 minutes.
+Each check carries its longest finished time to later milestones.
+The tester runs checks one at a time; a check longer than the Bash tool's 10-minute limit is moved to the background by Claude Code, and the tester waits for it, then stops it with `TaskStop` if it reaches its limit.
+A required check still running at its limit counts as having taken at least that long, so it runs again on its own, on the same code, with twice the limit, and the other checks' results stand.
+Only a check that used to finish in under half its limit is treated as hanging and goes to the builders.
+A check still running at 30 minutes stops the run with `check_timeout`.
+
+**Why.** A milestone failed with `repeated_failure` although every check passed: the world tests took 310 seconds against a 300-second limit, the full browser suite took 13.7 minutes against the Bash tool's 10-minute maximum, and builders sent to fix them found nothing to fix ([#44](https://github.com/kiyeonjeon21/areteloop/issues/44)).
+Checks carried from earlier milestones had lost their limits, although the run's own evidence showed how long they took.
+The Bash tool moved each timed-out suite to the background instead of stopping it, so the next suite ran next to it and both got slower.
+
+**Rejected.** Counting a timed-out check that later exits 0 as passed: the tester would have to wait without a limit, so a real hang could stall the run.
+Asking the planner for a new limit: the evidence already gives one, and an agent call adds nothing to it.
+A limit above 30 minutes: that is how long Claude Code lets a background command run in an unattended session by default.
 
 ## Substitute evidence is declared before the judge looks
 

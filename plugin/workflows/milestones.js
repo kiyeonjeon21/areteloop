@@ -448,12 +448,24 @@ function roadmapIssue(r, kept = []) {
   return ''
 }
 
+// A check keeps its planned limit, its slow mark and the longest time it took in any milestone, so
+// later milestones give it enough time (issue #44).
 function mergeChecks(carried, checks) {
-  const names = new Set(carried.map(c => c.name))
   const norm = x => String(x || '').trim().replace(/\s+/g, ' ')
-  const commands = new Set(carried.map(c => norm(c.command)))
-  const next = checks.filter(c => c && CARRIED_KINDS.includes(c.kind) && !names.has(c.name) && !commands.has(norm(c.command)))
-  return carried.concat(next.map(c => ({ name: c.name, command: c.command, kind: c.kind, required: true })))
+  const out = carried.map(c => Object.assign({}, c))
+  for (const c of checks) {
+    if (!c || !CARRIED_KINDS.includes(c.kind)) continue
+    const prev = out.find(x => x.name === c.name || norm(x.command) === norm(c.command))
+    if (!prev) {
+      const next = { name: c.name, command: c.command, kind: c.kind, required: true }
+      for (const k of ['timeoutSeconds', 'durationSeconds']) if (Number.isInteger(c[k])) next[k] = c[k]
+      if (c.slow === true) next.slow = true
+      out.push(next)
+      continue
+    }
+    if (Number.isInteger(c.durationSeconds) && !(prev.durationSeconds >= c.durationSeconds)) prev.durationSeconds = c.durationSeconds
+  }
+  return out
 }
 
 function halt(reason, detail) {

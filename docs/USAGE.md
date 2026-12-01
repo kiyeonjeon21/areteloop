@@ -171,8 +171,12 @@ Before any change, the baseline runs the plan's project-wide checks (kinds `test
 Probes for the change itself (`e2e`, `other`) run only after the build: on unchanged code they cannot pass, and a probe for code that does not exist yet can hang.
 Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
 
-Every check has a time limit, `timeoutSeconds` (default 300, at most 600, the Bash tool's own maximum), which the tester passes as the Bash timeout.
-A check still running then is reported as `timeout` and counts as a failing check.
+Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 seconds), raised to twice the longest time the check has taken in this run or an earlier milestone, and at most 1800 seconds (30 minutes).
+The tester runs the checks one at a time.
+A check longer than the Bash tool's own limit (10 minutes) is moved to the background by Claude Code, and the tester waits for it until its limit has passed.
+A check still running at its limit is stopped and runs again on its own with twice the limit, on the same code, with no builder in between.
+Only a check that used to finish in under half its limit is treated as hanging, and counts as a failing check for the builders to fix.
+A check still running at 30 minutes stops the run with `check_timeout`; split it, for example one end-to-end project per check, and resume with the new commands.
 
 ## Slow checks
 
@@ -318,6 +322,7 @@ Termination reasons:
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option) after the planner revised it. Resume with the corrected command. |
+| `check_timeout` | A required check was still running at the longest time limit, 30 minutes. Resume with a split command in your answer. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 
 ## Local development
