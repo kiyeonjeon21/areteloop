@@ -256,6 +256,9 @@ A check still running at 30 minutes stops the run with `check_timeout`.
 Checks carried from earlier milestones had lost their limits, although the run's own evidence showed how long they took.
 The Bash tool moved each timed-out suite to the background instead of stopping it, so the next suite ran next to it and both got slower.
 
+The plugin's hook times each of the tester's Bash calls and refuses a test report whose durations are clearly shorter than it measured, because those durations now set limits and tell a hang from a long check.
+In a live run, a tester reported 1 second for a 320-second suite; it had no way to time it, and the judge then distrusted the number and ran the suite again.
+
 **Rejected.** Counting a timed-out check that later exits 0 as passed: the tester would have to wait without a limit, so a real hang could stall the run.
 Asking the planner for a new limit: the evidence already gives one, and an agent call adds nothing to it.
 A limit above 30 minutes: that is how long Claude Code lets a background command run in an unattended session by default.

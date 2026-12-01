@@ -187,6 +187,9 @@ areteloop's differentiators:
 - **verified** Claude Code keeps a workflow agent's transcript at `<config dir>/projects/<session working directory with every character other than a letter or digit replaced by ->/<session id>/subagents/workflows/<workflow run id>/agent-<agent id>.jsonl`, next to `agent-<agent id>.meta.json` with its `agentType`. The agent id is the `agent_id` that hooks receive. The layout is not documented, so areteloop only reads it to fill in usage the hook did not record, and checks each transcript's run stamp.
 - **verified** That explains a tester's notes in [#44](https://github.com/kiyeonjeon21/areteloop/issues/44): checks reported as `timeout` "later finished by itself", and the next suite ran while the timed-out one was still running in the background.
 
+- **verified** In a real roadmap on 0.6.0 development code, the tester reported `durationSeconds: 1` for every check, including a 320-second integration suite: its attempt to time a command with a shell variable was refused by the guard, and it guessed. The judge, seeing 1 second for a suite that waits 320, ran it again as `time npm run test:integration; echo "exit=$?"`, which the guard's exact-string slow-check rule did not catch. Both are fixed: the hook times the tester's Bash calls, and the slow-check rule compares parsed segments.
+- **verified** With that fix, in a real light-path run with a 70-second integration suite, the hook recorded the tester's five Bash calls from `PreToolUse` and `PostToolUse`, paired by `tool_use_id` with the agent's `agent_id`, and measured the suite at 70 seconds; the tester reported 70, so nothing was refused, and the judge did not run the suite ($0.84, 186 seconds).
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

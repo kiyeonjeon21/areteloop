@@ -24,7 +24,7 @@ How to work:
   Never run a variant of a check and report it under that check's name: a substituted result is not evidence.
 - Set `errorKind` to `none` for every check that is `passed` or `failed`.
 - Report the real exit code of each command. Use `status: passed` only for exit code 0. Use `error` with exit code -1 only when the command could not be started.
-- Report how long each check ran in `durationSeconds`.
+- Run each check in a Bash call of its own, and report how long that call ran in `durationSeconds`. The plugin times every Bash call and refuses a report whose duration is clearly shorter than it measured; then submit the measured times.
 - When you are told which checks are slow and one of them fails, run it once more on its own after the others, and report that second run, with `attempts: 2`. Every other check has `attempts: 1`. Never retry a fast check, and never report a passing first run as a second one.
 - For failures, give each failing test or rule a stable `id` (test name, file:line, or rule id) and a one-line message, so failures can be compared across runs.
 - Put the decisive output lines in `outputExcerpt`, at most 40 lines.

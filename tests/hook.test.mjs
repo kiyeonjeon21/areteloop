@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs, stop } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -561,10 +561,62 @@ test('builders, the simplifier and the judge leave slow checks to the tester; na
       assert.match(bash(role, 'npx playwright test', r.dir).hookSpecificOutput.permissionDecisionReason, /slow check "e2e" to the tester/)
       assert.equal(bash(role, 'npm test', r.dir), null, `${role}: fast check`)
       assert.equal(bash(role, 'npx playwright test tests/login.spec.ts', r.dir), null, `${role}: narrower run`)
+      // A live judge ran the suite as `time npm run test:integration; echo "exit=$?"`: still the check.
+      for (const cmd of ['time npm run test:int; echo "exit=$?"', 'npm run test:world 2>&1 | tail -30', 'cd . && env CI=1 npx playwright test', 'bash -c "npm run test:int"']) {
+        assert.ok(denied(bash(role, cmd, r.dir)), `${role}: ${cmd}`)
+      }
+      assert.equal(bash(role, 'npm run test:int -- --grep login; echo $?', r.dir), null, `${role}: narrower run with a status echo`)
     }
     assert.equal(bash('tester', 'npx playwright test', r.dir), null)
     assert.equal(bash('reviewer', 'npm run test:world', r.dir), null)
   } finally { r.cleanup() }
   // Outside a run nothing is slow.
   assert.equal(bash('builder', 'npx playwright test', '/tmp'), null)
+})
+
+test('a tester\'s durations are checked against the Bash calls the hook timed', () => {
+  // A live tester reported 1 s for a 320 s suite: it had no way to time it.
+  const r = repoWithRun({ verdict: null })
+  const timings = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'timings.jsonl')
+  try {
+    const call = (id, command, seconds, background = false, agent = 'a7') => {
+      const start = new Date(Date.parse('2026-12-02T03:00:00.000Z') + id.length * 1000)
+      appendFileSync(timings, JSON.stringify({ at: start.toISOString(), edge: 'start', agentId: agent, toolUseId: id, command }) + '\n')
+      appendFileSync(timings, JSON.stringify({ at: new Date(start.getTime() + seconds * 1000).toISOString(), edge: 'end', agentId: agent, toolUseId: id, background }) + '\n')
+    }
+    call('t1', 'npm run test:integration; echo "exit $?"', 320)
+    call('t22', 'npm test', 1)
+    call('t333', 'npm run e2e', 600, true)
+    call('t4444', 'npm run lint && npm run typecheck', 90)
+    call('t55555', 'npm run test:integration', 330, false, 'another-agent')
+    const c = (name, command, durationSeconds, status = 'passed') => ({ name, command, exitCode: 0, status, failures: [], errorKind: 'none', outputExcerpt: '', durationSeconds, attempts: 1 })
+    const so = checks => screenOutput({ agent_type: 'areteloop:tester', agent_id: 'a7', tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'test', iteration: 1 }, headSha: 'x', checks, workingTreeClean: true, notes: '' }, cwd: r.dir })
+    const reason = so([c('integration', 'npm run test:integration', 1), c('unit', 'npm test', 1), c('e2e', 'npm run e2e', 30), c('lint', 'npm run lint', 1), c('types', 'npm run typecheck', 1)]).hookSpecificOutput.permissionDecisionReason
+    assert.match(reason, /- integration: its Bash call ran 320 s\n- e2e: its Bash call ran 600 s or more \(it went on in the background\)/)
+    // Fast checks, and checks timed only together, are not attributed.
+    assert.doesNotMatch(reason, /unit|lint|types/)
+    assert.equal(so([c('integration', 'npm run test:integration', 300), c('e2e', 'npm run e2e', 660)]), null, 'close enough, or longer')
+    // A check that could not run has no duration to check.
+    assert.equal(so([{ ...c('integration', 'npm run test:integration', 0, 'error'), errorKind: 'timeout' }]), null)
+  } finally { r.cleanup() }
+})
+
+test('the hook times only the tester\'s Bash calls, in the active run', () => {
+  const r = repoWithRun({ verdict: null })
+  const timings = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'timings.jsonl')
+  try {
+    const input = (role, edge) => ({ hook_event_name: edge === 'start' ? 'PreToolUse' : 'PostToolUse', agent_type: `areteloop:${role}`, agent_id: 'a1', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'npm test TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123' }, tool_response: edge === 'end' ? { stdout: '', backgroundTaskId: 'b1' } : undefined, cwd: r.dir })
+    assert.equal(noteBashTiming(input('builder', 'start'), 'start'), false)
+    // Through the hook process: PreToolUse records the start, PostToolUse the end.
+    execFileSync('node', [HOOK], { input: JSON.stringify(input('tester', 'start')), encoding: 'utf8' })
+    execFileSync('node', [HOOK], { input: JSON.stringify(input('tester', 'end')), encoding: 'utf8' })
+    const lines = readFileSync(timings, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.deepEqual(lines.map(l => [l.edge, l.agentId, l.toolUseId]), [['start', 'a1', 'toolu_1'], ['end', 'a1', 'toolu_1']])
+    assert.equal(lines[1].background, true)
+    assert.doesNotMatch(lines[0].command, /ghp_abcdefghijklmnopqrstuvwxyz0123/)
+    const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
+    assert.match(hooks.hooks.PostToolUse[0].matcher, /(^|\|)Bash(\||$)/)
+  } finally { r.cleanup() }
+  // Outside a run nothing is written.
+  assert.equal(noteBashTiming({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_use_id: 'x', cwd: '/tmp' }, 'start'), false)
 })

@@ -682,7 +682,7 @@ async function testOnce(phaseTitle, it, only) {
       ? section('Checks to run, in order', json(checks))
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
     checks.length ? `Run the checks one at a time, never two at once. Give each its timeoutSeconds: run it with the Bash tool's timeout set to that limit, at most ${BASH_TIMEOUT_MAX} seconds (in milliseconds: seconds x 1000). If the limit is longer and the tool moves the check to the background, wait for it to finish until its timeoutSeconds have passed in total. A check still running at its timeoutSeconds is status error, errorKind timeout: stop it with the TaskStop tool before the next check, and report durationSeconds as its limit.` : '',
-    'Report how long each check ran in durationSeconds.',
+    'Run each check in a Bash call of its own, so the plugin can time it, and report how long that call ran in durationSeconds. The plugin refuses a duration shorter than it measured.',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
   const label = only ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
