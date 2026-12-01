@@ -872,3 +872,53 @@ test('resume counts the lanes a group integration merged, and not the one that c
     assert.deepEqual(prepare({ phase: 'resume' }, r.dir).completedTaskIds.sort(), ['T1', 'T3'])
   } finally { r.cleanup() }
 })
+
+test('--init-commit creates the first commit without asking, with the same refusals as the interactive offer', () => {
+  // Issue #25: a headless roadmap in a directory without commits stopped to ask, and never started.
+  const make = () => realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-init-')))
+  // The user's global git configuration (for example a global ignore file) must not change the result.
+  const gitEnv = { ...env, GIT_CONFIG_GLOBAL: '/dev/null' }
+  const prep = (dir, phase, args) => execFileSync('node', [STATE, 'prepare', phase], { cwd: dir, input: args, encoding: 'utf8', env: gitEnv, stdio: 'pipe' })
+  const fail = (dir, phase, args) => { try { prep(dir, phase, args); return null } catch (e) { return e.stderr } }
+  const dirs = []
+  try {
+    // An empty directory, not even a repository: git init, an empty first commit, then the run.
+    const empty = make(); dirs.push(empty)
+    sh(empty, 'git', ['init', '-q', '-b', 'main'])
+    sh(empty, 'git', ['config', 'user.email', 't@example.com'])
+    sh(empty, 'git', ['config', 'user.name', 'T'])
+    const ref = JSON.parse(prep(empty, 'roadmap', '--auto --init-commit Build a CLI'))
+    assert.match(ref.runBranch, /^areteloop\//)
+    assert.equal(sh(empty, 'git', ['log', '--format=%s', 'main']), 'chore: initial commit')
+    // A directory with files: they are committed as they are.
+    const withFiles = make(); dirs.push(withFiles)
+    sh(withFiles, 'git', ['init', '-q', '-b', 'main'])
+    sh(withFiles, 'git', ['config', 'user.email', 't@example.com'])
+    sh(withFiles, 'git', ['config', 'user.name', 'T'])
+    writeFileSync(join(withFiles, 'SPEC.md'), '# spec\n')
+    prep(withFiles, 'all', 'Add a parser --init-commit')
+    assert.equal(sh(withFiles, 'git', ['ls-tree', '--name-only', 'main']), 'SPEC.md')
+    // Refused like the interactive offer: a secret file.
+    const risky = make(); dirs.push(risky)
+    sh(risky, 'git', ['init', '-q', '-b', 'main'])
+    sh(risky, 'git', ['config', 'user.email', 't@example.com'])
+    sh(risky, 'git', ['config', 'user.name', 'T'])
+    writeFileSync(join(risky, '.env'), 'TOKEN=x\n')
+    assert.match(fail(risky, 'roadmap', '--init-commit --auto x'), /\.env/)
+    assert.throws(() => sh(risky, 'git', ['rev-parse', '--verify', '-q', 'HEAD']), 'nothing was committed')
+  } catch (e) {
+    if (e.status !== undefined && e.stderr) e.message += `\n${e.stderr}`
+    throw e
+  } finally { for (const d of dirs) rmSync(d, { recursive: true, force: true }) }
+})
+
+test('without --init-commit a directory without commits still stops, and the flag only fits run and roadmap', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-init-')))
+  try {
+    sh(dir, 'git', ['init', '-q', '-b', 'main'])
+    assert.throws(() => prepare(parseUserArgs('all', 'x'), dir), /no commits yet.*--init-commit/)
+    assert.throws(() => prepare(parseUserArgs('plan', '--init-commit x'), dir), /--init-commit works with \/areteloop:run and \/areteloop:roadmap/)
+    assert.throws(() => parseUserArgs('all', '--init-commit=yes x'), /--init-commit takes no value/)
+    assert.equal(parseUserArgs('roadmap', 'Build it --init-commit').initCommit, true)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
