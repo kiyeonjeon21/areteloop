@@ -56,6 +56,8 @@ No step depends on a model deciding what to do next.
 ```
 
 All milestones share one run id and one run branch, so the guard's rules apply unchanged.
+Project-wide checks of passed milestones stay required in later ones.
+A check with the same name or the same command (ignoring spacing) as an earlier one runs once, under the earlier name, and the report lists the merge.
 An open-ended request (`openEnded`) stops after the roadmap even with `--auto`, with the problems the roadmapper found by using the product; a resume answer given before any milestone is built makes the roadmapper rebuild the roadmap from that choice.
 Every agent output inside a milestone is stamped with the milestone id, which resume uses to continue the interrupted milestone.
 

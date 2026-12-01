@@ -1035,6 +1035,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
       list('Required checks:', sum.checks)
     }
     list('Questions:', sum.questions)
+    list('Checks that ran once because another check had the same command:', sum.mergedChecks)
     list('Review findings:', sum.findings)
     if (sum.verdict) lines.push(`Judge: ${sum.verdict.split('\n')[0].slice(0, 300)}`)
     if (result.preexistingFailures && result.preexistingFailures.length) {

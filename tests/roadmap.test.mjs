@@ -369,3 +369,23 @@ test('a milestone\'s user outcome reaches its definer', async () => {
   const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: rm }))
   assert.match(calls.find(c => c.role === 'definer').prompt, /What a user will notice when it ships .*: the start controls work on a new project/)
 })
+
+test('a later milestone that plans an earlier milestone\'s command under another name runs it once, and the roadmap says so', async () => {
+  // Issue #35: "Type check" and "Typecheck" both ran npm run typecheck in every tester pass.
+  const testerPrompts = []
+  const { result } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    roadmapper: roadmapOut(['M1', 'M2']),
+    planner: ({ prompt }) => {
+      const id = /milestone (M\d)/.exec(prompt)[1]
+      return plan({ tasks: [task('T1', [`src/${id}.js`])], checks: [{ name: id === 'M1' ? 'Typecheck' : 'Type check', command: 'npm run typecheck', kind: 'typecheck', required: true }] })
+    },
+    tester: ({ prompt }) => {
+      testerPrompts.push(prompt)
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      return testOut(names.map(n => check(n)))
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  for (const p of testerPrompts) assert.ok((p.match(/npm run typecheck/g) || []).length <= 1)
+  assert.deepEqual(result.summary.mergedChecks, ['M2 Type check -> Typecheck'])
+})
