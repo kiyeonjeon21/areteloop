@@ -8,8 +8,8 @@
 
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { git, runDir } from '../plugin/scripts/lib.mjs'
-import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
+import { git, runDir, loadConfig } from '../plugin/scripts/lib.mjs'
+import { READ_ONLY_ROLES, AI_TRAILER } from '../plugin/scripts/guard.mjs'
 
 // Roles that may change files and commit, on the run branch only.
 const WRITERS = ['builder', 'simplifier']
@@ -54,6 +54,11 @@ export function violation(role, before, after, { root, runBranch }) {
     if (before.head !== after.head && !isAncestor(root, before.head, after.head)) return `the ${role} rewrote history on ${after.branch}: ${before.head.slice(0, 10)} is no longer an ancestor of HEAD`
     const others = ref => ref.split('\n').filter(l => l && !l.startsWith(`refs/heads/${runBranch} `) && !/^refs\/heads\/worktree-/.test(l)).join('\n')
     if (others(before.heads) !== others(after.heads)) return `the ${role} changed a branch other than the run branch`
+    // The plugin's guard refuses such a commit before it is made; here it can only be found after.
+    if (before.head !== after.head && loadConfig(root).config.allowCoAuthorTrailer !== true) {
+      const messages = git(['log', '--format=%B%x00', `${before.head}..${after.head}`], root, { allowFail: true }) || ''
+      if (messages.split('\0').some(m => AI_TRAILER.test(m))) return `the ${role} made a commit with an AI co-author trailer (Co-Authored-By), which your configuration does not allow (allowCoAuthorTrailer)`
+    }
     return ''
   }
 

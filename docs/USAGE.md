@@ -338,7 +338,7 @@ node /path/to/areteloop/runner/cli.mjs status
 
 What is different from the plugin:
 
-- There is no hook that sees each command before it runs. Each tool's sandbox is the first guard, and the runner compares git and run state before and after every agent call: a read-only role that moves HEAD or changes a tracked file, a builder that leaves the run branch, rewrites history or touches a tag, or any agent that touches areteloop's run state stops the run with `guard_violation`, and its output is not used.
+- There is no hook that sees each command before it runs. Each tool's sandbox is the first guard, and the runner compares git and run state before and after every agent call: a read-only role that moves HEAD or changes a tracked file, a builder that leaves the run branch, rewrites history, touches a tag or commits with an AI co-author trailer (unless `allowCoAuthorTrailer` is set), or any agent that touches areteloop's run state stops the run with `guard_violation`, and its output is not used.
 - An answer is validated against its schema and screened by the plugin hook's own checks (commands the tester's guard would refuse, a builder's HEAD, the budget answer, a stop request); a rejected answer is sent back with the reasons, up to three times.
 - `--mode pr` is not supported yet: the runner refuses it. Push the run branch yourself.
 - Lanes are built one at a time in one working tree (`--max-parallel` is 1).

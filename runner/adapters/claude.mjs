@@ -10,7 +10,9 @@ export const name = 'claude'
 
 export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch }) {
   const tools = readOnly ? ['Bash', 'Read', 'Glob', 'Grep'] : ['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write']
-  const args = ['-p', '--output-format', 'json', '--append-system-prompt', `You are the areteloop ${role}.\n${instructions}`, '--allowedTools', ...tools]
+  // Claude Code adds an AI co-author trailer to commits by default; areteloop does not allow one unless
+  // configured (allowCoAuthorTrailer), and the runner stops a run that has one.
+  const args = ['-p', '--output-format', 'json', '--settings', JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } }), '--append-system-prompt', `You are the areteloop ${role}.\n${instructions}`, '--allowedTools', ...tools]
   if (readOnly) args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit')
   else args.push('--permission-mode', 'acceptEdits')
   if (scratch) args.push('--add-dir', scratch)

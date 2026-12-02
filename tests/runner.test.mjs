@@ -134,6 +134,7 @@ test('a builder that leaves the run branch or rewrites history is stopped too', 
     ['switch', cwd => sh(cwd, 'git', ['switch', '-q', 'main']), /switched from areteloop\/.* to main/],
     ['amend', cwd => { writeFileSync(join(cwd, 'x.txt'), 'x'); sh(cwd, 'git', ['add', '.']); sh(cwd, 'git', ['commit', '-q', '--amend', '-m', 'rewritten']) }, /rewrote history/],
     ['tag', cwd => sh(cwd, 'git', ['tag', 'v9']), /created, moved or deleted a tag/],
+    ['trailer', cwd => { writeFileSync(join(cwd, 'y.txt'), 'y'); sh(cwd, 'git', ['add', '.']); sh(cwd, 'git', ['commit', '-q', '-m', 'feat: y\n\nCo-Authored-By: Claude Sonnet <noreply@anthropic.com>']) }, /AI co-author trailer/],
     ['state', cwd => writeFileSync(join(cwd, '.git', 'areteloop', 'runs', readFileSync(join(cwd, '.git', 'areteloop', 'current'), 'utf8').trim(), 'events.jsonl'), ''), /changed areteloop's run state/],
   ]) {
     const r = tempRepo()
