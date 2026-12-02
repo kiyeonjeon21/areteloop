@@ -196,6 +196,23 @@ areteloop's differentiators:
 - **verified** `claude -p` has no option to enforce a schema (its help lists none).
 - **verified** Through the runner, a light-path run that adds a flag to a small Node CLI passed its gate with Codex (default model, 274 seconds) and with OpenCode (`google/gemini-3.6-flash`, 157 seconds); both commits were correct when checked by hand and had no co-author trailer.
 
+- **verified** In a headless run (`claude -p`, `acceptEdits`), a workflow agent's Read of a file outside the session's working directories is denied: the iOS judge saved simulator screenshots under the OS temp directory and could not open them. It verified the screen with `maestro hierarchy` and pixel sampling instead. The scratch directory moved inside the project for that reason.
+- **verified** An Expo SDK 58 app builds in Release with Xcode 27.2, installs on the iOS 26.5 simulator (iPhone 17 Pro) and passes a Maestro 2.13 flow inside an areteloop run: the first Release build took 205 seconds, a later incremental one 13 seconds, and the flow 20 to 40 seconds. `expo run:ios` runs prebuild, which rewrote two `package.json` scripts; the gate caught the uncommitted change and a builder committed it ($5.64, 24 minutes, run on 0.6.0 plus the fixes for #55 to #58).
+- **verified** The slow-check rule keeps builders from running a native Release build that is a planned slow check, so a builder cannot try its Maestro flow on the app; the tester's run is the first. The builder reported `partial` rather than run an equivalent command.
+
+- **verified** Computer use and Claude in Chrome tools exist only in an interactive Claude Code session: a headless `claude -p` session has neither, so a plugin agent there cannot use them whatever its `tools` list says. In an interactive session, a workflow agent (without `agentType`) can load and call both. Whether a plugin agent with an explicit `tools` list can is not verified.
+- **verified** Xcode 27 has no `Simulator.app`; the simulator window belongs to Device Hub (`com.apple.dt.Devices`, in `Xcode.app/Contents/Applications/`). Computer use could take screenshots of it, but every click inside it was refused by the computer use tool ("Could not verify which document this window is editing"), from a workflow agent and from the main session alike. Taking screenshots also made macOS ask whether the terminal multiplexer may record the screen.
+- **verified** Observing the same planted defects (a control covered by an invisible view, a long name clipped without an ellipsis, a Reset that does nothing):
+
+  | Observer | Target | Found | Effort |
+  |---|---|---|---|
+  | computer use | iOS simulator | the clipped name, by looking; could not tap | 12 actions |
+  | Maestro and `simctl` screenshots | iOS simulator | both real defects, and an 8-point dead zone between a row's count and its reset button | 14 commands, 5 minutes |
+  | Claude in Chrome | web page | all three, at 606 pixels wide (the window would not go narrower) | 30 actions |
+  | Playwright, headless | web page | all three at 390x844, and the covering element (`elementFromPoint`) | 8 actions |
+
+  On iOS the covering view did not block taps (React Native passes them through), so it was not a defect there. The observers that run headless found as much as or more than the interactive ones, with fewer steps.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

@@ -4,6 +4,20 @@
 
 All notable changes to this project are listed here.
 
+## [0.6.1] - 2026-12-02
+
+### Bug fixes
+
+- **checks:** Send a check the shell rejects back to the planner, and tell the planner which shell runs the checks (#55) (#59)
+- **status:** Leave lockfiles and generated files out of the product and test split (#56) (#60)
+- Report shipped only when a pull request was opened (#57) (#61)
+- Give each run a scratch directory outside the repository, the only place read-only roles may write (#58) (#62)
+- Keep each run's scratch directory inside the project, where agents may read it (#63)
+
+### Documentation
+
+- Record the 0.6.1 runs, and set version 0.6.1
+
 ## [0.6.0] - 2026-12-01
 
 ### Features

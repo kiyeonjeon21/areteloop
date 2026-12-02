@@ -345,6 +345,14 @@ Porting the plugin to each tool's own plugin format would have moved the loop in
 **Rejected.** A guard inside each tool's hooks: Codex and Antigravity have deny hooks, OpenCode has plugins, but each needs files in the user's project or home configuration, and the before-and-after check works the same for every tool.
 Parallel worktree lanes and `pr` mode in the first version: both need the runner to manage worktrees and pushes itself, and the sequential path is the one every tool can run.
 
+## The judge observes with the project's own tools, not with screen control
+
+**Choice.** The judge checks what users see with commands: the project's UI test tool (Maestro, Playwright), screenshots it saves in the scratch directory and reads as images, and the simulator's or emulator's own tools. areteloop does not give agents computer use or browser-control tools.
+
+**Why.** In a comparison on planted defects, headless observers (Maestro with simulator screenshots, Playwright) found every real defect, and more, in fewer steps than Claude in Chrome and computer use. Computer use could not tap inside Xcode 27's simulator window at all. Both screen-control tools exist only in interactive sessions, so a judge that depended on them could not run headless, and its evidence could not be repeated by a command.
+
+**Rejected.** Letting the judge use Claude in Chrome when the user turns it on: it found the same defects as Playwright but could not reach a phone-sized viewport, and it acts in the user's own browser profile. It may be worth adding later for apps that need the user's signed-in browser.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
