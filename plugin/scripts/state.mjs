@@ -13,7 +13,7 @@
 //   state.mjs stop [runId] [--after-milestone]  mark a run whose workflow is no longer running as stopped, or ask a roadmap to stop after its current milestone
 
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync, mkdirSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { join, resolve, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -555,11 +555,12 @@ function untilArg(input) {
 // to observe the product, logs, a scaffold made elsewhere (issue #58). Read-only roles may write only
 // there. Its path is kept in run.json, so the guard never computes it from its own environment, and
 // it is removed when the run ends.
+// It is inside the project, under .claude/scratch/ (excluded from git like .claude/worktrees/), because
+// Claude Code lets an agent read files only in its working directories: in a real iOS run the judge
+// saved simulator screenshots in a scratch directory under the OS temp directory and could not open them.
 function ensureScratch(run) {
-  let path = scratchOf(run)
-  if (!path) {
-    const base = (() => { try { return realpathSync(tmpdir()) } catch { return tmpdir() } })()
-    path = join(base, `areteloop-${run.runId}`)
+  const path = join(run.repo.root, '.claude', 'scratch', `areteloop-${run.runId}`)
+  if (run.scratch !== path) {
     run.scratch = path
     writeJSON(join(runDir(run.repo.root, run.runId), 'run.json'), run)
   }

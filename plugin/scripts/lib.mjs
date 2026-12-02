@@ -13,7 +13,9 @@ export const PATHS = ['auto', 'light', 'full']
 export const MODES = ['plan', 'local', 'pr']
 export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
 // Paths areteloop itself creates in the working tree; they never count as user changes.
-export const OWN_PATHS = ['.claude/worktrees/']
+// areteloop's own directories inside a project: agent worktrees, and each run's scratch directory.
+// Both are listed in .git/info/exclude, so they never show up as changes.
+export const OWN_PATHS = ['.claude/worktrees/', '.claude/scratch/']
 
 // Whether a module is the script node was started with. Both paths are resolved first: when the
 // plugin is reached through a symbolic link (for example /var -> /private/var on macOS, or a
@@ -144,7 +146,7 @@ export function ensureExcluded(root) {
   if (!missing.length) return
   mkdirSync(dirname(file), { recursive: true })
   const prefix = current && !current.endsWith('\n') ? '\n' : ''
-  appendFileSync(file, `${prefix}# areteloop agent worktrees\n${missing.join('\n')}\n`)
+  appendFileSync(file, `${prefix}# areteloop's own directories\n${missing.join('\n')}\n`)
 }
 
 // ---------------------------------------------------------------------------
