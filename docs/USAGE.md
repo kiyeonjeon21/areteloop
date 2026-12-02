@@ -317,6 +317,34 @@ claude -p --allowedTools "Skill(areteloop:roadmap)" \
 `--init-commit` runs `git init` if needed and commits the directory's files as they are, after the same checks as the interactive offer: it refuses the home directory and the filesystem root, and any secret files (`.env`, keys, credentials) or dependency folders such as `node_modules/`.
 It never applies to a repository that already has commits.
 
+## Other coding tools
+
+The same loop runs with other coding-agent CLIs through `areteloop`, a command-line runner in this repository (`runner/`).
+It drives the plugin's own workflow scripts, schemas, gate, run state and reports; only the agents come from the other tool.
+
+```sh
+git clone https://github.com/kiyeonjeon21/areteloop && cd your-project
+node /path/to/areteloop/runner/cli.mjs run "Add a --shout flag" --harness codex
+node /path/to/areteloop/runner/cli.mjs run "Add a --shout flag" --harness opencode --harness-model google/gemini-3.6-flash
+node /path/to/areteloop/runner/cli.mjs roadmap docs/SPEC.md --auto --until M1 --harness codex
+node /path/to/areteloop/runner/cli.mjs status
+```
+
+| Tool | How the runner calls it | Answer format | Sandbox |
+|---|---|---|---|
+| Codex (`codex exec`) | one ephemeral session per agent | enforced by `--output-schema` (converted to OpenAI's strict form) | read-only for the definer, planner, reviewer, roadmapper, scoper and shipper; the workspace for the tester and judge; the workspace and `.git` for the builder and simplifier |
+| OpenCode (`opencode run`) | one session per agent; needs `--harness-model` | asked for in the prompt, checked by the runner | none of its own: read-only roles use its `plan` agent |
+| Claude Code (`claude -p`) | one session per agent | asked for in the prompt, checked by the runner | read-only roles get no edit tools |
+
+What is different from the plugin:
+
+- There is no hook that sees each command before it runs. Each tool's sandbox is the first guard, and the runner compares git and run state before and after every agent call: a read-only role that moves HEAD or changes a tracked file, a builder that leaves the run branch, rewrites history or touches a tag, or any agent that touches areteloop's run state stops the run with `guard_violation`, and its output is not used.
+- An answer is validated against its schema and screened by the plugin hook's own checks (commands the tester's guard would refuse, a builder's HEAD, the budget answer, a stop request); a rejected answer is sent back with the reasons, up to three times.
+- `--mode pr` is not supported yet: the runner refuses it. Push the run branch yourself.
+- Lanes are built one at a time in one working tree (`--max-parallel` is 1).
+- There is no interactive question about a first commit: pass `--init-commit`.
+- Cursor's command-line agent is not supported: its documentation now leads to a different product, so its interface could not be confirmed. Antigravity's CLI (`agy`) is planned.
+
 ## Reading results
 
 `/areteloop:status` prints the run's status, termination reason, latest verification commands with exit codes, judge verdicts, unresolved issues and next steps.

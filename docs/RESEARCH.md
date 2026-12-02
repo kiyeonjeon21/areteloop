@@ -190,6 +190,12 @@ areteloop's differentiators:
 - **verified** In a real roadmap on 0.6.0 development code, the tester reported `durationSeconds: 1` for every check, including a 320-second integration suite: its attempt to time a command with a shell variable was refused by the guard, and it guessed. The judge, seeing 1 second for a suite that waits 320, ran it again as `time npm run test:integration; echo "exit=$?"`, which the guard's exact-string slow-check rule did not catch. Both are fixed: the hook times the tester's Bash calls, and the slow-check rule compares parsed segments.
 - **verified** With that fix, in a real light-path run with a 70-second integration suite, the hook recorded the tester's five Bash calls from `PreToolUse` and `PostToolUse`, paired by `tool_use_id` with the agent's `agent_id`, and measured the suite at 70 seconds; the tester reported 70, so nothing was refused, and the judge did not run the suite ($0.84, 186 seconds).
 
+- **verified** Codex CLI 0.169.0 `codex exec --output-schema` uses OpenAI's strict mode: a schema object without `additionalProperties: false` is rejected (`invalid_json_schema`). With every object closed and every property required (optional ones nullable), `const`, `pattern` and `enum` are enforced. `turn.completed.usage` reports `input_tokens` (with `cached_input_tokens` inside it), `cache_write_input_tokens`, `output_tokens` and `reasoning_output_tokens`.
+- **verified** Codex's `workspace-write` sandbox keeps `.git` read-only: a builder edited files but `git add` failed on `.git/index.lock` (`Operation not permitted`), and it reported `partial` with that blocker. `--add-dir <git common dir>` makes commits work.
+- **verified** OpenCode 1.3.13 `opencode run --format json` prints `text` parts with the answer and `step_finish` parts with `tokens`; with a model that does not exist it prints an `error` event and still exits 0. It has no option to enforce a schema.
+- **verified** `claude -p` has no option to enforce a schema (its help lists none).
+- **verified** Through the runner, a light-path run that adds a flag to a small Node CLI passed its gate with Codex (default model, 274 seconds) and with OpenCode (`google/gemini-3.6-flash`, 157 seconds); both commits were correct when checked by hand and had no co-author trailer.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { prepare } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
@@ -187,4 +188,69 @@ test('the CLI refuses pr mode and an unknown tool, and passes the plugin\'s own 
     assert.match(out, /Status: planned \(plan_only\)/)
     assert.equal(adapter.calls[0].prompt.includes('Add a sum function'), true)
   } finally { r.cleanup() }
+})
+
+// Fake CLIs on PATH: they record their arguments and answer, so the adapters' command lines are checked.
+function fakeBin(name, script) {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-bin-'))
+  writeFileSync(join(dir, name), `#!/usr/bin/env node\n${script}\n`)
+  chmodSync(join(dir, name), 0o755)
+  return dir
+}
+
+test('the Codex adapter gives each role the sandbox it needs, and .git only to the roles that commit', async () => {
+  const log = join(mkdtempSync(join(tmpdir(), 'areteloop-log-')), 'argv.jsonl')
+  const bin = fakeBin('codex', `
+const fs = require('fs'); const a = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n')
+fs.writeFileSync(a[a.indexOf('-o') + 1], JSON.stringify({ ok: true, note: null }))
+console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7 } }))`)
+  const r = tempRepo()
+  const saved = process.env.PATH
+  process.env.PATH = `${bin}:${saved}`
+  try {
+    const codex = await import('../runner/adapters/codex.mjs')
+    const schema = { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok'] }
+    const res = {}
+    for (const [role, readOnly] of [['planner', true], ['tester', true], ['builder', false]]) res[role] = await codex.run({ role, instructions: 'x', prompt: 'y', schema, readOnly, cwd: r.dir, scratch: join(r.dir, '.claude', 'scratch', 'areteloop-x') })
+    assert.deepEqual(res.builder.output, { ok: true }, 'the null for an optional property is dropped')
+    assert.deepEqual(res.builder.usage, { input: 40, output: 7, cacheRead: 60, cacheWrite: 0, turns: 1 })
+    const [planner, tester, builder] = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    const mode = a => a[a.indexOf('-s') + 1]
+    assert.deepEqual([mode(planner), mode(tester), mode(builder)], ['read-only', 'workspace-write', 'workspace-write'])
+    assert.ok(!planner.join(' ').includes('network_access'))
+    assert.ok(tester.join(' ').includes('network_access=true'))
+    const gitDir = join(r.dir, '.git')
+    assert.ok(builder.includes(gitDir) && !tester.includes(gitDir) && !planner.includes(gitDir))
+    // The schema Codex gets is strict.
+    assert.ok(planner.includes('--output-schema'))
+  } finally {
+    process.env.PATH = saved
+    r.cleanup()
+  }
+})
+
+test('the OpenCode adapter reads the answer and tokens from its events, and an error event is a failure', async () => {
+  const bin = fakeBin('opencode', `
+const a = process.argv.slice(2)
+if (a.includes('bad/model')) { console.log(JSON.stringify({ type: 'error', error: { data: { message: "model 'bad' not found" } } })); process.exit(0) }
+console.log(JSON.stringify({ type: 'text', part: { text: 'Done.\\n\`\`\`json\\n{"ok": true}\\n\`\`\`' } }))
+console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 50, output: 5, reasoning: 2, cache: { read: 10, write: 1 } } } }))
+console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 20, output: 3, reasoning: 0, cache: { read: 0, write: 0 } } } }))
+console.error(JSON.stringify(a))`)
+  const saved = process.env.PATH
+  process.env.PATH = `${bin}:${saved}`
+  try {
+    const oc = await import('../runner/adapters/opencode.mjs')
+    const base = { role: 'judge', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: tmpdir() }
+    const ok = await oc.run({ ...base, model: 'google/m' })
+    assert.deepEqual(ok.output, { ok: true })
+    assert.deepEqual(ok.usage, { input: 70, output: 10, cacheRead: 10, cacheWrite: 1, turns: 2 })
+    const bad = await oc.run({ ...base, model: 'bad/model' })
+    assert.equal(bad.output, null)
+    assert.match(bad.error, /model 'bad' not found/)
+    assert.match((await oc.run(base)).error, /needs a model/)
+  } finally {
+    process.env.PATH = saved
+  }
 })
