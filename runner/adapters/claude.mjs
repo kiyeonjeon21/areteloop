@@ -1,0 +1,27 @@
+// Claude Code in print mode: `claude -p --output-format json`, one session per agent call.
+// The role's instructions go in as an appended system prompt. Read-only roles get no edit tools, and
+// the runner validates the answer, because print mode has no schema option.
+// This adapter exists to compare the runner with the plugin, which drives the same agents through
+// Claude Code's own workflow runtime and hooks; the plugin remains the way to use areteloop in Claude Code.
+
+import { runProcess, extractJson, schemaInstruction } from './common.mjs'
+
+export const name = 'claude'
+
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch }) {
+  const tools = readOnly ? ['Bash', 'Read', 'Glob', 'Grep'] : ['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write']
+  const args = ['-p', '--output-format', 'json', '--append-system-prompt', `You are the areteloop ${role}.\n${instructions}`, '--allowedTools', ...tools]
+  if (readOnly) args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit')
+  else args.push('--permission-mode', 'acceptEdits')
+  if (scratch) args.push('--add-dir', scratch)
+  if (model) args.push('--model', model)
+  const r = await runProcess('claude', args, { cwd, input: `${prompt}\n\n${schemaInstruction(schema)}` })
+  let res = null
+  try { res = JSON.parse(r.stdout) } catch {}
+  const u = (res && res.usage) || {}
+  const usage = { input: u.input_tokens || 0, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0, turns: (res && res.num_turns) || 0 }
+  const text = res && typeof res.result === 'string' ? res.result : ''
+  const output = extractJson(text)
+  const error = output ? '' : res && res.is_error ? `claude reported an error: ${text.slice(0, 300)}` : r.code !== 0 ? `claude exited ${r.code}: ${r.stderr.trim().slice(-300)}` : 'claude returned no JSON answer'
+  return { output, error, usage, text }
+}
