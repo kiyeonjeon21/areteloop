@@ -47,6 +47,8 @@ test('every milestone passes its own gate, and only the last one ships', async (
   assert.equal(result.status, 'ready')
   assert.equal(result.terminationReason, 'quality_gate_passed')
   assert.equal(result.gatePassed, true)
+  // Issue #57: a local roadmap pushes nothing.
+  assert.equal(result.shipped, false)
   assert.deepEqual(result.milestones, ['M1 passed: title M1', 'M2 passed: title M2', 'M3 passed: title M3'])
   assert.deepEqual(workflows.map(w => w.args.milestone.id), ['M1', 'M2', 'M3'])
   assert.deepEqual(workflows.map(w => w.args.milestone.last), [false, false, true])
@@ -229,6 +231,7 @@ test('every agent output inside a milestone is stamped with its milestone', asyn
 test('the shipper sees the whole roadmap and pr mode opens one draft pull request', async () => {
   const { result, calls } = await runRoadmap(roadmapArgs({ mode: 'pr' }), milestoneResponders({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/9' }) }))
   assert.equal(result.status, 'shipped')
+  assert.equal(result.shipped, true)
   const ship = calls.filter(c => c.role === 'shipper')
   assert.equal(ship.length, 1)
   assert.match(ship[0].prompt, /earlier milestones/)
