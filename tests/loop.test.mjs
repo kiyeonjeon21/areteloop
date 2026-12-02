@@ -18,6 +18,13 @@ test('successful first-pass implementation reaches Ship', async () => {
   assert.equal(result.gatePassed, true)
 })
 
+test('every agent is told the run\'s scratch directory', async () => {
+  const { calls } = await runLoop(baseArgs({ repo: { ...baseArgs().repo, scratch: '/var/tmp/areteloop-20261129-120000-ab12' } }), happy())
+  for (const c of calls) assert.match(c.prompt, /Scratch directory: \/var\/tmp\/areteloop-20261129-120000-ab12\. Put any file you need outside the repository there/, c.label)
+  const plain = await runLoop(baseArgs(), happy())
+  assert.doesNotMatch(plain.calls[0].prompt, /Scratch directory/)
+})
+
 test('pr mode reports shipped and asks the shipper for a draft pull request', async () => {
   const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/1' }) }))
   assert.equal(result.status, 'shipped')

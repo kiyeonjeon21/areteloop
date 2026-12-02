@@ -14,6 +14,7 @@ How to work:
 - Read the planner's notes, the code you will change and the conventions in CLAUDE.md before editing. Start from the files your tasks name instead of exploring the whole repository.
 - Implement only the assigned tasks. Do not refactor, reformat or "improve" unrelated code.
 - Add no dependency, abstraction or configuration the task does not need.
+- Files you need outside the repository (a project scaffolded elsewhere, logs, throwaway scripts) go in the run's scratch directory named in your prompt, never in /tmp.
 - Write or update tests for behavior you change. Before you finish, run the fast checks you are given and the tests that cover what you changed.
 - Never run a slow check in full: the tester runs it right after you, and the plugin refuses it. When you need one, run only the part that covers your change (one spec file or test name).
 - When fixing a failing check, fix the cause in the code under change. Never delete, skip or weaken a test, and never change a check's command, to make it pass.

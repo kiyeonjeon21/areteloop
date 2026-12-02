@@ -115,6 +115,28 @@ test('the user\'s shell reaches the workflow', () => {
   }
 })
 
+test('each run gets a scratch directory outside the repository, removed when the run ends', () => {
+  // Issue #58.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const S = a.repo.scratch
+    assert.match(S, new RegExp(`/areteloop-${a.runId}$`))
+    assert.ok(!S.startsWith(realpathSync(r.dir)), 'outside the repository')
+    assert.ok(existsSync(S))
+    const run = () => JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json'), 'utf8'))
+    assert.equal(run().scratch, S)
+    writeFileSync(join(S, 'shot.png'), 'x')
+    finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+    assert.ok(!existsSync(S), 'removed when the run ends')
+    assert.equal(prepare({ phase: 'resume' }, r.dir).repo.scratch, S, 'the same path on resume')
+    assert.ok(existsSync(S))
+    writeFileSync(join(S, 'left.txt'), 'x')
+    stop(a.runId, r.dir)
+    assert.ok(!existsSync(S), 'removed on stop')
+  } finally { r.cleanup() }
+})
+
 test('a dirty working tree is refused and left untouched', () => {
   const r = tempRepo()
   try {

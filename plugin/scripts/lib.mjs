@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, readdirSync, statSync, renameSync, realpathSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
@@ -316,4 +316,25 @@ export function summarizeTranscript(text) {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   for (const v of messages.values()) for (const k of Object.keys(tokens)) tokens[k] += v[k]
   return { ...stamp, startedAt: first, endedAt: last, turns: messages.size, tokens, commands }
+}
+
+// ---------------------------------------------------------------------------
+// The run's scratch directory
+// ---------------------------------------------------------------------------
+
+// The scratch path recorded in run.json, only when it has the shape state.mjs gives it: an absolute
+// path whose last part is areteloop-<run id>. Anything else is treated as no scratch directory.
+export function scratchOf(run) {
+  const p = run && run.scratch
+  if (typeof p !== 'string' || !p.startsWith('/') || !SAFE_ID.test(String(run.runId))) return null
+  const parts = p.split('/')
+  if (parts.includes('..') || parts[parts.length - 1] !== `areteloop-${run.runId}` || parts.length < 3) return null
+  return p
+}
+
+// Whether a path, resolved from cwd without following links, is inside dir.
+export function isInside(path, dir, cwd) {
+  if (!dir || typeof path !== 'string' || !path) return false
+  const full = resolvePath(cwd || '/', path)
+  return full === dir || full.startsWith(dir + '/')
 }

@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, basename, resolve as resolvePath } from 'node:path'
-import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig } from './lib.mjs'
+import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
 export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper', 'scoper']
@@ -316,7 +316,7 @@ function checkSegment(seg, ctx, depth) {
   if (ctx.readOnly) {
     for (const r of seg.redirs) {
       const writes = ['>', '>>', '>|', '&>'].includes(r.op)
-      if (writes && !isStreamDevice(r.target)) return `the ${ctx.role} is read-only and cannot redirect output into files`
+      if (writes && !isStreamDevice(r.target) && !inScratch(r.target, ctx)) return `the ${ctx.role} is read-only and cannot redirect output into files${scratchHint(ctx)}`
     }
   }
 
@@ -352,7 +352,8 @@ function checkSegment(seg, ctx, depth) {
     // tee only to the terminal streams writes no file, so verification pipelines may use it.
     if (prog === 'tee' && a.filter(x => !x.startsWith('-')).every(isStreamDevice)) return ''
     if (['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'patch', 'rsync', 'chmod', 'chown', 'touch'].includes(prog)) {
-      return `the ${ctx.role} is read-only and cannot run ${prog}`
+      if (writesOnlyScratch(prog, args, ctx)) return ''
+      return `the ${ctx.role} is read-only and cannot run ${prog}${scratchHint(ctx)}`
     }
     if (prog === 'sed' && a.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) return `the ${ctx.role} is read-only and cannot edit files`
     if (['perl', 'ruby'].includes(prog) && a.some(x => /^-[a-zA-Z]*i/.test(x))) return `the ${ctx.role} is read-only and cannot edit files`
@@ -593,6 +594,32 @@ function valueOf(args, ...names) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// Read-only roles may write in the run's scratch directory, and nowhere else (issue #58): a judge
+// observing the product needs scripts and screenshots, which used to land in /tmp or in ignored
+// project directories it then could not clean up.
+function scratchDir(ctx) {
+  return scratchOf(activeRun(ctx.cwd, ctx))
+}
+
+function inScratch(path, ctx) {
+  return isInside(path, scratchDir(ctx), ctx.cwd)
+}
+
+function scratchHint(ctx) {
+  const dir = scratchDir(ctx)
+  return dir ? `; write only inside the run's scratch directory ${dir}` : ''
+}
+
+// Every file the command writes or removes is inside the scratch directory: for cp, install and
+// rsync the destination (the last path), which may copy from anywhere; for the others every path.
+function writesOnlyScratch(prog, args, ctx) {
+  if (!scratchDir(ctx) || args.some(a => a.dynamic)) return false
+  const paths = args.map(a => a.text).filter(t => t && !t.startsWith('-'))
+  if (!paths.length) return false
+  const written = ['cp', 'install', 'rsync'].includes(prog) ? paths.slice(-1) : paths
+  return written.every(p => inScratch(p, ctx))
+}
 
 function touchesState(p) {
   return /(^|\/)\.git\/areteloop(\/|$)|(^|\/)areteloop\/(runs|current)(\/|$)/.test(String(p))

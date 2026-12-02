@@ -12,15 +12,15 @@
 //   state.mjs status [runId] [--json]   print a run report
 //   state.mjs stop [runId] [--after-milestone]  mark a run whose workflow is no longer running as stopped, or ask a roadmap to stop after its current milestone
 
-import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync, readdirSync, lstatSync, mkdirSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES,
+  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -427,8 +427,9 @@ function resumeRun(input, facts, config) {
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
-  // Earlier attempts have ended, so their leftover build worktrees can go.
+  // Earlier attempts have ended, so their leftover build worktrees and scratch files can go.
   cleanupWorktrees(root, id)
+  removeScratch(run)
   if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
     // Never let the switch replace the user's ignored files.
@@ -550,7 +551,29 @@ function untilArg(input) {
   return input.until ? { until: input.until } : {}
 }
 
+// A directory outside the repository for files agents need while they work: scripts and screenshots
+// to observe the product, logs, a scaffold made elsewhere (issue #58). Read-only roles may write only
+// there. Its path is kept in run.json, so the guard never computes it from its own environment, and
+// it is removed when the run ends.
+function ensureScratch(run) {
+  let path = scratchOf(run)
+  if (!path) {
+    const base = (() => { try { return realpathSync(tmpdir()) } catch { return tmpdir() } })()
+    path = join(base, `areteloop-${run.runId}`)
+    run.scratch = path
+    writeJSON(join(runDir(run.repo.root, run.runId), 'run.json'), run)
+  }
+  mkdirSync(path, { recursive: true, mode: 0o700 })
+  return path
+}
+
+export function removeScratch(run) {
+  const path = scratchOf(run)
+  if (path) rmSync(path, { recursive: true, force: true })
+}
+
 function workflowArgs(run, phase, facts, extra) {
+  const scratch = ensureScratch(run)
   const budgetFacts = {}
   if (run.kind === 'roadmap') {
     const est = estimate(run.repo.root)
@@ -578,6 +601,7 @@ function workflowArgs(run, phase, facts, extra) {
       ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
       scripts: packageScripts(run.repo.root),
       shell: userShell(),
+      scratch,
     },
     ...budgetFacts,
     ...extra,
@@ -912,6 +936,7 @@ export function finalizeRun(root, runId, result) {
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   cleanupWorktrees(root, runId)
+  removeScratch(run)
   notify(root, runId, clean)
   return true
 }
@@ -1016,6 +1041,7 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   writeJSON(path, run)
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
+  removeScratch(run)
   notify(root, id, { status: 'stopped', terminationReason: 'stopped_by_user', detail: '' })
   return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
 }
