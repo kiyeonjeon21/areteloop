@@ -1464,7 +1464,8 @@ function report(status, reason, detail, output) {
     phase: ONLY,
     terminationReason: reason,
     detail: detail || '',
-    shipped: reason === 'quality_gate_passed',
+    // Published, not merely past the gate: only pr mode with a created pull request (issue #57).
+    shipped: status === 'shipped',
     gatePassed: !!(S.lastGate && S.lastGate.pass),
     iterations: S.iteration,
     agentCalls: S.agentCalls,

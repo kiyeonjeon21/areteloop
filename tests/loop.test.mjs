@@ -13,12 +13,15 @@ test('successful first-pass implementation reaches Ship', async () => {
   assert.equal(result.terminationReason, 'quality_gate_passed')
   assert.equal(result.iterations, 1)
   assert.deepEqual(roles, ['definer', 'planner', 'tester', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper'])
-  assert.equal(result.shipped, true)
+  // Issue #57: local mode pushes nothing, so nothing is shipped although the gate passed.
+  assert.equal(result.shipped, false)
+  assert.equal(result.gatePassed, true)
 })
 
 test('pr mode reports shipped and asks the shipper for a draft pull request', async () => {
   const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/1' }) }))
   assert.equal(result.status, 'shipped')
+  assert.equal(result.shipped, true)
   assert.match(calls.at(-1).prompt, /draft pull request/)
 })
 
