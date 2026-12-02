@@ -209,6 +209,8 @@ A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when t
 Builders, the simplifier and the judge do not run slow checks in full: the tester runs each one once per pass, right after the build, and the plugin refuses the command for the other roles, also when it is wrapped (`time`, `env`, `sh -c`) or followed by `; echo $?` or a pipe.
 The tester runs each check in a Bash call of its own, and the plugin times those calls: a reported duration clearly shorter than the measured one is refused, because time limits and the slow list are derived from it.
 They may still run a narrower part of one, such as one spec file or one test name, to check their own work.
+A slow build is the exception: a check of kind `build` (a native or release build that installs the app) is how a builder sees the app it is changing, so builders and the simplifier may run it, once before they finish; the judge may not, and neither may a builder in a parallel worktree lane, because lanes share one device.
+A command counts as a build when any plan in the run called it one, because planners have labelled the same build `build` in one milestone and `e2e` in the next.
 When a slow check fails, the tester runs it once more on its own; if it then passes, it counts as passed, and the report lists it as flaky so you can look at it.
 From the second iteration on, the reviewer and the judge start from what changed since their previous look and from their earlier findings, and the judge still evaluates every criterion.
 

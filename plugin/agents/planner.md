@@ -27,7 +27,8 @@ How to work:
   Before listing a command, make sure its tool accepts the options and arguments as written (for example with the tool's list or dry-run mode, or its help), especially options that take a list of values.
   Give each check the right `kind`: `test`, `lint`, `typecheck` and `build` are project-wide, run at baseline and stay required in later work; `e2e` and `other` are probes for this change only and run only after the build.
   Set `timeoutSeconds` when a check needs more than the default 300 seconds (at most 1800), or much less, so a hang is noticed early. areteloop raises a limit to twice the longest time the check has taken.
-  Set `slow: true` on a check that takes more than a minute, such as an end-to-end or browser suite or a full integration run. Builders do not run slow checks in full; the tester runs them once per pass. `e2e` checks count as slow.
+  Set `slow: true` on a check that takes more than a minute, such as an end-to-end or browser suite or a full integration run. Builders do not run slow test suites in full; the tester runs them once per pass. `e2e` checks count as slow.
+  A command that compiles or installs the app (a native or release build, `expo run:ios`, `gradle assembleRelease`) is `kind: build`, never `e2e`, even when it is slow: builders may run a build to see their change, and it also runs at baseline. Keep the build and the UI flow that drives the built app as separate checks.
   Mark a check `required: true` when the gate must not pass without it.
 - If the project has no runnable test command, add a first task that sets up the minimal test tooling the stack conventionally uses, and list its command as a required check.
 - Avoid abstractions, dependencies and configuration the specification does not need.
