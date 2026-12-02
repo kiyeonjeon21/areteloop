@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.6.2] - 2026-12-02
+
+### Bug fixes
+
+- **guard:** Let builders and the simplifier run a slow build, so they see the app they change (#64) (#66)
+
+### Documentation
+
+- Record the 0.6.2 run, and set version 0.6.2
+
 ## [0.6.1] - 2026-12-02
 
 ### Bug fixes
