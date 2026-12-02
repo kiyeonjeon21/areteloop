@@ -245,6 +245,11 @@ The tester's run is the evidence the gate uses, so the other runs added time wit
 **Rejected.** Re-running only the checks that cover the files a fix touched: the tester's full pass is still needed once, and with the other roles no longer running suites, a fix iteration already costs one full pass. Deciding coverage per file would be a guess.
 A guard on every variant of a slow command: a narrower run (one spec file) is exactly what a builder should do, so only the exact command is refused.
 
+A slow build is not a suite (#64). In a real iOS roadmap the planner made the Release build a slow check, the guard refused it to builders, and in both milestones the builder wrote the screen and its Maestro flow without ever seeing the app it changed, reporting `partial`; mistakes would surface only an iteration later.
+So builders and the simplifier may run a check of kind `build`, once before they finish; the judge still looks at what the tester built and installed. A command counts as a build when any plan in the run called it one: the same planner labelled the same build `build` in M1 and `e2e` in M2.
+Not in parallel worktree lanes: they share one device, and a fresh worktree has no generated native project, so each build would be a full one.
+Rejected: a `builderMayRun` field set by the planner, which would depend on the same inconsistent labelling; and the latest plan's label only, which would refuse the build again in the next milestone.
+
 ## A check that runs past its time limit runs again with a longer one
 
 **Choice.** A check's time limit is what the plan says (default 300 seconds), raised to twice the longest time it has taken in this run or an earlier milestone, at most 30 minutes.

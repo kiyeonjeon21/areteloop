@@ -319,6 +319,8 @@ const S = {
   mergedChecks: [],
   // Names of planned checks that could not fail, moved to plan.readFirst.
   readOnlyChecks: [],
+  // Commands any plan in this loop called a build (issue #64).
+  builds: new Set(),
 }
 
 for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) noteDuration(c.name, c.durationSeconds, true)
@@ -616,7 +618,7 @@ async function buildParallel(lanes, it) {
     const base = S.head
     log(`building ${group.length} independent lane(s) in parallel worktrees from ${short(base)}`)
     const results = await parallel(group.map(lane => () =>
-      call('builder', 'Build', it, builderPrompt(lane, base), BUILD, { label: `build ${ids(lane)} (worktree)`, isolation: 'worktree' })
+      call('builder', 'Build', it, builderPrompt(lane, base, true), BUILD, { label: `build ${ids(lane)} (worktree)`, isolation: 'worktree' })
         .catch(e => ({ __error: e })),
     ))
     // Integrate every usable lane in one call, in order; a lane that failed, conflicted or was not
@@ -1078,7 +1080,7 @@ function withContext(prompt, phaseTitle, it, budgeted = BUDGETED) {
 // Prompts that need run state
 // ---------------------------------------------------------------------------
 
-function builderPrompt(tasks, worktreeBase) {
+function builderPrompt(tasks, worktreeBase, inLane = false) {
   return [
     worktreeBase
       ? `You are in an isolated git worktree. First run \`git reset --keep ${worktreeBase}\` so your branch starts from the run's current code, then implement the tasks and commit them on your worktree branch. Report that branch and your pwd.`
@@ -1087,7 +1089,7 @@ function builderPrompt(tasks, worktreeBase) {
     S.spec ? section('Specification', json({ summary: S.spec.summary, acceptanceCriteria: S.spec.acceptanceCriteria, nonGoals: S.spec.nonGoals, constraints: S.spec.constraints })) : '',
     S.plan ? section('Plan approach', S.plan.approach) : '',
     S.plan && S.plan.contextNotes ? section('Notes from the planner on the code you will change', S.plan.contextNotes) : '',
-    ...checksForWorkers(),
+    ...checksForWorkers(inLane),
     A.guidance ? section('Guidance the user gave when resuming', A.guidance) : '',
   ].join('\n')
 }
@@ -1095,14 +1097,25 @@ function builderPrompt(tasks, worktreeBase) {
 // Builders run fast checks while they work. Slow ones run once per pass, by the tester, right after
 // them: in a real roadmap builders started the full end-to-end suite 154 times, and parallel
 // worktrees running it at once made it slow and flaky (issue #37).
-function checksForWorkers() {
+// A slow build is different (issue #64): it is how a builder sees the app it changes, so builders
+// and the simplifier may run it, but not in parallel worktree lanes, which share one device.
+function checksForWorkers(inLane = false) {
   if (!S.plan) return []
+  const brief = list => json(list.map(c => ({ name: c.name, command: c.command })))
   const fast = S.plan.checks.filter(c => !isSlow(c))
-  const slow = S.plan.checks.filter(isSlow)
+  const builds = S.plan.checks.filter(c => isSlow(c) && isBuild(c))
+  const slow = S.plan.checks.filter(c => isSlow(c) && !isBuild(c))
   return [
-    fast.length ? section('Fast checks you may run while working', json(fast.map(c => ({ name: c.name, command: c.command })))) : '',
-    slow.length ? section('Slow checks: do not run these in full', `The tester runs them right after you finish, and the plugin refuses them for you. To check your work against one, run only the part that covers what you changed, for example the one spec file or test name.\n${json(slow.map(c => ({ name: c.name, command: c.command })))}`) : '',
+    fast.length ? section('Fast checks you may run while working', brief(fast)) : '',
+    builds.length && !inLane ? section('Slow builds you may run', `They build and install the app you are changing. Run one when you need to see your change in the app, once before you finish rather than after every edit.\n${brief(builds)}`) : '',
+    builds.length && inLane ? section('Slow builds: do not run these in this worktree lane', `Lanes share one device and start without the generated native project, and the plugin refuses them here. The tester builds once the lanes are merged.\n${brief(builds)}`) : '',
+    slow.length ? section('Slow checks: do not run these in full', `The tester runs them right after you finish, and the plugin refuses them for you. To check your work against one, run only the part that covers what you changed, for example the one spec file or test name.\n${brief(slow)}`) : '',
   ]
+}
+
+// A build when any plan in this loop called its command one; see the guard's slowChecks.
+function isBuild(c) {
+  return c.kind === 'build' || S.builds.has(canonical(c.command))
 }
 
 function isSlow(c) {
@@ -1196,6 +1209,8 @@ function markDone(reported, tasks) {
 // The plan's checks with earlier milestones' carried in, duplicates merged, composites expanded, and
 // commands that cannot fail moved to the material the reviewer and judge read.
 function settleChecks(plan) {
+  for (const c of Array.isArray(plan.checks) ? plan.checks : []) if (c && c.kind === 'build') S.builds.add(canonical(c.command))
+  for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) if (c && c.kind === 'build') S.builds.add(canonical(c.command))
   const readFirst = Array.isArray(plan.readFirst) ? plan.readFirst.slice() : []
   const checks = []
   for (const c of withCarriedChecks(plan.checks)) {

@@ -213,6 +213,8 @@ areteloop's differentiators:
 
   On iOS the covering view did not block taps (React Native passes them through), so it was not a defect there. The observers that run headless found as much as or more than the interactive ones, with fewer steps.
 
+- **verified** With builders allowed to run a slow build (#64), the same iOS M1 (Expo, Xcode 27.2, iPhone 17 Pro simulator) passed in 1 iteration instead of 2, in 18 minutes instead of 24, for $4.40 instead of $5.64. The planner labelled the Release build `kind: build` and kept the Maestro flow as a separate `e2e` check; the builder ran the Release build (83 seconds, then 12 seconds incrementally), installed it and checked its screen with a throwaway Maestro flow in the scratch directory, and reported `done` where it had reported `partial`. The judge did not build. Not verified in a real run: the refusal in a parallel worktree lane.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

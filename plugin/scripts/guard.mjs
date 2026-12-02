@@ -17,6 +17,8 @@ const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/
 const MAX_DEPTH = 3
 // Roles that leave slow checks to the tester (see slowCheck).
 const LEAVE_SLOW_TO_TESTER = ['builder', 'simplifier', 'judge']
+// Roles that may run a slow build (#64): a native build is how a builder sees the app it changes.
+const MAY_BUILD = ['builder', 'simplifier']
 const SLOW_SECONDS = 60
 
 // ---------------------------------------------------------------------------
@@ -287,8 +289,11 @@ export function decide(input) {
   if (tool !== 'Bash') return null
   const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || '') }
   if (LEAVE_SLOW_TO_TESTER.includes(role)) {
-    const slow = slowCheck(ctx.command, cwd, ctx)
-    if (slow) return deny(`areteloop leaves the slow check "${slow}" to the tester, which runs it in full after you. Run only the part that covers what you changed (one spec file or test name), or the fast checks.`)
+    const slow = slowChecks(ctx.command, cwd, ctx)
+    const suite = slow.find(s => !s.build)
+    if (suite) return deny(`areteloop leaves the slow check "${suite.name}" to the tester, which runs it in full after you. Run only the part that covers what you changed (one spec file or test name), or the fast checks.`)
+    if (slow.length && !MAY_BUILD.includes(role)) return deny(`areteloop leaves the slow build "${slow[0].name}" to the tester; look at the app the tester built and installed.`)
+    if (slow.length && inLane(cwd)) return deny(`areteloop does not run the slow build "${slow[0].name}" in a parallel worktree lane: lanes share one device and start without the generated native project. The tester builds once the lanes are merged; make your change and run the fast checks.`)
   }
   let why
   try {
@@ -640,22 +645,41 @@ function activeRun(cwd, ctx) {
 // after (issue #37). A check is slow when its plan says so, when it is an end-to-end check, or when
 // the tester measured it at a minute or more in this run. Only the exact command is refused, so a
 // narrower run of the same suite stays possible.
-function slowCheck(command, cwd, ctx) {
+// The slow checks a command runs, each marked as a build or not. A check is a build when any plan
+// in this run gave its command kind build: planners label the same build `build` in one milestone
+// and `e2e` in the next (seen in real iOS and Android runs), and the earlier label is the one the
+// workflow keeps for a carried check.
+function slowChecks(command, cwd, ctx) {
   const run = activeRun(cwd, ctx)
-  if (!run) return ''
-  if (!String(command || '').trim()) return ''
+  if (!run) return []
+  if (!String(command || '').trim()) return []
   const events = readJSONL(join(runDir(mainRoot(cwd), run.runId), 'events.jsonl'))
+  const planned = []
   for (const e of events) {
     const o = e.output || {}
-    const planned = e.role === 'planner' ? o.checks : e.role === 'scoper' && o.plan ? o.plan.checks : null
-    for (const c of Array.isArray(planned) ? planned : []) {
-      if (c && (c.slow === true || c.kind === 'e2e') && runsCheck(command, c.command)) return c.name
-    }
-    if (e.role === 'tester' && Array.isArray(o.checks)) {
-      for (const c of o.checks) if (c && Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS && runsCheck(command, c.command)) return c.name
-    }
+    const checks = e.role === 'planner' ? o.checks : e.role === 'scoper' && o.plan ? o.plan.checks : null
+    for (const c of Array.isArray(checks) ? checks : []) if (c && typeof c.command === 'string') planned.push(c)
   }
-  return ''
+  const builds = planned.filter(c => c.kind === 'build').map(c => c.command)
+  const isBuild = cmd => builds.some(b => sameCheck(b, cmd))
+  const found = new Map()
+  const add = c => { if (!found.has(c.command)) found.set(c.command, { name: c.name, build: isBuild(c.command) }) }
+  for (const c of planned) if ((c.slow === true || c.kind === 'e2e') && runsCheck(command, c.command)) add(c)
+  for (const e of events) {
+    if (e.role !== 'tester' || !Array.isArray((e.output || {}).checks)) continue
+    for (const c of e.output.checks) if (c && typeof c.command === 'string' && Number.isInteger(c.durationSeconds) && c.durationSeconds >= SLOW_SECONDS && runsCheck(command, c.command)) add(c)
+  }
+  return [...found.values()]
+}
+
+// Two check commands that run the same thing.
+function sameCheck(a, b) {
+  return runsCheck(a, b) && runsCheck(b, a)
+}
+
+// A builder in a parallel lane works in .claude/worktrees/<name>.
+function inLane(cwd) {
+  return /(^|\/)\.claude\/worktrees\/[^/]+/.test(resolvePath(String(cwd || '')))
 }
 
 // Whether a shell command runs a check's command as written: the check's segments, each without
