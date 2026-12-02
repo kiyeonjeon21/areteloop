@@ -330,6 +330,14 @@ The constraints made the core output impossible to verify, so the loop optimized
 
 **Rejected.** An `--allow-spend` amount: the plugin cannot measure or cap what a check spends, so the flag would promise more than it keeps. A bounded real check is asked for as a roadmap question, and the user's answer becomes part of the requirement.
 
+## The judge observes with the project's own tools, not with screen control
+
+**Choice.** The judge checks what users see with commands: the project's UI test tool (Maestro, Playwright), screenshots it saves in the scratch directory and reads as images, and the simulator's or emulator's own tools. areteloop does not give agents computer use or browser-control tools.
+
+**Why.** In a comparison on planted defects, headless observers (Maestro with simulator screenshots, Playwright) found every real defect, and more, in fewer steps than Claude in Chrome and computer use. Computer use could not tap inside Xcode 27's simulator window at all. Both screen-control tools exist only in interactive sessions, so a judge that depended on them could not run headless, and its evidence could not be repeated by a command.
+
+**Rejected.** Letting the judge use Claude in Chrome when the user turns it on: it found the same defects as Playwright but could not reach a phone-sized viewport, and it acts in the user's own browser profile. It may be worth adding later for apps that need the user's signed-in browser.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
