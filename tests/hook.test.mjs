@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming } from '../plugin/scripts/hook.mjs'
@@ -619,4 +619,41 @@ test('the hook times only the tester\'s Bash calls, in the active run', () => {
   } finally { r.cleanup() }
   // Outside a run nothing is written.
   assert.equal(noteBashTiming({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_use_id: 'x', cwd: '/tmp' }, 'start'), false)
+})
+
+test('read-only roles may write in the run\'s scratch directory, and nowhere else', () => {
+  // Issue #58: a judge observing the app left scripts and screenshots in /tmp and in test-results/.
+  const r = repoWithRun({ verdict: null })
+  const S = realpathSync(mkdtempSync(join(tmpdir(), 'areteloop-scratch-parent-'))) + `/areteloop-${r.runId}`
+  try {
+    mkdirSync(S)
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    const run = JSON.parse(readFileSync(runJson, 'utf8'))
+    writeFileSync(runJson, JSON.stringify({ ...run, scratch: S }))
+    for (const cmd of [
+      `cat > ${S}/observe.cjs <<'EOF'\nconsole.log(1)\nEOF`,
+      `node ${S}/observe.cjs > ${S}/out.txt 2>&1`,
+      `rm -rf ${S}/shots`,
+      `cp src/app.ts ${S}/app.ts`,
+      `npm run build 2>&1 | tee ${S}/build.log`,
+      `touch ${S}/a ${S}/b`,
+    ]) assert.equal(bash('judge', cmd, r.dir), null, cmd)
+    for (const cmd of [
+      'cat > observe.cjs <<\'EOF\'\nx\nEOF',
+      'rm -r test-results/judge-m1',
+      `rm -r ${S}/../elsewhere`,
+      `cp ${S}/app.ts src/app.ts`,
+      `rm -rf ${S} $HOME/x`,
+      `node x.js > /tmp/out.txt`,
+      `ln -s / ${S}/root`,
+      `node x.js > ${S}-other/out.txt`,
+    ]) {
+      const d = bash('judge', cmd, r.dir)
+      assert.ok(denied(d), cmd)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, new RegExp(`write only inside the run's scratch directory ${S.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), cmd)
+    }
+    // A scratch path that is not the run's own shape is ignored.
+    writeFileSync(runJson, JSON.stringify({ ...run, scratch: '/var/tmp' }))
+    assert.ok(denied(bash('judge', 'node x.js > /var/tmp/out.txt', r.dir)))
+  } finally { r.cleanup(); rmSync(dirname(S), { recursive: true, force: true }) }
 })
