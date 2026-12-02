@@ -671,3 +671,37 @@ test('read-only roles may write in the run\'s scratch directory, and nowhere els
     assert.ok(denied(bash('judge', 'node x.js > /var/tmp/out.txt', r.dir)))
   } finally { r.cleanup(); rmSync(dirname(S), { recursive: true, force: true }) }
 })
+
+test('builders and the simplifier may run a slow build, but not in a worktree lane; the judge may not', () => {
+  // Issue #64: the native Release build was a slow check, so builders never saw the app they changed.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const BUILD = 'npx expo run:ios --configuration Release --device "iPhone 17 Pro" --no-bundler'
+    appendFileSync(r.events, JSON.stringify({ role: 'planner', phase: 'plan', milestone: 'M1', output: { checks: [
+      { name: 'Release build', command: BUILD, kind: 'build', slow: true },
+      { name: 'Maestro flow', command: 'maestro test .maestro/', kind: 'e2e', slow: true },
+      { name: 'gradle', command: './gradlew assembleRelease', kind: 'build' },
+    ] } }) + '\n')
+    // A later milestone's plan labels the same build e2e: it stays a build.
+    appendFileSync(r.events, JSON.stringify({ role: 'planner', phase: 'plan', milestone: 'M2', output: { checks: [
+      { name: 'Release build again', command: `  ${BUILD} `, kind: 'e2e', slow: true },
+    ] } }) + '\n')
+    // The tester measured the Gradle build at two minutes, so it is slow too, and still a build.
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { checks: [{ name: 'gradle', command: './gradlew assembleRelease', durationSeconds: 120 }] } }) + '\n')
+    for (const role of ['builder', 'simplifier']) {
+      assert.equal(bash(role, BUILD, r.dir), null, `${role}: build`)
+      assert.equal(bash(role, `time ${BUILD}; echo "exit $?"`, r.dir), null, `${role}: wrapped build`)
+      assert.equal(bash(role, './gradlew assembleRelease', r.dir), null, `${role}: measured slow build`)
+      assert.ok(denied(bash(role, 'maestro test .maestro/', r.dir)), `${role}: the UI flow suite`)
+      assert.equal(bash(role, 'maestro test .maestro/add.yaml', r.dir), null, `${role}: one flow file`)
+      // A command that also runs the flow suite is refused for the suite.
+      assert.match(bash(role, `${BUILD} && maestro test .maestro/`, r.dir).hookSpecificOutput.permissionDecisionReason, /slow check "Maestro flow" to the tester/)
+    }
+    assert.match(bash('judge', BUILD, r.dir).hookSpecificOutput.permissionDecisionReason, /leaves the slow build "Release build" to the tester/)
+    // In a parallel worktree lane, a build is refused: lanes share one device.
+    const lane = join(r.dir, '.claude', 'worktrees', 'wf_abc-1')
+    mkdirSync(lane, { recursive: true })
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'worktree-wf_abc-1', lane])
+    assert.match(bash('builder', BUILD, lane).hookSpecificOutput.permissionDecisionReason, /does not run the slow build "Release build" in a parallel worktree lane/)
+  } finally { r.cleanup() }
+})

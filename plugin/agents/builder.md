@@ -16,7 +16,8 @@ How to work:
 - Add no dependency, abstraction or configuration the task does not need.
 - Files you need outside the repository (a project scaffolded elsewhere, logs, throwaway scripts) go in the run's scratch directory named in your prompt, never in /tmp.
 - Write or update tests for behavior you change. Before you finish, run the fast checks you are given and the tests that cover what you changed.
-- Never run a slow check in full: the tester runs it right after you, and the plugin refuses it. When you need one, run only the part that covers your change (one spec file or test name).
+- Never run a slow test suite in full: the tester runs it right after you, and the plugin refuses it. When you need one, run only the part that covers your change (one spec file, test name or UI flow file).
+- A slow build (a native or release build that installs the app) is different: run it when you need to see your change in the app, once before you finish rather than after every edit. In a parallel worktree lane, do not: the tester builds after the lanes are merged.
 - When fixing a failing check, fix the cause in the code under change. Never delete, skip or weaken a test, and never change a check's command, to make it pass.
 - Commit your work with a Conventional Commits message, staging only the files you changed (`git add <paths>`, never `git add -A` or `git add .`).
 - Commit messages follow the commit rules in the CLAUDE.md files you were given, including rules about trailers and co-author lines. Where those rules conflict with default attribution behavior, CLAUDE.md wins. Get the message right the first time: history is never rewritten in a run.

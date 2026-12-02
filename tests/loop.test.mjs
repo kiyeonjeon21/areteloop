@@ -1138,6 +1138,48 @@ test('builders run fast checks and leave slow suites to the tester: planned slow
   assert.doesNotMatch(calls.find(c => c.label === 'baseline').prompt, /These checks are slow/)
 })
 
+test('builders see slow builds as theirs to run, apart from the slow suites, except in a worktree lane', async () => {
+  // Issue #64.
+  const nativePlan = (over = {}) => plan({ checks: [
+    { name: 'unit', command: 'npm test', kind: 'test', required: true },
+    { name: 'ios build', command: 'npx expo run:ios --configuration Release', kind: 'build', required: true, slow: true },
+    { name: 'flow', command: 'maestro test .maestro/', kind: 'e2e', required: true },
+  ], ...over })
+  const { calls } = await runLoop(baseArgs(), happy({ planner: nativePlan(), tester: ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => check(m[1]))) }))
+  const builder = calls.find(c => c.role === 'builder').prompt
+  const builds = builder.split('## Slow builds you may run')[1].split('##')[0]
+  assert.match(builds, /"ios build"/)
+  assert.match(builds, /once before you finish rather than after every edit/)
+  const suites = builder.split('## Slow checks: do not run these in full')[1].split('##')[0]
+  assert.match(suites, /"flow"/)
+  assert.doesNotMatch(suites, /"ios build"/)
+  assert.match(calls.find(c => c.role === 'simplifier').prompt, /## Slow builds you may run/)
+
+  // A carried build that this milestone's plan labels e2e is still a build.
+  const carried = await runLoop(baseArgs({ carriedChecks: [{ name: 'ios build', command: 'npx expo run:ios --configuration Release', kind: 'build', required: true, slow: true }] }), happy({
+    planner: nativePlan({ checks: [{ name: 'unit', command: 'npm test', kind: 'test', required: true }, { name: 'build again', command: 'npx expo run:ios --configuration Release', kind: 'e2e', required: true }] }),
+    tester: ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => check(m[1]))),
+  }))
+  assert.match(carried.calls.find(c => c.role === 'builder').prompt.split('## Slow builds you may run')[1].split('##')[0], /"ios build"/)
+
+  // The other way round: the carried copy says e2e, this plan says build; it is a build.
+  const relabelled = await runLoop(baseArgs({ carriedChecks: [{ name: 'ios build', command: 'npx expo run:ios --configuration Release', kind: 'e2e', required: true, slow: true }] }), happy({
+    planner: nativePlan({ checks: [{ name: 'unit', command: 'npm test', kind: 'test', required: true }, { name: 'build', command: 'npx expo run:ios --configuration Release', kind: 'build', required: true, slow: true }] }),
+    tester: ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => check(m[1]))),
+  }))
+  assert.match(relabelled.calls.find(c => c.role === 'builder').prompt.split('## Slow builds you may run')[1].split('##')[0], /"ios build"/)
+
+  // Parallel lanes are told not to build.
+  const lanes = await runLoop(baseArgs(), happy({
+    planner: nativePlan({ tasks: [task('T1', ['src/a.ts']), task('T2', ['src/b.ts'])] }),
+    builder: ({ opts, prompt }) => (opts.isolation ? built([/T1/.test(prompt) ? 'T1' : 'T2'], sha(2), { branch: `worktree-wf_x-${/T1/.test(prompt) ? 1 : 2}`, worktreePath: `/tmp/repo/.claude/worktrees/wf_x-${/T1/.test(prompt) ? 1 : 2}` }) : built(['T1', 'T2'])),
+    tester: ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => check(m[1]))),
+  }))
+  const lanePrompt = lanes.calls.find(c => c.role === 'builder' && /worktree/.test(c.label)).prompt
+  assert.match(lanePrompt, /## Slow builds: do not run these in this worktree lane/)
+  assert.doesNotMatch(lanePrompt, /## Slow builds you may run/)
+})
+
 test('a slow check that passes on its retry passes, and the report and judge say it failed once', async () => {
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: slowPlan(),
