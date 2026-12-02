@@ -89,7 +89,7 @@ Every schema is extended with a `run` property whose `runId`, `phase` and `itera
 
 Run state lives in the target repository's git common directory, under `.git/areteloop/runs/<run id>/`.
 It is shared by every worktree, can never be committed, and does not show up as a file change in the working tree or in Claude Code's changed-files view.
-Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignore` is never touched.
+Only `.claude/worktrees/` and `.claude/scratch/` are added to `.git/info/exclude`; the user's `.gitignore` is never touched.
 
 | File | Writer | Content |
 |---|---|---|
@@ -100,7 +100,7 @@ Only `.claude/worktrees/` is added to `.git/info/exclude`; the user's `.gitignor
 | `timings.jsonl` | `hook.mjs` on the tester's Bash `PreToolUse` and `PostToolUse` | when each of the tester's Bash calls started and ended, and whether it went on in the background; a test report whose durations are clearly shorter is refused |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
-| `<OS temp dir>/areteloop-<run id>/` | agents | the run's scratch directory, outside the repository, for scripts, screenshots and logs; its path is kept in `run.json`, and it is removed when the run ends, is stopped, or resumes |
+| `.claude/scratch/areteloop-<run id>/` in the project | agents | the run's scratch directory for scripts, screenshots and logs, excluded from git through `.git/info/exclude`; its path is kept in `run.json`, and it is removed when the run ends, is stopped, or resumes |
 
 All written content passes through secret redaction (`lib.mjs`).
 Evidence never depends on an agent writing a file: the `PostToolUse` hook on `StructuredOutput` records it.

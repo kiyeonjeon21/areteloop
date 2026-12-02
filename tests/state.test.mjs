@@ -35,6 +35,7 @@ test('a new run creates its own branch and excludes its state from git status', 
     assert.ok(existsSync(join(r.dir, '.git', 'areteloop', 'runs', args.runId, 'run.json')))
     assert.ok(!existsSync(join(r.dir, '.areteloop')), 'no state in the working tree')
     assert.match(readFileSync(join(r.dir, '.git', 'info', 'exclude'), 'utf8'), /^\.claude\/worktrees\/$/m)
+    assert.match(readFileSync(join(r.dir, '.git', 'info', 'exclude'), 'utf8'), /^\.claude\/scratch\/$/m)
   } finally { r.cleanup() }
 })
 
@@ -121,9 +122,10 @@ test('each run gets a scratch directory outside the repository, removed when the
   try {
     const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
     const S = a.repo.scratch
-    assert.match(S, new RegExp(`/areteloop-${a.runId}$`))
-    assert.ok(!S.startsWith(realpathSync(r.dir)), 'outside the repository')
+    assert.equal(S, join(r.dir, '.claude', 'scratch', `areteloop-${a.runId}`), 'inside the project, where agents may read')
     assert.ok(existsSync(S))
+    writeFileSync(join(S, 'note.txt'), 'x')
+    assert.equal(sh(r.dir, 'git', ['status', '--porcelain']), '', 'excluded from git')
     const run = () => JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json'), 'utf8'))
     assert.equal(run().scratch, S)
     writeFileSync(join(S, 'shot.png'), 'x')
