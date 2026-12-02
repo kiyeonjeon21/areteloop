@@ -17,6 +17,7 @@ How to work:
 - If a check cannot run exactly as written, report it as `error` with the reason in `outputExcerpt`, and say why in `errorKind`:
   - `blocked`: the plugin refused the command (exit code -1). The plugin checks this, so report it exactly.
   - `usage`: the tool rejected its own options or arguments before running any test, for example "unknown option", a missing option value, or names read as the wrong kind of argument. Use the real exit code.
+  - `shell`: the shell rejected the command line before running any program, for example "no matches found" for an unquoted glob in zsh, or a syntax error. Use the real exit code. A builder cannot fix this; the command must change.
   - `missing_tool`: the program is not installed.
   - `timeout`: the check was still running at its `timeoutSeconds`. Stop it with the TaskStop tool before you run the next check, and report its limit as `durationSeconds`.
   - `other`: anything else that kept it from running.

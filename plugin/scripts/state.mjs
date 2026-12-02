@@ -577,10 +577,17 @@ function workflowArgs(run, phase, facts, extra) {
       hasRemote: facts.hasRemote,
       ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
       scripts: packageScripts(run.repo.root),
+      shell: userShell(),
     },
     ...budgetFacts,
     ...extra,
   }
+}
+
+// The shell Claude Code's Bash tool runs commands in: the user's login shell.
+function userShell() {
+  const name = String(process.env.SHELL || '').split('/').pop()
+  return /^[a-z][a-z0-9]{0,15}$/.test(name) ? name : undefined
 }
 
 // The root package.json's scripts, so the workflow, which cannot read files, can tell when one check's

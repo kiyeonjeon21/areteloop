@@ -226,13 +226,14 @@ When a run starts, areteloop shows what passed runs in the same repository took 
 
 ## Checks that cannot run
 
-A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.
+A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, the shell may reject the command line, or its tool may reject its options.
 areteloop keeps these apart from failing tests:
 
 - Before a plan is accepted, the plugin runs every check through the tester's guard and returns any it would refuse to the planner.
 - If a required check cannot run on the unchanged code, the planner revises the checks once and the baseline is measured again. A check the guard still refuses stops the run with `check_blocked`.
-- In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
-- The tester has to report a refused check as blocked, and only such a check; the plugin checks that as well.
+- Checks run in your login shell, through Claude Code's Bash tool, and the planner is told which one. In zsh, an unquoted glob that matches no file stops the command with "no matches found".
+- In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by the shell or by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
+- The tester has to report a refused check as blocked, and only such a check, and a command the shell rejected as `shell`, not as a failing check; the plugin checks both.
 
 Answers you give with `/areteloop:resume` reach the stored plan: the planner applies them to the checks before testing, and builders see them too.
 So "use `--project=unauthenticated` for the e2e check" in a resume answer corrects that command.
