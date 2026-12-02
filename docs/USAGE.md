@@ -173,7 +173,7 @@ areteloop keeps what users will notice in the gate:
 - Some changes cannot be seen live under the constraints you gave, for example a retry path that needs tables from a migration you apply later. The definer checks each change against your constraints and, only then, marks it `not_possible`, quotes the constraint in `blockedBy`, and names the `substituteEvidence` the judge must check instead (named tests, a dry run). The judge reports how it checked each change, and the gate accepts substitute evidence only for changes declared that way. If the judge could not check a change the specification did not declare, the definer decides once, from your constraints, before the run asks you anything. The report says which changes were verified by substitute evidence, and why not live.
 - In a roadmap, each milestone states its `userOutcome`, which becomes its definer's starting point.
 - An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
-- `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users.
+- `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users. Lockfiles (`package-lock.json`, `Podfile.lock`, `go.sum` and the like) and files `.gitattributes` marks `linguist-generated` are counted apart, with their lines shown as not counted.
 
 ## Baseline and time limits for checks
 
@@ -226,13 +226,14 @@ When a run starts, areteloop shows what passed runs in the same repository took 
 
 ## Checks that cannot run
 
-A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, or its tool may reject its options.
+A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, the shell may reject the command line, or its tool may reject its options.
 areteloop keeps these apart from failing tests:
 
 - Before a plan is accepted, the plugin runs every check through the tester's guard and returns any it would refuse to the planner.
 - If a required check cannot run on the unchanged code, the planner revises the checks once and the baseline is measured again. A check the guard still refuses stops the run with `check_blocked`.
-- In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
-- The tester has to report a refused check as blocked, and only such a check; the plugin checks that as well.
+- Checks run in your login shell, through Claude Code's Bash tool, and the planner is told which one. In zsh, an unquoted glob that matches no file stops the command with "no matches found".
+- In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by the shell or by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
+- The tester has to report a refused check as blocked, and only such a check, and a command the shell rejected as `shell`, not as a failing check; the plugin checks both.
 
 Answers you give with `/areteloop:resume` reach the stored plan: the planner applies them to the checks before testing, and builders see them too.
 So "use `--project=unauthenticated` for the e2e check" in a resume answer corrects that command.

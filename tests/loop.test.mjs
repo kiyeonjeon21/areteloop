@@ -13,7 +13,9 @@ test('successful first-pass implementation reaches Ship', async () => {
   assert.equal(result.terminationReason, 'quality_gate_passed')
   assert.equal(result.iterations, 1)
   assert.deepEqual(roles, ['definer', 'planner', 'tester', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper'])
-  assert.equal(result.shipped, true)
+  // Issue #57: local mode pushes nothing, so nothing is shipped although the gate passed.
+  assert.equal(result.shipped, false)
+  assert.equal(result.gatePassed, true)
 })
 
 test('every agent is told the run\'s scratch directory', async () => {
@@ -26,6 +28,7 @@ test('every agent is told the run\'s scratch directory', async () => {
 test('pr mode reports shipped and asks the shipper for a draft pull request', async () => {
   const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ shipper: shipped({ status: 'shipped', prUrl: 'https://github.com/o/r/pull/1' }) }))
   assert.equal(result.status, 'shipped')
+  assert.equal(result.shipped, true)
   assert.match(calls.at(-1).prompt, /draft pull request/)
 })
 
@@ -616,6 +619,34 @@ test('a check its tool keeps rejecting stops with check_invalid, not repeated_fa
     shipper: never('shipper'),
   }))
   assert.equal(result.terminationReason, 'check_invalid')
+})
+
+test('a check the shell rejects goes back to the planner, never to a builder, and the planner is told the shell', async () => {
+  // Issue #55: zsh rejected an unquoted --include=*.ts; reported as failing, it was sent to a builder
+  // who could not fix it, and the milestone ended with build_failed.
+  let n = 0
+  const { result, calls } = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+    tester: ({ prompt }) => (prompt.includes('"e2e"') && ++n === 1 ? testOut([check('test'), unrunnableCheck('e2e', 'shell', BAD)]) : testOut([check('test'), ...(prompt.includes('"e2e"') ? [check('e2e')] : [])])),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(!calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)), 'no builder fix task')
+  const revise = calls.find(c => c.label === 'revise checks').prompt
+  assert.match(revise, /the shell rejected the command line/)
+  assert.match(revise, /Checks run in zsh[\s\S]*no matches found/)
+  assert.match(calls.find(c => c.role === 'planner').prompt, /Checks run in zsh, from the repository root\. Quote globs and patterns/)
+  // A probe rejected after the build (not at baseline) takes the same path.
+  let m = 0
+  const probe = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: probePlan().checks, notes: '' } : probePlan()),
+    tester: ({ prompt }) => (!prompt.includes('"probe"') ? testOut([check('suite')]) : ++m === 1 ? testOut([check('suite'), unrunnableCheck('probe', 'shell'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])),
+  }))
+  assert.equal(probe.result.status, 'ready')
+  assert.ok(probe.calls.some(c => c.label === 'revise checks'))
+  assert.ok(!probe.calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)))
+  // Without a known shell nothing is said about it.
+  const plain = await runLoop(baseArgs(), happy({ planner: e2ePlan() }))
+  assert.doesNotMatch(plain.calls.find(c => c.role === 'planner').prompt, /Checks run in/)
 })
 
 test('guidance given on resume revises the stored checks, reaches the builder, and voids their stale baseline', async () => {

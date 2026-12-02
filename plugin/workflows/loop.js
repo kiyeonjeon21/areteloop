@@ -158,8 +158,8 @@ const TEST = obj({
       },
       errorKind: {
         type: 'string',
-        enum: ['none', 'blocked', 'usage', 'missing_tool', 'timeout', 'other'],
-        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
+        enum: ['none', 'blocked', 'usage', 'shell', 'missing_tool', 'timeout', 'other'],
+        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. shell: the shell rejected the command line before running any program (an unquoted glob that matches nothing, a syntax error). missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
       },
       outputExcerpt: { type: 'string', description: 'the decisive lines of output, at most 40 lines' },
     }),
@@ -381,10 +381,10 @@ async function main() {
 
   if (!S.baseline) {
     S.baseline = await runTests('Baseline', 0)
-    const bad = unrunnable(S.baseline, ['blocked', 'usage'])
+    const bad = unrunnable(S.baseline, ['blocked', 'usage', 'shell'])
     if (bad.length) {
       log(`${bad.length} required check(s) could not run on the unchanged code; the planner revises them`)
-      await reviseChecks(bad, 'These required checks could not run on the unchanged code: the plugin refused them, or the tool rejected their options or arguments. A builder cannot fix that, so the commands must change.', 0)
+      await reviseChecks(bad, 'These required checks could not run on the unchanged code: the plugin refused them, the shell rejected the command line, or the tool rejected their options or arguments. A builder cannot fix that, so the commands must change.', 0)
       S.baseline = await runTests('Baseline', 0)
       const still = unrunnable(S.baseline, ['blocked'])
       if (still.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard even after revision:\n${describeChecks(still)}`)
@@ -421,12 +421,12 @@ async function loop() {
     // builder, and never counts toward repeated_failure or no_progress.
     const blocked = unrunnable(test, ['blocked'])
     if (blocked.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard:\n${describeChecks(blocked)}`)
-    const invalid = unrunnable(test, ['usage'])
+    const invalid = unrunnable(test, ['usage', 'shell'])
     if (invalid.length) {
       if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
       checksRevised = true
-      log(`iteration ${it}: ${invalid.length} required check(s) were rejected by their own tool; the planner revises them`)
-      await reviseChecks(invalid, 'These required checks could not run: the tool rejected their options or arguments before running any test. A builder cannot fix that, so the commands must change.', it)
+      log(`iteration ${it}: ${invalid.length} required check(s) were rejected by the shell or their own tool; the planner revises them`)
+      await reviseChecks(invalid, `These required checks could not run: the shell rejected the command line, or the tool rejected their options or arguments, before running any test. A builder cannot fix that, so the commands must change.`, it)
       tasks = []
       continue
     }
@@ -535,6 +535,7 @@ async function scope() {
     section('Requirement (from the user)', A.requirement),
     A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
     `If the work is small (one task, at most ${LIGHT_MAX_FILES} files, one behavior), set size to small and plan it as one task. Otherwise set size to larger; the full path will then plan it again.`,
+    shellNote(),
   ].join('\n')
   const sc = await call('scoper', 'Define', S.iteration, prompt, SCOPE, { label: 'scope' })
   const why = lightIssue(sc)
@@ -581,6 +582,7 @@ async function makePlan(feedback) {
     section('Specification', json(S.spec)),
     feedback ? section('The independent judge rejected the previous approach', json({ rationale: feedback.rationale, requiredFixes: feedback.requiredFixes })) : '',
     feedback ? `The code already contains the previous attempt (HEAD ${S.head}). Plan only the changes still needed on top of it.` : '',
+    shellNote(),
   ].join('\n')
   const plan = await call('planner', 'Plan', S.iteration, prompt, PLAN)
   const issue = planIssue(plan)
@@ -1338,6 +1340,13 @@ function limitOf(name) {
   return withTimeout(c || { name }).timeoutSeconds
 }
 
+// Checks run in the user's shell, through Claude Code's Bash tool. zsh treats an unquoted glob that
+// matches no file as an error (issue #55), so the planner has to know which shell it writes for.
+function shellNote() {
+  const sh = REPO.shell
+  return sh ? `Checks run in ${sh}, from the repository root. Quote globs and patterns (\`--include='*.ts'\`, not \`--include=*.ts\`)${sh === 'zsh' ? ': zsh stops with "no matches found" when an unquoted glob matches no file' : ''}.` : ''
+}
+
 function unrunnable(test, kinds) {
   return test.checks.filter(c => c.required && c.status === 'error' && kinds.includes(c.errorKind))
 }
@@ -1356,6 +1365,7 @@ async function reviseChecks(bad, why, it) {
     A.guidance ? section('Guidance the user gave when resuming', A.guidance) : '',
     section('Current checks', json(S.plan.checks)),
     section('Acceptance criteria', json(S.spec ? S.spec.acceptanceCriteria : [])),
+    shellNote(),
     'Return the complete list of checks. Keep a check\'s name when it still verifies the same thing, and fix its command. Never drop a required check without one that verifies the same thing. Confirm each new command is accepted by its tool before you return it.',
   ].join('\n')
   const out = await call('planner', 'Plan', it, prompt, REVISED_CHECKS, { label: 'revise checks' })
@@ -1455,7 +1465,8 @@ function report(status, reason, detail, output) {
     phase: ONLY,
     terminationReason: reason,
     detail: detail || '',
-    shipped: reason === 'quality_gate_passed',
+    // Published, not merely past the gate: only pr mode with a created pull request (issue #57).
+    shipped: status === 'shipped',
     gatePassed: !!(S.lastGate && S.lastGate.pass),
     iterations: S.iteration,
     agentCalls: S.agentCalls,
@@ -1591,6 +1602,7 @@ function validateArgs(a) {
     if (typeof r.clean !== 'boolean') p.push('repo.clean must be a boolean')
     if (a.mode !== 'plan' && (typeof r.runBranch !== 'string' || !SAFE_REF.test(r.runBranch))) p.push('repo.runBranch is required outside plan mode')
     if (r.baseBranch !== undefined && (typeof r.baseBranch !== 'string' || !SAFE_REF.test(r.baseBranch))) p.push('repo.baseBranch is unsafe')
+    if (r.shell !== undefined && (typeof r.shell !== 'string' || !/^[a-z][a-z0-9]{0,15}$/.test(r.shell))) p.push('repo.shell must be a shell name')
     if (r.scratch !== undefined && (typeof r.scratch !== 'string' || !r.scratch.startsWith('/') || r.scratch.split('/').includes('..'))) p.push('repo.scratch must be an absolute path')
     if (r.scripts !== undefined && (!r.scripts || typeof r.scripts !== 'object' || Array.isArray(r.scripts) || !Object.values(r.scripts).every(v => typeof v === 'string'))) p.push('repo.scripts must map script names to commands')
   }

@@ -621,6 +621,20 @@ test('the hook times only the tester\'s Bash calls, in the active run', () => {
   assert.equal(noteBashTiming({ agent_type: 'areteloop:tester', tool_name: 'Bash', tool_use_id: 'x', cwd: '/tmp' }, 'start'), false)
 })
 
+test('a tester report that calls a shell rejection a failing check is sent back', () => {
+  // Issue #55.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const c = (status, outputExcerpt, errorKind = 'none') => ({ name: 'no network', command: '! grep -rn fetch --include=*.ts src', exitCode: 1, status, failures: [{ id: 'x', message: outputExcerpt }], errorKind, outputExcerpt, durationSeconds: 1, attempts: 1 })
+    const so = check => screenOutput({ agent_type: 'areteloop:tester', agent_id: 'a1', tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'test', iteration: 1 }, headSha: 'x', checks: [check], workingTreeClean: true, notes: '' }, cwd: r.dir })
+    for (const text of ['zsh: no matches found: --include=*.ts', '(eval):1: parse error near `)\'', 'bash: syntax error near unexpected token `fi\'']) {
+      assert.match(so(c('failed', text)).hookSpecificOutput.permissionDecisionReason, /report it with status error and errorKind shell/, text)
+    }
+    assert.equal(so(c('error', 'zsh: no matches found: --include=*.ts', 'shell')), null)
+    assert.equal(so(c('failed', 'AssertionError: expected 2 to equal 3')), null, 'a real failure stays a failure')
+  } finally { r.cleanup() }
+})
+
 test('read-only roles may write in the run\'s scratch directory, and nowhere else', () => {
   // Issue #58: a judge observing the app left scripts and screenshots in /tmp and in test-results/.
   const r = repoWithRun({ verdict: null })

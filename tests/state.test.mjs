@@ -100,6 +100,21 @@ test('stop --after-milestone leaves a roadmap running with a request that status
   } finally { r.cleanup() }
 })
 
+test('the user\'s shell reaches the workflow', () => {
+  const r = tempRepo()
+  const saved = process.env.SHELL
+  try {
+    process.env.SHELL = '/bin/zsh'
+    assert.equal(prepare({ phase: 'plan', requirement: 'x' }, r.dir).repo.shell, 'zsh')
+    process.env.SHELL = '/weird/sh; rm -rf /'
+    assert.equal(prepare({ phase: 'plan', requirement: 'y' }, r.dir).repo.shell, undefined)
+  } finally {
+    if (saved === undefined) delete process.env.SHELL
+    else process.env.SHELL = saved
+    r.cleanup()
+  }
+})
+
 test('each run gets a scratch directory outside the repository, removed when the run ends', () => {
   // Issue #58.
   const r = tempRepo()
@@ -949,13 +964,39 @@ test('status splits the change into product code and tests, and warns when tests
     sh(r.dir, 'git', ['add', '.'])
     sh(r.dir, 'git', ['commit', '-qm', 'work'])
     const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
-    assert.deepEqual(split, { product: { added: 10, removed: 0, files: 1 }, tests: { added: 90, removed: 0, files: 2 } })
+    assert.deepEqual(split, { product: { added: 10, removed: 0, files: 1 }, tests: { added: 90, removed: 0, files: 2 }, generated: { added: 0, removed: 0, files: 0 } })
     let text = status(a.runId, r.dir)
     assert.match(text, /^Change: product code \+10 -0 in 1 file\(s\), tests \+90 -0 in 2 file\(s\) \(90% of added lines are tests\)$/m)
     assert.doesNotMatch(text, /Most of this change is tests/, 'no warning without a promise to users')
     addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: [], acceptanceCriteria: [], userVisibleChanges: [{ id: 'UV-1', description: 'd', howToObserve: 'h' }] } })
     text = status(a.runId, r.dir)
     assert.match(text, /Most of this change is tests, although the specification promised changes users will notice/)
+  } finally { r.cleanup() }
+})
+
+test('lockfiles and files marked generated are left out of the change split, and status says so', () => {
+  // Issue #56: package-lock.json made a scaffolding change read as "+15758 product code, 2% tests".
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'scaffold' }, r.dir)
+    mkdirSync(join(r.dir, 'src'))
+    mkdirSync(join(r.dir, 'gen'))
+    mkdirSync(join(r.dir, 'ios'))
+    writeFileSync(join(r.dir, 'src', 'app.ts'), 'x\n'.repeat(20))
+    writeFileSync(join(r.dir, 'src', 'app.test.ts'), 'y\n'.repeat(20))
+    writeFileSync(join(r.dir, 'package-lock.json'), 'l\n'.repeat(5000))
+    writeFileSync(join(r.dir, 'ios', 'Podfile.lock'), 'p\n'.repeat(100))
+    writeFileSync(join(r.dir, 'gen', 'api.ts'), 'g\n'.repeat(300))
+    writeFileSync(join(r.dir, 'gen', 'schema.json'), 's\n'.repeat(40))
+    writeFileSync(join(r.dir, '.gitattributes'), 'gen/api.ts linguist-generated\ngen/schema.json -diff\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'scaffold'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    // A -diff file has no line counts at all (numstat shows it as binary), so it is never counted.
+    assert.deepEqual(split.generated, { added: 5400, removed: 0, files: 3 })
+    assert.deepEqual(split.product, { added: 22, removed: 0, files: 2 }, 'src/app.ts and .gitattributes')
+    assert.equal(split.tests.added, 20)
+    assert.match(status(a.runId, r.dir), /^Change: product code \+22 -0 in 2 file\(s\), tests \+20 -0 in 1 file\(s\) \(48% of added lines are tests\); 3 lockfile or generated file\(s\), \+5400 -0, not counted$/m)
   } finally { r.cleanup() }
 })
 

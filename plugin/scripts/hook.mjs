@@ -141,10 +141,19 @@ export function screenOutput(input) {
       const refused = isDenied(asTester(c.command, cwd))
       if (refused && !(c.status === 'error' && c.errorKind === 'blocked')) bad.push(`- ${c.name}: the plugin refuses \`${c.command}\`, so report it with status error, errorKind blocked and exit code -1, never with the result of another command`)
       if (!refused && c.errorKind === 'blocked') bad.push(`- ${c.name}: the plugin does not refuse \`${c.command}\`; run it, or report the real reason it could not run`)
+      if (c.status === 'failed' && shellRejected(c)) bad.push(`- ${c.name}: its output shows the shell rejected the command line before running it, so report it with status error and errorKind shell; a builder cannot fix that`)
     }
     if (bad.length) return deny(`the test report does not match what the plugin allows:\n${bad.join('\n')}\nCorrect the report and submit it again.`)
   }
   return null
+}
+
+// What zsh and bash print when they reject a command line before running anything (issue #55:
+// "zsh: no matches found: --include=*.ts" was reported as a failing check and sent to a builder).
+const SHELL_REJECTED = /(no matches found: |parse error near |syntax error near unexpected token|bad substitution|unmatched ['"`]|unexpected EOF while looking for matching)/
+function shellRejected(c) {
+  const text = [c.outputExcerpt, ...(Array.isArray(c.failures) ? c.failures.map(f => f && f.message) : [])].filter(x => typeof x === 'string').join('\n')
+  return SHELL_REJECTED.test(text)
 }
 
 // How long the tester's checks ran, from its Bash calls as the hook saw them start and end

@@ -600,11 +600,18 @@ function workflowArgs(run, phase, facts, extra) {
       hasRemote: facts.hasRemote,
       ghAuth: run.mode === 'pr' ? commandOk('gh', ['auth', 'status'], run.repo.root) : false,
       scripts: packageScripts(run.repo.root),
+      shell: userShell(),
       scratch,
     },
     ...budgetFacts,
     ...extra,
   }
+}
+
+// The shell Claude Code's Bash tool runs commands in: the user's login shell.
+function userShell() {
+  const name = String(process.env.SHELL || '').split('/').pop()
+  return /^[a-z][a-z0-9]{0,15}$/.test(name) ? name : undefined
 }
 
 // The root package.json's scripts, so the workflow, which cannot read files, can tell when one check's
@@ -1171,19 +1178,36 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|e2e)\/|\.(test|spec)\.[A-Za-z0
 
 // How much of a run's change is product code and how much is tests, from git. Shown in status
 // only: it is a signal for the reader, never a gate condition.
+// Lockfiles and generated files are neither product code nor tests: a scaffolding milestone's
+// package-lock.json made a change read as "+15758 product code, 2% tests" (issue #56).
+const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock|pubspec\.lock|flake\.lock|gradle\.lockfile|packages\.lock\.json)$/
+
 export function diffSplit(root, base, head) {
   const out = git(['diff', '--numstat', `${base}...${head}`], root, { allowFail: true })
   if (out === null) return null
-  const split = { product: { added: 0, removed: 0, files: 0 }, tests: { added: 0, removed: 0, files: 0 } }
-  for (const line of out.split('\n').filter(Boolean)) {
-    const [a, d, path] = line.split('\t')
-    if (a === '-' || !path) continue
-    const side = TEST_PATH.test(path) ? split.tests : split.product
+  const split = { product: { added: 0, removed: 0, files: 0 }, tests: { added: 0, removed: 0, files: 0 }, generated: { added: 0, removed: 0, files: 0 } }
+  const rows = out.split('\n').filter(Boolean).map(line => line.split('\t')).filter(([a, , path]) => a !== '-' && path)
+  const generated = generatedPaths(root, rows.map(r => r[2]))
+  for (const [a, d, path] of rows) {
+    const side = LOCKFILE.test(path) || generated.has(path) ? split.generated : TEST_PATH.test(path) ? split.tests : split.product
     side.added += Number(a)
     side.removed += Number(d)
     side.files++
   }
   return split
+}
+
+// Paths the repository marks as generated in .gitattributes (linguist-generated, or -diff).
+function generatedPaths(root, paths) {
+  const found = new Set()
+  if (!paths.length) return found
+  const out = git(['check-attr', 'linguist-generated', 'diff', '--', ...paths.slice(0, 2000)], root, { allowFail: true }) || ''
+  for (const line of out.split('\n')) {
+    const m = /^(.*): (linguist-generated|diff): (\S+)$/.exec(line)
+    if (!m) continue
+    if ((m[2] === 'linguist-generated' && m[3] !== 'unspecified' && m[3] !== 'unset' && m[3] !== 'false') || (m[2] === 'diff' && m[3] === 'unset')) found.add(m[1])
+  }
+  return found
 }
 
 function fmtTokens(n) {
@@ -1258,7 +1282,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.change && (d.change.product.added || d.change.tests.added)) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))
-    lines.push(`Change: product code +${c.product.added} -${c.product.removed} in ${c.product.files} file(s), tests +${c.tests.added} -${c.tests.removed} in ${c.tests.files} file(s) (${share}% of added lines are tests)`)
+    const left = c.generated && c.generated.files ? `; ${c.generated.files} lockfile or generated file(s), +${c.generated.added} -${c.generated.removed}, not counted` : ''
+    lines.push(`Change: product code +${c.product.added} -${c.product.removed} in ${c.product.files} file(s), tests +${c.tests.added} -${c.tests.removed} in ${c.tests.files} file(s) (${share}% of added lines are tests)${left}`)
     if (d.promisesUsers && share > 70 && c.tests.added + c.product.added >= 50) {
       lines.push('Most of this change is tests, although the specification promised changes users will notice. Check those changes in the judge\'s verdict before you merge.')
     }

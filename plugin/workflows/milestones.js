@@ -369,7 +369,8 @@ function report(status, reason, detail) {
     phase: 'roadmap',
     terminationReason: reason,
     detail: detail || '',
-    shipped: reason === 'quality_gate_passed',
+    // Published, not merely past the gate: only pr mode with a created pull request (issue #57).
+    shipped: status === 'shipped',
     gatePassed: !!(last && last.gatePassed === true && S.roadmap && S.roadmap.milestones.every(m => S.passed.has(m.id))),
     head: S.head,
     milestones,
