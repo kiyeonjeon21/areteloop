@@ -178,12 +178,14 @@ A person's co-author trailer and a message that merely mentions the word are not
 
 ## A check that cannot run is not a failing check
 
-**Choice.** The tester reports why a check could not run (`blocked`, `usage`, `missing_tool`, `other`). A blocked or rejected required check goes back to the planner, never to a builder, and stops the run with `check_blocked` or `check_invalid` when revising it does not help. The hook screens the planner's checks against the tester's guard, and the tester's report against the guard, before either is accepted.
+**Choice.** The tester reports why a check could not run (`blocked`, `usage`, `shell`, `missing_tool`, `other`). A blocked or rejected required check goes back to the planner, never to a builder, and stops the run with `check_blocked` or `check_invalid` when revising it does not help. The hook screens the planner's checks against the tester's guard, and the tester's report against the guard, before either is accepted.
 
 **Why.** In a real roadmap run, a planned check the guard refused came back as `error`, counted as a failing check, and stopped the milestone twice with `repeated_failure`, although every real check passed; another run spent iterations trying to fix code for a Playwright command that read the spec paths as project names ([#2](https://github.com/kiyeonjeon21/areteloop/issues/2), [#8](https://github.com/kiyeonjeon21/areteloop/issues/8)).
 A builder can only change code, so sending it a command problem wastes iterations and blames the milestone.
 The guard's decision is deterministic, so checking it in the hook costs nothing and catches the problem before any build.
 Resume answers used to be stored without reaching a stored plan; now they revise its checks, so "fix the check, then resume" works.
+In an Expo roadmap, zsh rejected an unquoted `--include=*.ts`; the tester called it a failing check, and a builder that could not fix it ended the milestone with `build_failed` ([#55](https://github.com/kiyeonjeon21/areteloop/issues/55)).
+So the planner is told the user's shell, a shell rejection is its own kind that goes to the planner, and the hook sends back a test report whose output shows the shell's rejection message under a failing check.
 
 **Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
 

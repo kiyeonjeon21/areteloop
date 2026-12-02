@@ -100,6 +100,21 @@ test('stop --after-milestone leaves a roadmap running with a request that status
   } finally { r.cleanup() }
 })
 
+test('the user\'s shell reaches the workflow', () => {
+  const r = tempRepo()
+  const saved = process.env.SHELL
+  try {
+    process.env.SHELL = '/bin/zsh'
+    assert.equal(prepare({ phase: 'plan', requirement: 'x' }, r.dir).repo.shell, 'zsh')
+    process.env.SHELL = '/weird/sh; rm -rf /'
+    assert.equal(prepare({ phase: 'plan', requirement: 'y' }, r.dir).repo.shell, undefined)
+  } finally {
+    if (saved === undefined) delete process.env.SHELL
+    else process.env.SHELL = saved
+    r.cleanup()
+  }
+})
+
 test('a dirty working tree is refused and left untouched', () => {
   const r = tempRepo()
   try {

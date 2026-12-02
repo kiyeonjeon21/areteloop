@@ -611,6 +611,34 @@ test('a check its tool keeps rejecting stops with check_invalid, not repeated_fa
   assert.equal(result.terminationReason, 'check_invalid')
 })
 
+test('a check the shell rejects goes back to the planner, never to a builder, and the planner is told the shell', async () => {
+  // Issue #55: zsh rejected an unquoted --include=*.ts; reported as failing, it was sent to a builder
+  // who could not fix it, and the milestone ended with build_failed.
+  let n = 0
+  const { result, calls } = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+    tester: ({ prompt }) => (prompt.includes('"e2e"') && ++n === 1 ? testOut([check('test'), unrunnableCheck('e2e', 'shell', BAD)]) : testOut([check('test'), ...(prompt.includes('"e2e"') ? [check('e2e')] : [])])),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.ok(!calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)), 'no builder fix task')
+  const revise = calls.find(c => c.label === 'revise checks').prompt
+  assert.match(revise, /the shell rejected the command line/)
+  assert.match(revise, /Checks run in zsh[\s\S]*no matches found/)
+  assert.match(calls.find(c => c.role === 'planner').prompt, /Checks run in zsh, from the repository root\. Quote globs and patterns/)
+  // A probe rejected after the build (not at baseline) takes the same path.
+  let m = 0
+  const probe = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: probePlan().checks, notes: '' } : probePlan()),
+    tester: ({ prompt }) => (!prompt.includes('"probe"') ? testOut([check('suite')]) : ++m === 1 ? testOut([check('suite'), unrunnableCheck('probe', 'shell'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])),
+  }))
+  assert.equal(probe.result.status, 'ready')
+  assert.ok(probe.calls.some(c => c.label === 'revise checks'))
+  assert.ok(!probe.calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)))
+  // Without a known shell nothing is said about it.
+  const plain = await runLoop(baseArgs(), happy({ planner: e2ePlan() }))
+  assert.doesNotMatch(plain.calls.find(c => c.role === 'planner').prompt, /Checks run in/)
+})
+
 test('guidance given on resume revises the stored checks, reaches the builder, and voids their stale baseline', async () => {
   // Issue #8: a resume answer with a replacement command never reached the stored plan's checks.
   const stored = e2ePlan()
