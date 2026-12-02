@@ -12,6 +12,17 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 There is no server, database, package dependency or network service.
 The scripts need Node.js 20 or newer and git.
 
+## Two ways to run the same loop
+
+| | Claude Code plugin | Runner (`runner/`) |
+|---|---|---|
+| Orchestration | `plugin/workflows/*.js` in Claude Code's workflow runtime | the same scripts, loaded by `plugin/scripts/runtime.mjs` |
+| Agents | plugin agents (`plugin/agents/*.md`) | the same instructions, sent to another tool's headless mode by an adapter (`runner/adapters/`) |
+| Answer check | the runtime's schema validation, then `hook.mjs` `screenOutput` | `runtime.mjs` `validate`, then the same `screenOutput`, called directly |
+| Evidence | `hook.mjs` `record` on `PostToolUse` | the same `record`, called by the runner |
+| Guard | `guard.mjs` on every Bash, Edit and Write call | the tool's sandbox, then `runner/invariants.mjs` before and after every agent call |
+| Run state | `state.mjs` | `state.mjs` |
+
 ## Control flow
 
 ```

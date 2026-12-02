@@ -476,7 +476,7 @@ function isBulkPath(p) {
 }
 
 // An AI co-author trailer, such as the one Claude Code adds by default. A person's trailer passes.
-const AI_TRAILER = /^[ \t]*Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)/im
+export const AI_TRAILER = /^[ \t]*Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)/im
 
 // Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
 // prompts alone did not stop it in real runs. The raw command is checked because the lexer

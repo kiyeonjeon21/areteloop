@@ -1,0 +1,163 @@
+// Runs areteloop's workflow scripts outside Claude Code, with any coding-agent CLI behind an adapter.
+//
+// The scripts (plugin/workflows/*.js) hold all orchestration and are shared with the Claude Code plugin.
+// This file stands in for what Claude Code provides there:
+// - the workflow runtime: agent(), parallel(), workflow(), budget, phase(), log();
+// - the plugin hook: outputs are validated against their schema and screened by the hook's own checks
+//   (hook.mjs screenOutput), evidence is recorded with hook.mjs record(), usage goes to usage.jsonl;
+// - the guard: each tool's sandbox, then a before-and-after check of git and run state (invariants.mjs),
+//   because no hook sees each command before it runs.
+
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { loadWorkflow, validate } from '../plugin/scripts/runtime.mjs'
+import { screenOutput, record } from '../plugin/scripts/hook.mjs'
+import { finalizeRun } from '../plugin/scripts/state.mjs'
+import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
+import { appendJSONL, runDir, readJSON, redact } from '../plugin/scripts/lib.mjs'
+import { snapshot, violation } from './invariants.mjs'
+
+const PLUGIN = fileURLToPath(new URL('../plugin/', import.meta.url))
+const WORKFLOWS = { 'areteloop:loop': join(PLUGIN, 'workflows', 'loop.js'), 'areteloop:milestones': join(PLUGIN, 'workflows', 'milestones.js') }
+const MAX_ATTEMPTS = 3
+
+// The role's instructions: its agent file without the frontmatter.
+export function roleInstructions(role) {
+  const text = readFileSync(join(PLUGIN, 'agents', `${role}.md`), 'utf8')
+  return text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
+}
+
+// args: what state.mjs prepare() returned. adapter: { name, run() }. Returns the workflow's result.
+export async function runWorkflow(args, adapter, { model, log = m => process.stderr.write(`${m}\n`), concurrency = 1 } = {}) {
+  const root = args.repo.root
+  const runId = args.runId
+  let calls = 0
+  let outputTokens = 0
+  // Set when an agent broke the guard. The workflow's own retry would hand the run to another agent,
+  // so every later call fails at once and the runner records the stop itself.
+  let guardStop = ''
+
+  const agent = async (prompt, opts = {}) => {
+    const role = String(opts.agentType || '').replace(/^areteloop:/, '')
+    if (!role || role === opts.agentType) throw new Error(`the runner only runs areteloop's own agents (got ${opts.agentType || 'none'})`)
+    if (opts.isolation === 'worktree') throw new Error('the runner builds in one working tree; parallel worktree lanes are not supported')
+    if (guardStop) {
+      if (role === 'recorder') return null
+      throw new Error(guardStop)
+    }
+    const id = `runner-${++calls}`
+    const schema = opts.schema
+    if (role === 'recorder') return recordConstant(schema, id)
+
+    const readOnly = READ_ONLY_ROLES.includes(role)
+    const instructions = roleInstructions(role)
+    let ask = prompt
+    let last = null
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      log(`${opts.label || role}: ${adapter.name}${attempt > 1 ? `, attempt ${attempt}` : ''}`)
+      const before = snapshot(root, runId)
+      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: root, model, scratch: args.repo.scratch })
+      const after = snapshot(root, runId)
+      const why = violation(role, before, after, { root, runBranch: args.repo.runBranch })
+      noteUsage(role, id, r, before)
+      if (why) {
+        guardStop = `${why}. Its output was not used, and what it changed was left for you to inspect.`
+        throw new Error(guardStop)
+      }
+      const problems = r.output ? check(role, id, schema, r.output) : [r.error || 'no answer']
+      if (!problems.length) {
+        record({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: r.output, cwd: root, agent_id: id, tool_use_id: id })
+        return r.output
+      }
+      last = problems
+      ask = `${prompt}\n\nYour previous answer was not accepted:\n${problems.map(p => `- ${p}`).join('\n')}\n${r.output ? `Previous answer:\n${JSON.stringify(r.output)}\n` : ''}Return a corrected answer.`
+    }
+    throw new Error(`the ${role} gave no acceptable answer in ${MAX_ATTEMPTS} attempts: ${last.join('; ')}`)
+  }
+
+  // Schema first, then the plugin hook's own screens (checks the guard would refuse, a builder's HEAD,
+  // the budget answer, a stop request, the tester's durations), exactly as in the plugin.
+  const check = (role, id, schema, output) => {
+    const errors = validate(schema, output)
+    if (errors.length) return errors.slice(0, 10)
+    const d = screenOutput({ hook_event_name: 'PreToolUse', agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: output, cwd: root, agent_id: id })
+    return d ? [d.hookSpecificOutput.permissionDecisionReason] : []
+  }
+
+  // The recorder only returns constants the schema fixes; the runner writes them itself. The stop
+  // request comes from run.json, as the plugin hook would insist.
+  const recordConstant = (schema, id) => {
+    const value = {}
+    for (const [k, s] of Object.entries(schema.properties)) {
+      if (k === 'run') continue
+      value[k] = s.const
+    }
+    const stamp = {}
+    for (const [k, s] of Object.entries(schema.properties.run.properties)) if (s.const !== undefined) stamp[k] = s.const
+    const runJson = readJSON(join(runDir(root, runId), 'run.json'), {})
+    if ('stopAfterMilestone' in schema.properties.run.properties) stamp.stopAfterMilestone = runJson.stopAfterMilestone === true
+    const output = { run: stamp, ...value }
+    // No model ran, so it used nothing; the line says so, and status counts the run as fully measured.
+    appendJSONL(join(runDir(root, runId), 'usage.jsonl'), { at: new Date().toISOString(), role: 'recorder', agentId: id, harness: 'runner', phase: stamp.phase, iteration: stamp.iteration, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, commands: [] })
+    record({ agent_type: 'areteloop:recorder', tool_name: 'StructuredOutput', tool_input: output, cwd: root, agent_id: id, tool_use_id: id })
+    return output
+  }
+
+  const noteUsage = (role, id, r, before) => {
+    const u = r.usage || {}
+    outputTokens += u.output || 0
+    const stamp = (r.output && r.output.run) || {}
+    appendJSONL(join(runDir(root, runId), 'usage.jsonl'), redact({
+      at: new Date().toISOString(), role, agentId: id, harness: adapter.name,
+      phase: stamp.phase, iteration: stamp.iteration, milestone: stamp.milestone,
+      turns: u.turns || 0,
+      tokens: { input: u.input || 0, output: u.output || 0, cacheRead: u.cacheRead || 0, cacheWrite: u.cacheWrite || 0 },
+      commands: [],
+    }))
+  }
+
+  const parallel = async thunks => {
+    const results = new Array(thunks.length).fill(null)
+    let next = 0
+    const lane = async () => {
+      while (next < thunks.length) {
+        const i = next++
+        try { results[i] = await thunks[i]() } catch { results[i] = null }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, thunks.length) }, lane))
+    return results
+  }
+  const pipeline = async () => { throw new Error('pipeline is not used by areteloop') }
+  const budget = { total: null, spent: () => outputTokens, remaining: () => Infinity }
+  const phase = title => log(`== ${title}`)
+
+  let nested = false
+  const workflow = async (name, childArgs) => {
+    if (nested) throw new Error('nesting is one level only')
+    if (!WORKFLOWS[name]) throw new Error(`workflow('${name}'): no workflow with that name`)
+    nested = true
+    try {
+      return await loadWorkflow(WORKFLOWS[name])(agent, parallel, pipeline, phase, log, childArgs, budget, async () => { throw new Error('nesting is one level only') })
+    } finally {
+      nested = false
+    }
+  }
+
+  const script = WORKFLOWS[args.workflow]
+  if (!script) throw new Error(`unknown workflow ${args.workflow}`)
+  let result
+  try {
+    result = await loadWorkflow(script)(agent, parallel, pipeline, phase, log, args, budget, workflow)
+  } catch (e) {
+    result = { status: 'stopped', terminationReason: 'unrecoverable_error', detail: String((e && e.message) || e) }
+  }
+  if (guardStop) {
+    result = { ...(result || {}), status: 'stopped', terminationReason: 'guard_violation', detail: guardStop, gatePassed: false, shipped: false, nextSteps: ['An agent changed something its role may not change (see detail). Inspect the repository and the run branch by hand before resuming.'] }
+  }
+  // The scripts record their own report through the recorder; this covers a script that failed before
+  // it could, and a guard stop, whose report the runner does not let the script write.
+  if (result && result.recorded !== true) finalizeRun(root, runId, result)
+  return result
+}

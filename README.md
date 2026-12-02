@@ -194,6 +194,11 @@ In runs 6, 9 to 12 and 13, where commit messages were checked, no commit carried
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 
+## Other coding tools
+
+`runner/cli.mjs` runs the same loop with Codex or OpenCode instead of Claude Code: the same workflow scripts, schemas, gate, run state and reports, with each tool's agents behind an adapter and a git-state check before and after every agent call in place of the plugin's hook.
+See [Other coding tools](docs/USAGE.md#other-coding-tools).
+
 ## Limitations
 
 - In the default permission mode, every command an agent runs asks for your approval (a plan run asked twice, a full run about twenty times), and Claude asks before starting areteloop from conversation. For an unattended run, use auto mode or `acceptEdits`, or allow your test commands.

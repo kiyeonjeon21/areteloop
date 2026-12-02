@@ -335,6 +335,21 @@ The constraints made the core output impossible to verify, so the loop optimized
 
 **Rejected.** An `--allow-spend` amount: the plugin cannot measure or cap what a check spends, so the flag would promise more than it keeps. A bounded real check is asked for as a roadmap question, and the user's answer becomes part of the requirement.
 
+## Other coding tools run the same scripts, and the guard checks what they left
+
+**Choice.** A runner (`runner/`) loads the plugin's workflow scripts and supplies what Claude Code supplies to them: `agent()`, `parallel()`, `workflow()` and a budget.
+Each agent call goes to another tool's headless mode through an adapter, with the role's own instructions.
+The answer is validated against the same schema and screened by the hook's own checks, called directly, and evidence is recorded with the hook's own `record`.
+Without a hook before each command, the guard becomes two layers: the tool's sandbox, and a comparison of git and run state before and after every agent call, which throws the output away and stops the run with `guard_violation` when a role changed what it may not.
+The workflow's own retry would hand a stopped run to another agent, so after a violation every later call fails at once and the runner records the stop itself.
+
+**Why.** Users asked for the same loop in Codex, OpenCode, Cursor and Antigravity.
+All orchestration was already code that only needs `agent()`; the tests already ran it outside Claude Code.
+Porting the plugin to each tool's own plugin format would have moved the loop into prompts, which areteloop exists to avoid.
+
+**Rejected.** A guard inside each tool's hooks: Codex and Antigravity have deny hooks, OpenCode has plugins, but each needs files in the user's project or home configuration, and the before-and-after check works the same for every tool.
+Parallel worktree lanes and `pr` mode in the first version: both need the runner to manage worktrees and pushes itself, and the sequential path is the one every tool can run.
+
 ## The judge observes with the project's own tools, not with screen control
 
 **Choice.** The judge checks what users see with commands: the project's UI test tool (Maestro, Playwright), screenshots it saves in the scratch directory and reads as images, and the simulator's or emulator's own tools. areteloop does not give agents computer use or browser-control tools.
