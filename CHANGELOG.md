@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.7.0] - 2026-12-02
+
+### Features
+
+- Run the same loop with Codex, OpenCode or Claude Code through a standalone runner (#65)
+
+### Documentation
+
+- Record the runner runs, and set version 0.7.0
+
 ## [0.6.2] - 2026-12-02
 
 ### Bug fixes
