@@ -16,7 +16,7 @@ import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync
 import { homedir } from 'node:os'
 import { join, resolve, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
@@ -537,6 +537,11 @@ function roadmapResume(run, evs) {
     passedMilestones: passed.map(m => ({ id: m.id })),
     carriedChecks: carried,
   })
+  // The last passed milestone's last test pass, so the next milestone's baseline can reuse it when
+  // HEAD has not moved since (#73).
+  const lastPassed = passed[passed.length - 1]
+  const lastTest = lastPassed && [...evs].reverse().find(e => e.role === 'tester' && e.milestone === lastPassed.id && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
+  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
   const next = roadmap.milestones.find(m => !passedIds.has(m.id))
   // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
   // hand over the last milestone's specification and plan, so the gate can run again before ship.
@@ -647,13 +652,27 @@ export function packageScripts(root) {
 
 // Time a run has been working: closed attempts plus the open one. Time between attempts (a
 // stopped run waiting for resume) does not count.
-export function elapsedMs(run, now = Date.now()) {
+// Stretches the machine slept are not working time either (#67).
+export function elapsedMs(run, now = Date.now(), sleeps = []) {
   let ms = 0
   for (const h of run.history || []) {
     const start = Date.parse(h.startedAt)
     const end = h.endedAt ? Date.parse(h.endedAt) : now
-    if (Number.isFinite(start) && Number.isFinite(end) && end > start) ms += end - start
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) ms += end - start - sleptWithin(sleeps, start, end)
   }
+  return Math.max(0, ms)
+}
+
+// The stretches the machine slept while the run's keep-awake watcher was running (sleep.jsonl).
+export function sleeps(root, runId) {
+  return readJSONL(join(runDir(root, runId), 'sleep.jsonl'))
+    .map(s => ({ from: Date.parse(s.from), to: Date.parse(s.to) }))
+    .filter(s => Number.isFinite(s.from) && Number.isFinite(s.to) && s.to > s.from)
+}
+
+function sleptWithin(list, a, b) {
+  let ms = 0
+  for (const s of list || []) ms += Math.max(0, Math.min(b, s.to) - Math.max(a, s.from))
   return ms
 }
 
@@ -696,7 +715,7 @@ export function commandStats(list) {
 
 // The part of [from, to] that fell inside the run's attempts. Time a stopped run spent waiting
 // for a resume is not working time.
-export function activeMs(run, from, to, now = Date.now()) {
+export function activeMs(run, from, to, now = Date.now(), slept = []) {
   const a = Date.parse(from)
   const b = Date.parse(to)
   if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0
@@ -705,9 +724,11 @@ export function activeMs(run, from, to, now = Date.now()) {
     const start = Date.parse(h.startedAt)
     const end = h.endedAt ? Date.parse(h.endedAt) : now
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue
-    ms += Math.max(0, Math.min(b, end) - Math.max(a, start))
+    const lo = Math.max(a, start)
+    const hi = Math.min(b, end)
+    if (hi > lo) ms += hi - lo - sleptWithin(slept, lo, hi)
   }
-  return ms
+  return Math.max(0, ms)
 }
 
 // What earlier milestones in this repository took, from their recorded evidence: the working time
@@ -716,13 +737,14 @@ export function activeMs(run, from, to, now = Date.now()) {
 // transcripts; runs from before that have only the workflow runtime's output count.
 export function milestoneStats(root, runId, evs, run = readJSON(join(runDir(root, runId), 'run.json')), use = usage(root, runId)) {
   const stats = []
+  const slept = sleeps(root, runId)
   for (const rec of evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output && e.output.result && e.output.result.gatePassed === true)) {
     const id = rec.output.result.milestone
     const steps = evs.filter(e => e.milestone === id && e.role !== 'recorder' && e.at && e.at <= rec.at)
     if (!steps.length || !rec.at) continue
     const first = steps.reduce((m, e) => (e.at < m ? e.at : m), steps[0].at)
     const wall = Math.max(1, Math.round((Date.parse(rec.at) - Date.parse(first)) / 60000))
-    const minutes = run ? Math.max(1, Math.round(activeMs(run, first, rec.at) / 60000)) : wall
+    const minutes = run ? Math.max(1, Math.round(activeMs(run, first, rec.at, Date.now(), slept) / 60000)) : wall
     const mine = use.filter(u => u.milestone === id)
     const measured = mine.length > 0
     const sum = sumUsage(mine)
@@ -793,7 +815,46 @@ export function storeWorkflowArgs(args) {
   const past = args.workflow === 'areteloop:loop' ? runEstimate(root, args.runId) : ''
   if (past) out.estimate = past
   if (args.repo.runBranch) out.runBranch = args.repo.runBranch
+  // prepare's warnings were stored with the args but never printed, so the user never saw them.
+  if (Array.isArray(args.warnings) && args.warnings.length) out.warnings = args.warnings
   return out
+}
+
+// ---------------------------------------------------------------------------
+// Keep-awake watcher (awake.mjs, #67)
+// ---------------------------------------------------------------------------
+
+const AWAKE_SCRIPT = fileURLToPath(new URL('./awake.mjs', import.meta.url))
+
+// Starts the run's watcher unless the configuration turns it off or one is already running.
+// Returns a line for the user: what keeps the machine awake, or how to do it by hand.
+export function startKeepAwake(root, runId, { script = AWAKE_SCRIPT, extraArgs = [] } = {}) {
+  if (loadConfig(root).config.keepAwake === false) return ''
+  if (watcherPid(root, runId)) return ''
+  const how = process.platform === 'darwin' ? 'caffeinate' : process.platform === 'linux' ? 'systemd-inhibit' : ''
+  const manual = process.platform === 'darwin' ? 'run `caffeinate -i` in a terminal while the run works' : 'keep the machine from sleeping while the run works'
+  try {
+    const child = spawn(process.execPath, [script, root, runId, ...extraArgs], { detached: true, stdio: 'ignore' })
+    child.unref()
+  } catch {
+    return `Could not start the keep-awake watcher, so the machine may sleep and stop the run: ${manual}.`
+  }
+  if (!how) return `The machine is not kept awake on this platform: ${manual}.`
+  return `While the run works, ${how} keeps the machine from idle sleep; a closed laptop lid still sleeps it, so keep it open. Set "keepAwake": false in the areteloop configuration to turn this off.`
+}
+
+// The watcher's pid, when it is running for this run.
+function watcherPid(root, runId) {
+  const m = readJSON(join(runDir(root, runId), 'awake.json'))
+  if (!m || !Number.isInteger(m.pid) || m.pid <= 1) return 0
+  const r = spawnSync('ps', ['-p', String(m.pid), '-o', 'command='], { encoding: 'utf8' })
+  return r.status === 0 && /awake\.mjs/.test(r.stdout) && r.stdout.includes(runId) ? m.pid : 0
+}
+
+export function stopKeepAwake(root, runId) {
+  const pid = watcherPid(root, runId)
+  if (pid) try { process.kill(pid, 'SIGTERM') } catch {}
+  return !!pid
 }
 
 function resolveBase(root, base, facts) {
@@ -950,6 +1011,7 @@ export function finalizeRun(root, runId, result) {
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   cleanupWorktrees(root, runId)
   removeScratch(run)
+  stopKeepAwake(root, runId)
   notify(root, runId, clean)
   return true
 }
@@ -1096,6 +1158,7 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
   removeScratch(run)
+  stopKeepAwake(root, id)
   notify(root, id, { status: 'stopped', terminationReason: 'stopped_by_user', detail: '' })
   return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
 }
@@ -1153,13 +1216,17 @@ export function statusData(runId, cwd) {
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
       else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
-      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
+      // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
+      const plans = ev.filter(e => e.role === 'planner' && e.milestone === m.id && e.output && Array.isArray(e.output.tasks))
+      const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plans.length ? `tasks ${plans[plans.length - 1].output.tasks.length}` : ''
+      return { id: m.id, title: m.title, state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
   }
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
-  const budgetUse = { elapsedMs: elapsedMs(run), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
+  const slept = sleeps(root, id)
+  const budgetUse = { elapsedMs: elapsedMs(run, Date.now(), slept), sleptMs: sleptWithin(slept, -Infinity, Infinity), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
   return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
@@ -1309,12 +1376,13 @@ export function status(runId, cwd, { asJson = false } = {}) {
     const partial = m => (m.agentsMeasured < m.agentsWorked ? ` from ${m.agentsMeasured} of ${m.agentsWorked} agents` : '')
     const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens${partial(m)}` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
     const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${cost(m)}`)
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${m.shape ? ` [${m.shape}]` : ''}${cost(m)}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   const b = d.budget
   const minutes = Math.round(b.elapsedMs / 60000)
-  if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)`)
+  const sleptMin = Math.round((b.sleptMs || 0) / 60000)
+  if (b.elapsedMs) lines.push(`Time working: ${minutes} min${b.maxMinutes ? ` of ${b.maxMinutes}` : ''}, across ${run.history.length} attempt(s)${sleptMin ? `, not counting ${sleptMin} min the machine slept` : ''}`)
   if (d.usage) {
     const u = d.usage.total
     const cov = d.usage.coverage
@@ -1422,7 +1490,13 @@ function main(argv) {
       return readFileSync(fileURLToPath(new URL('../references/procedure.md', import.meta.url)), 'utf8').trimEnd()
     case 'prepare':
       if (!PHASES.includes(rest[0])) throw new UserError(`prepare needs a phase: ${PHASES.join(', ')}.`)
-      return JSON.stringify(storeWorkflowArgs(prepare(parseUserArgs(rest[0], readStdin()), cwd)))
+    {
+      const out = storeWorkflowArgs(prepare(parseUserArgs(rest[0], readStdin()), cwd))
+      const root = mainRoot(cwd)
+      const awake = root ? startKeepAwake(root, out.runId) : ''
+      if (awake) out.keepAwake = awake
+      return JSON.stringify(out)
+    }
     case 'note':
       return note(rest[0], rest[1], cwd)
     case 'finish':

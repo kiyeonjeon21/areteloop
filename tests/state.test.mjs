@@ -9,7 +9,12 @@ import { prepare, finish, status, statusData, inspect, parseUserArgs, note, clea
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
-const env = { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent-areteloop-test' }
+// A user configuration that turns the keep-awake watcher off, so `state.mjs prepare` in these tests
+// starts no watcher and no caffeinate (tests/awake.test.mjs covers the watcher).
+const CONFIG_HOME = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
+writeFileSync(join(CONFIG_HOME, 'areteloop.json'), '{"keepAwake": false}\n')
+process.on('exit', () => rmSync(CONFIG_HOME, { recursive: true, force: true }))
+const env = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG_HOME }
 process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
 
 function addEvent(root, runId, e) {
@@ -562,7 +567,7 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
     const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }, { id: 'M3', title: 'three' }] }
     addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
-    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }, { name: 'scope-M1', command: '! grep -- --top src', kind: 'other', required: true }] } } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, shape: 'tasks 3, lanes 2', requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }, { name: 'scope-M1', command: '! grep -- --top src', kind: 'other', required: true }] } } })
     addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M2', output: { blockingQuestions: [], acceptanceCriteria: [] } })
     addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M2', output: { tasks: [{ id: 'T1' }], checks: [] } })
     addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, milestone: 'M2', output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
@@ -581,6 +586,8 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     const text = statusData(a.runId, r.dir).milestones
     // While the resume runs, M2 is being retried; its earlier failure is not its current state (issue #11).
     assert.deepEqual(text.map(m => m.state), ['passed', 'retrying (last attempt: max_iterations)', 'pending'])
+    // How parallel each milestone's plan was (#74): from its record, or its plan's task count while it runs.
+    assert.deepEqual(text.map(m => m.shape), ['tasks 3, lanes 2', 'tasks 1', ''])
   } finally { r.cleanup() }
 })
 
@@ -1333,4 +1340,25 @@ test('status says when its token numbers cover only some of the run, and fills t
     rmSync(config, { recursive: true, force: true })
     r.cleanup()
   }
+})
+
+test('roadmap resume hands the next milestone the last passed milestone\'s final test pass', () => {
+  // Issue #73: the baseline reuses it when HEAD has not moved.
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }] }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
+    const check = (name, status) => ({ name, command: `npm run ${name}`, exitCode: status === 'passed' ? 0 : 1, status, failures: [], errorKind: 'none', outputExcerpt: 'long output', durationSeconds: 12 })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { headSha: 'b'.repeat(40), checks: [check('test', 'failed')], workingTreeClean: true } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { headSha: 'c'.repeat(40), checks: [check('test', 'passed')], workingTreeClean: true } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [] } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.priorTest.headSha, 'c'.repeat(40))
+    assert.deepEqual(res.priorTest.checks, [{ name: 'test', command: 'npm run test', exitCode: 0, status: 'passed', failures: [], durationSeconds: 12 }])
+  } finally { r.cleanup() }
 })

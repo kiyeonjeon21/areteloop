@@ -344,6 +344,40 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Refusing a second copy of a command still running in the background: running a command again is often legitimate, and the hang came from the wait, not from the second copy.
 
+## Results already measured on the same commit are not measured again
+
+**Choice.** A milestone whose HEAD is the commit the previous milestone last tested uses that pass as its baseline, and runs only the project-wide checks it lacks. A simplification that changed only documentation keeps the last pass instead of running every check again. The simplifier's `filesChanged` is compared with git, not trusted.
+
+**Why.** In one 5-milestone roadmap, every baseline after the first ran checks the previous milestone's last test pass had just run on the same commit, over an hour in all, and documentation-only simplifications re-ran the whole browser suite ([#73](https://github.com/kiyeonjeon21/areteloop/issues/73)). Both cases rest on facts git can confirm: the same commit, or a diff of documentation files only.
+
+**Rejected.** A general cache keyed on the tree hash: it needs every check to depend only on the tree, which a check that reads a database, a simulator or the network does not.
+
+## Shared documentation does not make tasks dependent
+
+**Choice.** The planner puts documentation that several tasks would edit into one last task, and declares only real dependencies. A plan of three or more tasks in which some dependency links two tasks that share only documentation goes back to the planner once, with those links; whatever it answers stands.
+
+**Why.** In a 5-milestone roadmap, the planner made a pure chain in three of the four milestones with more than one task. In one, five fixes and a docs task ran one after another although only two of them shared code: the rest shared `CLAUDE.md`, an ADR and docs they each wanted to edit ([#74](https://github.com/kiyeonjeon21/areteloop/issues/74)). The build phase was about half of the run's working time. The status now shows "tasks N, lanes M" for each milestone, so this is visible.
+
+**Rejected.** Cutting dependencies in code: whether one task needs another's code is something only the planner can judge, and a wrong cut builds against code that does not exist yet.
+
+## Lanes are cherry-picked, so the run branch stays linear
+
+**Choice.** Parallel lanes reach the run branch with `git cherry-pick <group base>..<lane branch>` instead of `git merge --no-ff`. Each task's commits arrive as they are, and the run branch's existing commits are never rewritten. A lane branch, which `git branch -d` no longer sees as merged, may be force-deleted only when `git cherry` shows all its commits on HEAD.
+
+**Why.** In a 5-milestone roadmap, 26 of the 75 commits the run branch brought to main were merge commits with no meaning for a reader, and `git bisect`, reverting one task or rewriting messages had to deal with merge parents ([#68](https://github.com/kiyeonjeon21/areteloop/issues/68)). Lanes do not share files, so a merge commit records nothing a linear history would lose. Cherry-pick gives the same result as rebasing the lane and fast-forwarding, without rewriting the lane branch.
+
+**Rejected.** Squashing each milestone into one commit: per-task commits are what makes `git revert` and `git bisect` useful.
+
+## A watcher keeps the machine awake while a run works
+
+**Choice.** When a run is prepared or resumed, `state.mjs` starts one detached watcher (`awake.mjs`) for it, unless `keepAwake` is `false`. The watcher runs `caffeinate -i -w <its pid>` on macOS, or `systemd-inhibit` around `tail --pid=<its pid>` on Linux, so the inhibitor cannot outlive it. It checks the run once a minute and ends when the run is no longer running, its state is gone, or nothing was recorded for three hours. Ending, stopping or finishing a run also ends it. A minute that took far longer on the wall clock is recorded in `sleep.jsonl`, and working time leaves it out.
+
+**Why.** Roadmaps run for hours with nobody at the keyboard, which is when a laptop sleeps; when it did, the workflow stopped, and the hours since the last step were lost until someone found, stopped and resumed the run ([#67](https://github.com/kiyeonjeon21/areteloop/issues/67)). A user who ran `caffeinate -i` by hand lost no more runs to sleep. Sleep that still happens (a closed lid) used to count as working time, and inflated milestone times and time limits.
+
+**Exception.** The plugin otherwise runs no process that outlives a command. The watcher holds no data, serves nothing and writes only its pid file and `sleep.jsonl`, and the rules above end it, so a session that dies without ending the run leaves it running for at most three hours.
+
+**Rejected.** Keeping the machine awake from the hook while agents run: hooks run only around tool calls, and a long test suite or a long model turn has none.
+
 ## A run on an older plugin says so, and the user decides when to switch
 
 **Choice.** When a newer areteloop is installed while a run works, the first step recorded after it notes the two versions in `run.json` and runs the user's `notifyCommand` once. `/areteloop:status` shows the same line while the run is running: "areteloop X is installed, but this run is on Y ... To switch: `/areteloop:stop --after-milestone`, then `/areteloop:resume`."

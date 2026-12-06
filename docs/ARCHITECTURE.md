@@ -7,7 +7,7 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 | Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
 | Workflows | `plugin/workflows/loop.js`, `plugin/workflows/milestones.js` | All orchestration. `loop` runs one requirement through every phase and the gate; `milestones` splits a specification and runs `loop` once per milestone. |
 | Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns reports unchanged. |
-| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, and a permission guard. |
+| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `awake.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, a permission guard, and the keep-awake watcher. |
 
 There is no server, database, package dependency or network service.
 The scripts need Node.js 20 or newer and git.
@@ -29,7 +29,7 @@ The scripts need Node.js 20 or newer and git.
 /areteloop:run "<requirement>"
   │
   ├─ preflight (state.mjs, injected into the skill)      repository facts
-  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, stored args
+  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, stored args, keep-awake watcher
   ├─ Workflow areteloop:loop (args ref) ─────────────────────────────────────────┐
   │     Define ─ Plan ─ Baseline ─┐                                               │
   │                               ▼                                               │
@@ -122,8 +122,9 @@ The main session therefore needs no command after the workflow ends. That matter
 
 - `prepare` refuses to start a code-changing run on a dirty working tree, and never stashes, resets or overwrites.
 - A run creates `areteloop/<run id>` from the current HEAD and switches to it. All commits land there.
-- Builders commit each task. The simplifier makes at most one `refactor:` commit, which is reverted with `git revert` if verification fails.
-- Parallel lanes run in worktrees. Each builder first runs `git reset --keep <run head>` in its fresh worktree, commits there, and reports its branch. One builder call then merges the group's lanes in order into the run branch with `git merge --no-ff`. A conflict aborts that merge and stops; the conflicting lane and any after it are rebuilt sequentially on the integrated code. Lanes run in parallel only when at least two are not `small`. Merged worktrees and their branches are removed.
+- Builders commit each task. The simplifier makes at most one `refactor:` commit, which is reverted with `git revert` if verification fails. Its `filesChanged` must equal `git diff --name-only <last tested commit> HEAD`, and its `commitSha` HEAD; the hook refuses anything else, because a documentation-only list skips the re-test.
+- Parallel lanes run in worktrees. Each builder first runs `git reset --keep <run head>` in its fresh worktree, commits there, and reports its branch. One builder call then applies the group's lanes in order to the run branch with `git cherry-pick <group base>..<lane branch>`, so the run branch stays linear, with no merge commits. A conflict aborts that cherry-pick and stops; the conflicting lane and any after it are rebuilt sequentially on the integrated code. Lanes run in parallel only when at least two are not `small`. Applied worktrees and their branches are removed.
+  A plan of three or more tasks with dependencies between tasks that share only documentation goes back to the planner once with those links; its second answer stands. Each milestone's record and the status show its plan as "tasks N, lanes M", M being the most tasks that could be built at once.
   When a run ends, and before a resume starts, `state.mjs` removes the worktrees and `worktree-*` branches this run's workflows left behind (named after the workflow run ids in its history, or recorded by its builders); any other worktree is left alone.
 - Nothing is pushed unless the mode is `pr`, the shipper does it, and the latest recorded judge verdict is PASS.
 
@@ -137,7 +138,7 @@ Each Bash command is parsed by a small quote-aware lexer into segments, splittin
 Wrappers such as `env`, `command`, `xargs`, `timeout` and `nice` are resolved to the real program, `sh -c`, `bash -c` and `eval` are parsed recursively, and git global options such as `-C` and `-c` are skipped before reading the subcommand.
 A program or git subcommand that comes from a variable is denied.
 
-- Every role: no force push, `reset --hard`, `--soft` or `--merge`, `clean --force`, renaming, forcing or force-deleting branches, deleting any branch other than a `worktree-*` branch, branch switching, bulk checkout or restore, `stash`, `rebase` and other history rewriting, `--amend` (except removing an agent attribution line from the run's newest, unpushed commit with nothing staged), `--no-verify`, tags, git config or remote changes, `git pull`, worktree force removal, privilege escalation, package publishing, deployment tools, deleting the repository, home or root, permission bypass flags, any access to the run state, and Edit or Write inside `.git/`.
+- Every role: no force push, `reset --hard`, `--soft` or `--merge`, `clean --force`, renaming, forcing or force-deleting branches (short flags count inside bundles such as `-Dq`), deleting any branch other than a `worktree-*` branch (a builder may force-delete one with `-D` only when `git cherry HEAD <branch>` shows every one of its commits on HEAD), branch switching, bulk checkout or restore, `stash`, `rebase` and other history rewriting, `--amend` (except removing an agent attribution line from the run's newest, unpushed commit with nothing staged), `--no-verify`, tags, git config or remote changes, `git pull`, worktree force removal, privilege escalation, package publishing, deployment tools, deleting the repository, home or root, permission bypass flags, any access to the run state, and Edit or Write inside `.git/`.
 - `gh` is an allowlist: `auth status`, `pr view`, `pr list`, `pr status`, `pr diff`, `pr checks`, `repo view`, and the gated `pr create`.
 - Read-only roles (definer, planner, tester, reviewer, judge, shipper): no Edit or Write tools, only read git subcommands (`status`, `diff`, `log`, `show`, `rev-parse` and similar), `git clone` of this repository into the run's scratch directory, `git restore -- <file>` of files that are currently modified, named one by one, and `mv` of new untracked files into the scratch directory (to undo what a command they ran wrote), no output redirection into files, no file-changing utilities (`rm`, `mv`, `cp`, `tee`, `dd`, `touch`, `sed -i`, `find -delete` and others), and no dependency changes. The one exception is the run's scratch directory: redirection, and those utilities when every file they write or remove is inside it (for `cp`, `install` and `rsync`, the destination).
 - Every role: no `until`/`while` wait loop on `pgrep -f`, `pkill -f` or `ps | grep` with a plain pattern, which matches the waiting shell's own command line and never ends (`pgrep -x` and a `[p]attern` pass).
