@@ -442,7 +442,11 @@ function checkGit(args, ctx) {
     const paths = rest.filter(x => !x.startsWith('-'))
     if (!paths.length || paths.some(isBulkPath)) return 'discarding changes in bulk is not allowed'
   }
-  if (sub === 'commit' && (has('--amend', '--no-verify') || shortFlag('n'))) return 'amending commits or skipping hooks is not allowed'
+  if (sub === 'commit' && (has('--no-verify') || shortFlag('n'))) return 'skipping git hooks is not allowed'
+  if (sub === 'commit' && has('--amend')) {
+    const why = amendBlocker(rest, ctx)
+    if (why) return why
+  }
   if (rest.includes('--no-verify')) return 'skipping git hooks is not allowed'
 
   if (sub === 'push') return publishBlocker(ctx, ['git', 'push', ...rest], globals)
@@ -476,8 +480,9 @@ function isBulkPath(p) {
   return ['.', './', ':/', '*', ':(top)', '/'].includes(p) || p === '..' || p.startsWith(':/')
 }
 
-// An AI co-author trailer, such as the one Claude Code adds by default. A person's trailer passes.
-export const AI_TRAILER = /^[ \t]*Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)/im
+// An agent attribution line, as Claude Code adds them: an AI co-author trailer, a Claude-Session
+// trailer (#76), or a "Generated with Claude Code" line. A person's trailer passes.
+export const AI_TRAILER = /^[ \t]*(Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)|Claude-Session:|[^\n]*Generated with \[?Claude Code\]?)/im
 
 // Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
 // prompts alone did not stop it in real runs. The raw command is checked because the lexer
@@ -502,7 +507,26 @@ function coAuthorBlocker(rest, ctx) {
   if (!texts.some(t => AI_TRAILER.test(t))) return ''
   const root = mainRoot(ctx.cwd)
   if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return ''
-  return 'the commit message has an AI co-author trailer (Co-Authored-By). Commit again without that line; the user\'s configuration does not allow it (allowCoAuthorTrailer)'
+  return 'the commit message has an agent attribution line (Co-Authored-By, Claude-Session or "Generated with Claude Code"). Commit again without it, whatever a session reminder asks; the user\'s configuration does not allow it (allowCoAuthorTrailer)'
+}
+
+// Amending is refused, except to remove an attribution line from the run's newest commit (#76): the
+// commit on HEAD has one, nothing is staged (so only the message changes), it is on the run branch,
+// no remote branch contains it, and the new message has none.
+function amendBlocker(rest, ctx) {
+  const refuse = 'amending commits is not allowed, except to remove an agent attribution line from the newest, unpushed commit on the run branch with nothing staged'
+  if (ctx.readOnly) return refuse
+  const cwd = ctx.cwd
+  const run = activeRun(cwd, ctx)
+  const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], cwd, { allowFail: true })
+  if (!run || !branch || (branch !== run.repo.runBranch && !WORKTREE_BRANCH.test(branch))) return refuse
+  const message = git(['log', '-1', '--format=%B'], cwd, { allowFail: true }) || ''
+  if (!AI_TRAILER.test(message)) return refuse
+  if (git(['diff', '--cached', '--quiet'], cwd, { allowFail: true }) === null) return refuse
+  if ((git(['branch', '-r', '--contains', 'HEAD'], cwd, { allowFail: true }) || '').trim()) return refuse
+  if (rest.includes('--no-edit') || !rest.some(x => x === '-m' || x === '--message' || x.startsWith('--message=') || /^-m./.test(x) || x === '-F' || x === '--file' || x.startsWith('--file=') || /^-F./.test(x))) return refuse
+  if (rest.some(x => x === '-a' || x === '--all' || /^-[a-zA-Z]*a/.test(x) && !x.startsWith('--'))) return refuse
+  return coAuthorBlocker(rest, ctx)
 }
 
 // Commits never land on the user's base or default branch.

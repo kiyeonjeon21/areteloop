@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming, screenAttribution } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs, stop } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -119,7 +119,7 @@ test('agent commits with an AI co-author trailer are denied unless the configura
     for (const c of withTrailer) for (const role of ['builder', 'simplifier']) {
       const d = bash(role, c, r.dir)
       assert.ok(denied(d), `${role}: ${c}`)
-      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without that line/)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without it/)
     }
     // Ordinary commits, a person's trailer, and a message that only mentions the word pass.
     for (const c of ['git commit -m "feat: x"', 'git commit -m "feat: x" -m "Co-Authored-By: Ada Lovelace <ada@example.com>"', 'git commit -m "docs: explain how Co-Authored-By: Claude lines are handled"']) {
@@ -128,6 +128,63 @@ test('agent commits with an AI co-author trailer are denied unless the configura
     mkdirSync(join(r.dir, '.claude'))
     writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ allowCoAuthorTrailer: true }))
     for (const c of withTrailer) assert.equal(bash('builder', c, r.dir), null, `allowed: ${c}`)
+  } finally { r.cleanup() }
+})
+
+test('Claude-Session and "Generated with Claude Code" lines are refused like an AI co-author trailer', () => {
+  // Issue #76: four simplifier commits ended with a Claude-Session trailer.
+  const r = repoWithRun({ verdict: null })
+  try {
+    for (const c of [
+      'git commit -m "refactor: x" -m "Claude-Session: https://claude.ai/code/session_abc"',
+      "git commit -F - <<'EOF'\nrefactor: x\n\nClaude-Session: https://claude.ai/code/session_abc\nEOF",
+      'git commit -m "feat: x" -m "🤖 Generated with [Claude Code](https://claude.com/claude-code)"',
+      'git commit -m "feat: x" -m "Generated with Claude Code"',
+    ]) {
+      const d = bash('simplifier', c, r.dir)
+      assert.ok(denied(d), c)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /agent attribution line/)
+    }
+    assert.equal(bash('builder', 'git commit -m "docs: say that sessions are linked in the PR, not in commits"', r.dir), null)
+  } finally { r.cleanup() }
+})
+
+test('a builder may amend only to remove an attribution line from the newest unpushed commit, with nothing staged', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    const commit = msg => { writeFileSync(join(r.dir, `f${Math.random()}.txt`), 'x'); sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', msg]) }
+    const amend = 'git commit --amend -m "feat: x"'
+    commit('feat: x')
+    assert.ok(denied(bash('builder', amend, r.dir)), 'no attribution line to remove')
+    commit('feat: x\n\nClaude-Session: https://claude.ai/code/session_abc')
+    assert.equal(bash('builder', amend, r.dir), null, 'removes the line')
+    assert.equal(bash('builder', "git commit --amend -F - <<'EOF'\nfeat: x\nEOF", r.dir), null)
+    assert.ok(denied(bash('builder', 'git commit --amend -m "feat: x" -m "Claude-Session: y"', r.dir)), 'keeps a line')
+    assert.ok(denied(bash('builder', 'git commit --amend --no-edit', r.dir)), 'message unchanged')
+    assert.ok(denied(bash('builder', 'git commit --amend -am "feat: x"', r.dir)), 'would stage changes')
+    assert.ok(denied(bash('builder', 'git commit --amend -a -m "feat: x"', r.dir)), 'would stage changes (-a)')
+    assert.ok(denied(bash('builder', 'git commit --amend --all -m "feat: x"', r.dir)), 'would stage changes (--all)')
+    assert.ok(denied(bash('reviewer', amend, r.dir)), 'read-only role')
+    writeFileSync(join(r.dir, 'staged.txt'), 'y'); sh(r.dir, 'git', ['add', 'staged.txt'])
+    assert.ok(denied(bash('builder', amend, r.dir)), 'something staged')
+    sh(r.dir, 'git', ['reset', '-q', 'staged.txt'])
+    // Pushed: a remote branch contains HEAD.
+    sh(r.dir, 'git', ['update-ref', 'refs/remotes/origin/x', 'HEAD'])
+    assert.ok(denied(bash('builder', amend, r.dir)), 'already pushed')
+  } finally { r.cleanup() }
+})
+
+test('a builder or simplifier output is refused while the newest commit has an attribution line', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    writeFileSync(join(r.dir, 'a.txt'), 'a'); sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'feat: a\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'])
+    const head = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    const so = (role, out) => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'build', iteration: 1 }, ...out }, cwd: r.dir })
+    assert.match(so('builder', { headSha: head }).hookSpecificOutput.permissionDecisionReason, /has an agent attribution line[\s\S]*git commit --amend -m/)
+    assert.match(so('simplifier', { commitSha: head }).hookSpecificOutput.permissionDecisionReason, /agent attribution line/)
+    sh(r.dir, 'git', ['commit', '-q', '--amend', '-m', 'feat: a'])
+    assert.equal(so('builder', { headSha: sh(r.dir, 'git', ['rev-parse', 'HEAD']) }), null)
+    assert.equal(screenAttribution(r.dir), null)
   } finally { r.cleanup() }
 })
 

@@ -14,10 +14,10 @@
 
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig } from './lib.mjs'
 
 export { summarizeTranscript }
-import { decide, deny, runsCheck } from './guard.mjs'
+import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
 import { finalizeRun, elapsedMs, usage, sumUsage, events } from './state.mjs'
 
 export { decide }
@@ -48,6 +48,17 @@ const asTester = (command, cwd) => decide({ agent_type: 'areteloop:tester', tool
 // A builder's reported HEAD is used in later git steps, so it must be the real one where the
 // builder worked (its worktree, or the main repository for integration and revert steps).
 // Where git cannot answer, nothing is refused: the schema and the workflow still check the format.
+// The guard refuses a commit with an agent attribution line before it is made; this catches one that
+// got through anyway (#76): the newest commit on HEAD must not have one, unless the user allows it.
+export function screenAttribution(cwd) {
+  const message = git(['log', '-1', '--format=%B'], cwd, { allowFail: true }) || ''
+  if (!AI_TRAILER.test(message)) return null
+  const root = mainRoot(cwd)
+  if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return null
+  const sha = (git(['rev-parse', '--short', 'HEAD'], cwd, { allowFail: true }) || 'HEAD').trim()
+  return deny(`commit ${sha} has an agent attribution line (Co-Authored-By, Claude-Session or "Generated with Claude Code"), which the user's configuration does not allow. Remove it with \`git commit --amend -m "<the message without that line>"\` (nothing staged; the plugin allows exactly this), then submit again with the new HEAD.`)
+}
+
 export function screenHead(out, cwd) {
   const head = git(['rev-parse', 'HEAD'], cwd, { allowFail: true })
   if (!head || !/^[0-9a-f]{40}$/.test(head)) return null
@@ -120,6 +131,10 @@ export function screenOutput(input) {
   const cwd = input.cwd || process.cwd()
   const budget = screenBudget(out, cwd) || screenStopRequest(out, cwd)
   if (budget) return budget
+  if ((role === 'areteloop:builder' || role === 'areteloop:simplifier') && (typeof out.headSha === 'string' || typeof out.commitSha === 'string')) {
+    const attribution = screenAttribution(cwd)
+    if (attribution) return attribution
+  }
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
