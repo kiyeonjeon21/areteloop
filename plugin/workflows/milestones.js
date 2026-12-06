@@ -93,6 +93,8 @@ const S = {
   results: [],
   head: REPO.headSha || REPO.baseSha,
   carriedChecks: Array.isArray(A.carriedChecks) ? A.carriedChecks.slice() : [],
+  // The last passed milestone's last test pass (#73).
+  priorTest: A.priorTest || null,
   passed: new Set((A.passedMilestones || []).map(m => m.id)),
   last: null,
   stats: [],
@@ -172,6 +174,7 @@ async function main() {
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
+    if (res.finalTest) S.priorTest = res.finalTest
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
     const rest = ms.length - i - 1
@@ -264,6 +267,7 @@ async function runMilestone(m, index, total) {
     carriedChecks: S.carriedChecks,
     completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id)).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
   }
+  if (S.priorTest) childArgs.priorTest = S.priorTest
   // Guidance given on resume applies to the first milestone this invocation runs: the one that stopped.
   if (A.guidance && !S.guidanceUsed) {
     childArgs.guidance = A.guidance
@@ -333,6 +337,8 @@ async function recordMilestone(m, res, stat) {
     tokensSpent: tokensSpent(),
     agentCalls: stat.agentCalls,
     iterations: stat.iterations,
+    // "tasks N, lanes M" (#74): how much of the milestone could be built in parallel.
+    shape: res && res.summary && typeof res.summary.shape === 'string' ? res.summary.shape : '',
     milestone: m.id,
     title: m.title,
     status: res ? res.status : 'stopped',

@@ -859,6 +859,25 @@ test('the definer, planner and scoper leave slow suites to the tester too', () =
   } finally { r.cleanup() }
 })
 
+test('a simplifier\'s filesChanged must be exactly what changed since the tested commit, and its commitSha HEAD', () => {
+  // Issue #73: a documentation-only simplification is not tested again, so its word is checked.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const tested = sh(r.dir, 'git', ['rev-parse', 'HEAD']).trim()
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { headSha: tested, checks: [], workingTreeClean: true } }) + '\n')
+    writeFileSync(join(r.dir, 'README.md'), 'tidier\n')
+    mkdirSync(join(r.dir, 'src'), { recursive: true })
+    writeFileSync(join(r.dir, 'src', 'a.js'), 'x\n')
+    sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'simplify'])
+    const head = sh(r.dir, 'git', ['rev-parse', 'HEAD']).trim()
+    const so = (filesChanged, commitSha = head) => screenOutput({ agent_type: 'areteloop:simplifier', tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'simplify' }, changed: true, commitSha, filesChanged, rationale: '' }, cwd: r.dir })
+    assert.equal(so(['src/a.js', 'README.md']), null)
+    assert.match(so(['README.md']).hookSpecificOutput.permissionDecisionReason, /Missing: src\/a\.js/)
+    assert.match(so(['README.md', 'src/a.js', 'docs/x.md']).hookSpecificOutput.permissionDecisionReason, /Not changed: docs\/x\.md/)
+    assert.match(so(['src/a.js', 'README.md'], tested).hookSpecificOutput.permissionDecisionReason, /commitSha must be the HEAD/)
+  } finally { r.cleanup() }
+})
+
 test('branch flags are refused inside bundles too, such as -Dq', () => {
   // Found while changing lane integration (#68): `git branch -Dq feature` force-deleted a branch.
   for (const c of ['git branch -Dq feature', 'git branch -qD feature', 'git branch -dq feature', 'git branch -qm feature x', 'git branch -fq main HEAD~1', 'git branch -dq worktree-x main']) {
