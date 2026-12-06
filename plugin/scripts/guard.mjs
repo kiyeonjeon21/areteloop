@@ -16,7 +16,9 @@ const PROTECTED_BRANCHES = ['main', 'master', 'trunk', 'develop']
 const WORKTREE_BRANCH = /^worktree-[A-Za-z0-9._-]+$/
 const MAX_DEPTH = 3
 // Roles that leave slow checks to the tester (see slowCheck).
-const LEAVE_SLOW_TO_TESTER = ['builder', 'simplifier', 'judge']
+// The definer, planner and scoper too (#70): they ran the whole browser and world suites to measure
+// them, three times before any build; baseline measures project-wide checks, and they are given its times.
+const LEAVE_SLOW_TO_TESTER = ['builder', 'simplifier', 'judge', 'definer', 'planner', 'scoper']
 // Roles that may run a slow build (#64): a native build is how a builder sees the app it changes.
 const MAY_BUILD = ['builder', 'simplifier']
 const SLOW_SECONDS = 60
@@ -288,6 +290,8 @@ export function decide(input) {
   }
   if (tool !== 'Bash') return null
   const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || '') }
+  const waits = selfMatchingWait(ctx.command)
+  if (waits) return deny(`areteloop blocked this command: this wait loop would never end. \`${waits}\` matches the full command line of the shell running this loop, and that line contains the same text. Wait for the background task's completion notice, or keep its PID (\`$!\`) and use \`wait <pid>\` or \`kill -0 <pid>\`; a bracketed pattern (\`[p]laywright test\`) or \`pgrep -x\` also works.`)
   if (LEAVE_SLOW_TO_TESTER.includes(role)) {
     const slow = slowChecks(ctx.command, cwd, ctx)
     const suite = slow.find(s => !s.build)
@@ -708,6 +712,30 @@ function movesNewFilesToScratch(args, ctx) {
 
 function relativeTo(root, abs) {
   return abs.startsWith(root + '/') ? abs.slice(root.length + 1) : abs
+}
+
+// A loop (until/while) that waits on `pgrep -f <pattern>`, `pkill -f <pattern>` or `ps ... | grep
+// <pattern>` with a plain pattern never ends: the Bash tool runs it as `zsh -c '<the whole command>'`,
+// whose command line contains the pattern too (#70: two roles hung on this in one milestone).
+// Returns the offending part, or ''.
+export function selfMatchingWait(command) {
+  const c = String(command || '')
+  if (!/\b(until|while)\b/.test(c)) return ''
+  const quoted = '(?:"([^"]*)"|\'([^\']*)\'|([^\\s;|&)]+))'
+  const pg = new RegExp(`\\b(pgrep|pkill)((?:\\s+-[A-Za-z0-9]+)*)\\s+${quoted}`, 'g')
+  let m
+  while ((m = pg.exec(c))) {
+    const flags = m[2] || ''
+    if (!/f/.test(flags.replace(/-/g, '')) || /x/.test(flags.replace(/-/g, ''))) continue
+    const pattern = m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : m[5]
+    if (pattern && !/\[/.test(pattern)) return m[0].trim()
+  }
+  const ps = new RegExp(`\\bps\\b[^|;]*\\|\\s*grep((?:\\s+-[A-Za-z]+)*)\\s+${quoted}`, 'g')
+  while ((m = ps.exec(c))) {
+    const pattern = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4]
+    if (pattern && !/\[/.test(pattern) && !/v/.test(m[1] || '')) return m[0].trim()
+  }
+  return ''
 }
 
 function touchesState(p) {

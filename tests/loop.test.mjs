@@ -1182,6 +1182,20 @@ test('builders see slow builds as theirs to run, apart from the slow suites, exc
   assert.doesNotMatch(lanePrompt, /## Slow builds you may run/)
 })
 
+test('the definer and planner get the check times measured so far, and are told not to run suites to measure them', async () => {
+  // Issue #70: the definer and planner ran the slow suites themselves to learn how long they take.
+  const first = await runLoop(baseArgs(), happy())
+  for (const role of ['definer', 'planner']) assert.match(first.calls.find(c => c.role === role).prompt, /Do not run a whole test suite to measure it: the baseline runs the project-wide checks and measures them/)
+  const later = await runLoop(baseArgs({ carriedChecks: [{ name: 'world', command: 'pnpm test:world', kind: 'test', required: true, durationSeconds: 310 }] }), happy())
+  for (const role of ['definer', 'planner']) {
+    const times = later.calls.find(c => c.role === role).prompt.split('## How long checks took so far (seconds)')[1]
+    assert.ok(times, role)
+    assert.match(times, /"name": "world",\s*"command": "pnpm test:world",\s*"seconds": 310/)
+  }
+  // Every agent is told how to wait for a long command.
+  assert.match(later.calls[0].prompt, /Never wait on `pgrep -f <pattern>`: it matches your own shell/)
+})
+
 test('a slow check that passes on its retry passes, and the report and judge say it failed once', async () => {
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: slowPlan(),

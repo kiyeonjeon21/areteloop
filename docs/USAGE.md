@@ -207,7 +207,7 @@ In the report and in `/areteloop:status`, a check the plan did not require is ma
 ## Slow checks
 
 A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when the tester measured it at a minute or more in this run.
-Builders, the simplifier and the judge do not run slow checks in full: the tester runs each one once per pass, right after the build, and the plugin refuses the command for the other roles, also when it is wrapped (`time`, `env`, `sh -c`) or followed by `; echo $?` or a pipe.
+Builders, the simplifier, the judge, the definer, the planner and the scoper do not run slow checks in full (the definer and planner get the times measured so far instead): the tester runs each one once per pass, right after the build, and the plugin refuses the command for the other roles, also when it is wrapped (`time`, `env`, `sh -c`) or followed by `; echo $?` or a pipe.
 The tester runs each check in a Bash call of its own, and the plugin times those calls: a reported duration clearly shorter than the measured one is refused, because time limits and the slow list are derived from it.
 They may still run a narrower part of one, such as one spec file or one test name, to check their own work.
 Because builders cannot run slow suites, the definer and planner never ask a builder to write a suite's results into a document: a criterion about results is met by the tester's report, and the reviewer and judge do not block a change because a document lacks those numbers.
