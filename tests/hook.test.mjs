@@ -705,3 +705,22 @@ test('builders and the simplifier may run a slow build, but not in a worktree la
     assert.match(bash('builder', BUILD, lane).hookSpecificOutput.permissionDecisionReason, /does not run the slow build "Release build" in a parallel worktree lane/)
   } finally { r.cleanup() }
 })
+
+test('the tester and judge may clone this repository into the scratch directory, and nothing else', () => {
+  // Issue #75: "works from a fresh clone" had no way to be a check.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const S = join(r.dir, '.claude', 'scratch', `areteloop-${r.runId}`)
+    mkdirSync(S, { recursive: true })
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S }))
+    for (const role of ['tester', 'judge']) {
+      for (const c of [`git clone -q . ${S}/fresh`, `git clone --no-hardlinks --depth 1 ${r.dir} ${S}/fresh`, `git clone -q . ${S}/fresh && cd ${S}/fresh && make test`, `git clone file://${r.dir} ${S}/f2`]) {
+        assert.equal(bash(role, c, r.dir), null, `${role}: ${c}`)
+      }
+      for (const c of [`git clone -q . /tmp/elsewhere`, `git clone -q . fresh`, `git clone https://github.com/o/r ${S}/x`, `git clone -q ../other ${S}/x`, `git clone --upload-pack=evil . ${S}/x`, `git clone -c core.hooksPath=x . ${S}/x`, `git clone -q .`]) {
+        assert.ok(denied(bash(role, c, r.dir)), `${role}: ${c}`)
+      }
+    }
+  } finally { r.cleanup() }
+})
