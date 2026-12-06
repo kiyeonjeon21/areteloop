@@ -344,6 +344,14 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Refusing a second copy of a command still running in the background: running a command again is often legitimate, and the hang came from the wait, not from the second copy.
 
+## Results already measured on the same commit are not measured again
+
+**Choice.** A milestone whose HEAD is the commit the previous milestone last tested uses that pass as its baseline, and runs only the project-wide checks it lacks. A simplification that changed only documentation keeps the last pass instead of running every check again. The simplifier's `filesChanged` is compared with git, not trusted.
+
+**Why.** In one 5-milestone roadmap, every baseline after the first ran checks the previous milestone's last test pass had just run on the same commit, over an hour in all, and documentation-only simplifications re-ran the whole browser suite ([#73](https://github.com/kiyeonjeon21/areteloop/issues/73)). Both cases rest on facts git can confirm: the same commit, or a diff of documentation files only.
+
+**Rejected.** A general cache keyed on the tree hash: it needs every check to depend only on the tree, which a check that reads a database, a simulator or the network does not.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

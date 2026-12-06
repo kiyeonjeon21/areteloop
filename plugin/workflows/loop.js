@@ -382,7 +382,7 @@ async function main() {
   }
 
   if (!S.baseline) {
-    S.baseline = await runTests('Baseline', 0)
+    S.baseline = await baselineOrReuse()
     const bad = unrunnable(S.baseline, ['blocked', 'usage', 'shell'])
     if (bad.length) {
       log(`${bad.length} required check(s) could not run on the unchanged code; the planner revises them`)
@@ -669,8 +669,11 @@ function acceptBuild(out, tasks) {
 }
 
 // Runs the planned checks, or only the named ones, once.
-async function testOnce(phaseTitle, it, only) {
+// `only` limits the run to those checks: a second run with longer limits, or (fresh) the checks a
+// reused baseline lacks.
+async function testOnce(phaseTitle, it, only, fresh) {
   const baseline = phaseTitle === 'Baseline'
+  const retry = !!only && !fresh
   const planned = S.plan ? S.plan.checks : []
   const checks = (baseline ? planned.filter(c => PROJECT_KINDS.includes(c.kind)) : planned)
     .filter(c => !only || only.includes(c.name))
@@ -680,7 +683,7 @@ async function testOnce(phaseTitle, it, only) {
     return { test: { headSha: S.head, checks: [], workingTreeClean: true, notes: 'no project-wide checks' }, atLimit: [] }
   }
   const prompt = [
-    only
+    retry
       ? 'Run these verification checks again on the current code: they were still running at their time limit, which is now longer. Report exactly what happened.'
       : baseline
         ? 'Run the verification checks on the unchanged code to record the baseline. Failures here are pre-existing.'
@@ -692,7 +695,7 @@ async function testOnce(phaseTitle, it, only) {
     'Run each check in a Bash call of its own, so the plugin can time it, and report how long that call ran in durationSeconds. The plugin refuses a duration shorter than it measured.',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
-  const label = only ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
+  const label = retry ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
   const out = await call('tester', phaseTitle, it, prompt, TEST, { label })
   const normalized = normalizeTest(out, checks)
   // Judged against what was known before this run: a check that used to finish well within its
@@ -710,8 +713,35 @@ async function testOnce(phaseTitle, it, only) {
 // having taken at least its limit, which doubles the limit derived from it, and it runs again on
 // the same code with no builder in between; the other checks' results stand. Only a check that used
 // to finish in under half its limit is treated as hanging, and goes to the builders as failing.
-async function runTests(phaseTitle, it) {
-  let { test, atLimit } = await testOnce(phaseTitle, it)
+// The previous milestone's last test pass ran the project-wide checks on exactly this commit (#73:
+// 15 of 15 baselines after M1 did, costing over an hour in one roadmap). Its results are this
+// baseline; only checks it did not run are run now. Any other commit gets a full baseline.
+async function baselineOrReuse() {
+  const prior = A.priorTest
+  const here = String(S.head || '')
+  const same = sha => typeof sha === 'string' && sha.length >= 7 && here.length >= 7 && (here.startsWith(sha) || sha.startsWith(here))
+  // A documentation-only simplification after that pass left the checks' results standing.
+  const sameCommit = prior && (same(prior.headSha) || same(prior.docsOnlyHead))
+  if (!sameCommit || !Array.isArray(prior.checks) || !S.plan) return runTests('Baseline', 0)
+  const wanted = S.plan.checks.filter(c => PROJECT_KINDS.includes(c.kind))
+  const reused = []
+  const missing = []
+  for (const c of wanted) {
+    const p = prior.checks.find(x => x && (x.name === c.name || sameCommand(x.command, c.command)) && (x.status === 'passed' || x.status === 'failed'))
+    if (p) reused.push({ name: c.name, command: c.command, exitCode: p.exitCode, status: p.status, failures: Array.isArray(p.failures) ? p.failures : [], errorKind: 'none', outputExcerpt: '', durationSeconds: p.durationSeconds, attempts: 1, required: c.required })
+    else missing.push(c.name)
+  }
+  if (!reused.length) return runTests('Baseline', 0)
+  log(`baseline: ${reused.length} check(s) reused from the previous milestone's last test pass on this commit${missing.length ? `; running ${missing.length} it did not run` : ''}`)
+  S.trace.push({ iteration: 0, event: 'baseline_reused', reused: reused.map(c => c.name), ran: missing })
+  S.baselineReused = reused.map(c => c.name)
+  for (const c of reused) noteDuration(c.name, c.durationSeconds, true)
+  const ran = missing.length ? await runTests('Baseline', 0, missing) : { checks: [] }
+  return { headSha: here, checks: reused.concat(ran.checks || []), workingTreeClean: ran.workingTreeClean !== false, notes: `reused from ${prior.headSha}` }
+}
+
+async function runTests(phaseTitle, it, only) {
+  let { test, atLimit } = await testOnce(phaseTitle, it, only, true)
   while (atLimit.length) {
     const capped = atLimit.filter(x => x.ranWith >= CHECK_TIMEOUT.max)
     if (capped.length) {
@@ -786,6 +816,14 @@ async function simplifyAndVerify(it) {
   if (!s.changed) return { s, ev: null }
 
   setHead(s.commitSha)
+  // A simplification that changed only documentation cannot change what the checks verify, so the
+  // last pass stands (#73); the plugin hook checked filesChanged against the commit itself.
+  if (docsOnly(s.filesChanged)) {
+    log(`simplification changed only documentation (${s.filesChanged.join(', ')}); the checks are not run again`)
+    S.trace.push({ iteration: it, event: 'simplify_docs_only', files: s.filesChanged })
+    S.docsOnlyHead = s.commitSha
+    return { s, ev: null }
+  }
   const after = await runTests('Test', it)
   const ev = evaluate(after)
   if (ev.pass) return { s, ev }
@@ -1381,6 +1419,11 @@ function measuredTimes() {
   return section('How long checks took so far (seconds)', `${intro}\n${json(known.map(([name, seconds]) => ({ name, command: commandOf(name), seconds })))}`)
 }
 
+// Documentation files no check reads: Markdown and plain text outside test and fixture directories.
+function docsOnly(files) {
+  return Array.isArray(files) && files.length > 0 && files.every(f => /\.(md|mdx|rst|txt)$/i.test(f) && !/(^|\/)(tests?|__tests__|specs?|fixtures?|e2e|snapshots?|__snapshots__)\//i.test(f))
+}
+
 function unrunnable(test, kinds) {
   return test.checks.filter(c => c.required && c.status === 'error' && kinds.includes(c.errorKind))
 }
@@ -1516,6 +1559,8 @@ function report(status, reason, detail, output) {
     // With the planned limit and the longest finished run, so later milestones give the check enough time.
     requiredChecks: S.plan ? S.plan.checks.filter(c => c.required).map(c => carriedCheck(c)) : [],
     milestone: MS ? MS.id : undefined,
+    // The last test pass, so the next milestone can reuse it as its baseline when HEAD is unchanged.
+    finalTest: MS && S.lastTest ? Object.assign(testSummary(S.lastTest), S.docsOnlyHead ? { docsOnlyHead: S.docsOnlyHead } : {}) : undefined,
     trace: S.trace,
     tokensSpent: tokensSpent(),
     withinBudget: S.withinBudget,
@@ -1539,6 +1584,7 @@ function summarize() {
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     mergedChecks: S.mergedChecks,
+    baselineReused: S.baselineReused || [],
     verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
     readOnlyChecks: S.readOnlyChecks,
     // A slow check that failed and then passed on its own: passed, but worth a look.
@@ -1636,6 +1682,7 @@ function validateArgs(a) {
     if (typeof r.clean !== 'boolean') p.push('repo.clean must be a boolean')
     if (a.mode !== 'plan' && (typeof r.runBranch !== 'string' || !SAFE_REF.test(r.runBranch))) p.push('repo.runBranch is required outside plan mode')
     if (r.baseBranch !== undefined && (typeof r.baseBranch !== 'string' || !SAFE_REF.test(r.baseBranch))) p.push('repo.baseBranch is unsafe')
+    if (a.priorTest !== undefined && (!a.priorTest || typeof a.priorTest !== 'object' || !Array.isArray(a.priorTest.checks))) p.push('priorTest must be a test summary')
     if (r.shell !== undefined && (typeof r.shell !== 'string' || !/^[a-z][a-z0-9]{0,15}$/.test(r.shell))) p.push('repo.shell must be a shell name')
     if (r.scratch !== undefined && (typeof r.scratch !== 'string' || !r.scratch.startsWith('/') || r.scratch.split('/').includes('..'))) p.push('repo.scratch must be an absolute path')
     if (r.scripts !== undefined && (!r.scripts || typeof r.scripts !== 'object' || Array.isArray(r.scripts) || !Object.values(r.scripts).every(v => typeof v === 'string'))) p.push('repo.scripts must map script names to commands')
