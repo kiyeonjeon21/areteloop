@@ -220,4 +220,6 @@ areteloop's differentiators:
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
 - Plugin workflows on the Pro plan with workflows disabled. We rely on the documented error and tell the user how to enable them.
 - `resumeFromRunId` with a plugin workflow name. areteloop's resume does not depend on it.
+- That, after a plugin update and `/reload-plugins`, a running workflow keeps its old script while the plugin's hooks run the new version. The docs say `/reload-plugins` applies changes in a running session, and the issue that led to #69 saw the workflow keep its version; the hook's side was not observed. areteloop's notice of a newer plugin (run.json and `notifyCommand`) depends on it; the status line does not, since `/areteloop:status` always runs the installed version.
+- Whether a hook's `systemMessage`, returned for an agent inside a workflow, reaches the user's conversation. Not tested; areteloop does not use it.
 - Windows and Linux. Scripts use Node.js and git only, but only macOS was tested.

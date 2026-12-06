@@ -18,7 +18,7 @@ import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, r
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, usage, sumUsage, events } from './state.mjs'
+import { finalizeRun, elapsedMs, usage, sumUsage, events, noteNewerPlugin } from './state.mjs'
 
 export { decide }
 
@@ -252,6 +252,9 @@ export function record(input) {
   // The workflow's final report: store the run's result now, so the main session needs no
   // later command (whose permission the skill no longer grants) to finish the run.
   if (agentType === 'areteloop:recorder' && stamp.phase === 'report' && output.report) finalizeRun(root, stamp.runId, output.report)
+  // After /reload-plugins this hook runs the newly installed version while the workflow keeps its
+  // old script (#69): the first step recorded after an update notes it in run.json and notifies.
+  else noteNewerPlugin(root, stamp.runId)
   return true
 }
 

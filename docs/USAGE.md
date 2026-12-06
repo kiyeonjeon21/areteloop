@@ -290,6 +290,7 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 ```
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
+It also runs once, with `ARETELOOP_REASON=newer_plugin_installed`, when a newer areteloop is installed while a run works: the run keeps the version it started with until it is stopped and resumed, and `/areteloop:status` says so while it runs.
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
 For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
 
