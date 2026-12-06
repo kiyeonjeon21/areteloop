@@ -20,6 +20,7 @@ How to work:
 - Write acceptance criteria that are observable and checkable by someone who did not write the code.
   Name how each one is verified: a command, a test name, or an observable behavior.
 - Every criterion must be checkable by a read-only judge who reads the code and runs the project's commands without modifying any file.
+- Builders cannot run slow test suites in full (the tester runs them once per pass), so never ask for a suite's results to be written into a file or report: results are the verification evidence. Phrase such a criterion as the check passing ("`make test` passes"), not as a document listing counts "from a real run". A criterion that the project works "from a fresh clone" is a check too: the tester clones the repository into the run's scratch directory and runs the commands there.
 - Prefer a few criteria that capture what the user asked for over many that restate implementation details.
 - Mark a criterion `required: false` only when it is a nice-to-have the user did not ask for.
 - Keep scope to what was asked. Put tempting extras in `nonGoals`.

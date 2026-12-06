@@ -453,6 +453,7 @@ function checkGit(args, ctx) {
 
   if (ctx.readOnly) {
     if (GIT_READ.has(sub)) return ''
+    if (sub === 'clone' && cloneIntoScratch(rest, ctx)) return ''
     if (sub === 'branch' && rest.every(x => x.startsWith('-') || x === 'HEAD')) return ''
     if (sub === 'config' || sub === 'remote' || (sub === 'worktree' && rest[0] === 'list')) return ''
     return `the ${ctx.role} is read-only and cannot run git ${sub}`
@@ -648,6 +649,26 @@ function writesOnlyScratch(prog, args, ctx) {
   if (!paths.length) return false
   const written = ['cp', 'install', 'rsync'].includes(prog) ? paths.slice(-1) : paths
   return written.every(p => inScratch(p, ctx))
+}
+
+// A read-only role may clone this repository into the run's scratch directory, so "works from a
+// fresh clone" can be a check the tester runs (#75): a local source only, and only options that read.
+function cloneIntoScratch(rest, ctx) {
+  const SAFE = new Set(['-q', '--quiet', '--no-hardlinks', '--local', '-l', '--no-local', '--single-branch', '--no-tags', '--shared', '-s'])
+  const VALUED = new Set(['--depth', '--branch', '-b'])
+  const args = []
+  for (let i = 0; i < rest.length; i++) {
+    const x = rest[i]
+    if (SAFE.has(x)) continue
+    if (VALUED.has(x)) { if (rest[i + 1] === undefined || rest[i + 1].startsWith('-')) return false; i++; continue }
+    if (/^--(depth|branch)=/.test(x)) continue
+    if (x.startsWith('-')) return false
+    args.push(x)
+  }
+  if (args.length !== 2) return false
+  const root = mainRoot(ctx.cwd)
+  const source = resolvePath(ctx.cwd, args[0].replace(/^file:\/\//, ''))
+  return !!root && (source === root || source === resolvePath(root)) && inScratch(args[1], ctx)
 }
 
 function touchesState(p) {
