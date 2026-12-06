@@ -705,3 +705,46 @@ test('builders and the simplifier may run a slow build, but not in a worktree la
     assert.match(bash('builder', BUILD, lane).hookSpecificOutput.permissionDecisionReason, /does not run the slow build "Release build" in a parallel worktree lane/)
   } finally { r.cleanup() }
 })
+
+test('a reviewer or judge that left the tree changed after a clean test pass is refused until it undoes it', () => {
+  // Issue #72: a judge's command rewrote two tracked pictures after its PASS, and ship failed.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const S = join(r.dir, '.claude', 'scratch', `areteloop-${r.runId}`)
+    mkdirSync(S, { recursive: true })
+    appendFileSync(join(r.dir, '.git', 'info', 'exclude'), '.claude/scratch/\n')
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S }))
+    mkdirSync(join(r.dir, 'public'))
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'original')
+    sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'pictures'])
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { checks: [], workingTreeClean: true } }) + '\n')
+    const so = role => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'judge', iteration: 1 }, verdict: 'PASS' }, cwd: r.dir })
+    assert.equal(so('judge'), null, 'clean tree')
+    // The judge's command rewrote a tracked file and left a new one.
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'reshot')
+    writeFileSync(join(r.dir, 'public', 'og-night.jpg'), 'new')
+    for (const role of ['judge', 'reviewer']) {
+      const reason = so(role).hookSpecificOutput.permissionDecisionReason
+      assert.match(reason, /M public\/og\.jpg/)
+      assert.match(reason, /\?\? public\/og-night\.jpg/)
+    }
+    // It may undo exactly that, and nothing more.
+    assert.equal(bash('judge', 'git restore -- public/og.jpg', r.dir), null)
+    assert.equal(bash('judge', 'git checkout -- public/og.jpg', r.dir), null)
+    assert.ok(denied(bash('judge', 'git restore -- README.md', r.dir)), 'an unchanged file')
+    assert.ok(denied(bash('judge', 'git restore -- .', r.dir)), 'in bulk')
+    assert.ok(denied(bash('judge', "git restore -- 'public/*'", r.dir)), 'a pattern')
+    assert.ok(denied(bash('judge', 'git restore --source=HEAD~1 -- public/og.jpg', r.dir)), 'from another commit')
+    assert.equal(bash('judge', `mv public/og-night.jpg ${S}/`, r.dir), null)
+    assert.ok(denied(bash('judge', `mv README.md ${S}/`, r.dir)), 'a tracked file')
+    assert.ok(denied(bash('judge', 'mv public/og-night.jpg /tmp/', r.dir)), 'out of the project')
+    sh(r.dir, 'git', ['restore', '--', 'public/og.jpg'])
+    sh(r.dir, 'mv', ['public/og-night.jpg', `${S}/`])
+    assert.equal(so('judge'), null, 'undone')
+    // When the tester already reported a dirty tree, the gate handles it; no refusal here.
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'dirty')
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { checks: [], workingTreeClean: false } }) + '\n')
+    assert.equal(so('judge'), null)
+  } finally { r.cleanup() }
+})
