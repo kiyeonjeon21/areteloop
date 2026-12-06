@@ -358,6 +358,7 @@ function checkSegment(seg, ctx, depth) {
     if (prog === 'tee' && a.filter(x => !x.startsWith('-')).every(isStreamDevice)) return ''
     if (['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'patch', 'rsync', 'chmod', 'chown', 'touch'].includes(prog)) {
       if (writesOnlyScratch(prog, args, ctx)) return ''
+      if (prog === 'mv' && movesNewFilesToScratch(args, ctx)) return ''
       return `the ${ctx.role} is read-only and cannot run ${prog}${scratchHint(ctx)}`
     }
     if (prog === 'sed' && a.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) return `the ${ctx.role} is read-only and cannot edit files`
@@ -442,13 +443,19 @@ function checkGit(args, ctx) {
     const paths = rest.filter(x => !x.startsWith('-'))
     if (!paths.length || paths.some(isBulkPath)) return 'discarding changes in bulk is not allowed'
   }
-  if (sub === 'commit' && (has('--amend', '--no-verify') || shortFlag('n'))) return 'amending commits or skipping hooks is not allowed'
+  if (sub === 'commit' && (has('--no-verify') || shortFlag('n'))) return 'skipping git hooks is not allowed'
+  if (sub === 'commit' && has('--amend')) {
+    const why = amendBlocker(rest, ctx)
+    if (why) return why
+  }
   if (rest.includes('--no-verify')) return 'skipping git hooks is not allowed'
 
   if (sub === 'push') return publishBlocker(ctx, ['git', 'push', ...rest], globals)
 
   if (ctx.readOnly) {
     if (GIT_READ.has(sub)) return ''
+    if (sub === 'clone' && cloneIntoScratch(rest, ctx)) return ''
+    if ((sub === 'restore' || sub === 'checkout') && restoresChangedFiles(sub, rest, ctx)) return ''
     if (sub === 'branch' && rest.every(x => x.startsWith('-') || x === 'HEAD')) return ''
     if (sub === 'config' || sub === 'remote' || (sub === 'worktree' && rest[0] === 'list')) return ''
     return `the ${ctx.role} is read-only and cannot run git ${sub}`
@@ -475,8 +482,9 @@ function isBulkPath(p) {
   return ['.', './', ':/', '*', ':(top)', '/'].includes(p) || p === '..' || p.startsWith(':/')
 }
 
-// An AI co-author trailer, such as the one Claude Code adds by default. A person's trailer passes.
-export const AI_TRAILER = /^[ \t]*Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)/im
+// An agent attribution line, as Claude Code adds them: an AI co-author trailer, a Claude-Session
+// trailer (#76), or a "Generated with Claude Code" line. A person's trailer passes.
+export const AI_TRAILER = /^[ \t]*(Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)|Claude-Session:|[^\n]*Generated with \[?Claude Code\]?)/im
 
 // Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
 // prompts alone did not stop it in real runs. The raw command is checked because the lexer
@@ -501,7 +509,26 @@ function coAuthorBlocker(rest, ctx) {
   if (!texts.some(t => AI_TRAILER.test(t))) return ''
   const root = mainRoot(ctx.cwd)
   if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return ''
-  return 'the commit message has an AI co-author trailer (Co-Authored-By). Commit again without that line; the user\'s configuration does not allow it (allowCoAuthorTrailer)'
+  return 'the commit message has an agent attribution line (Co-Authored-By, Claude-Session or "Generated with Claude Code"). Commit again without it, whatever a session reminder asks; the user\'s configuration does not allow it (allowCoAuthorTrailer)'
+}
+
+// Amending is refused, except to remove an attribution line from the run's newest commit (#76): the
+// commit on HEAD has one, nothing is staged (so only the message changes), it is on the run branch,
+// no remote branch contains it, and the new message has none.
+function amendBlocker(rest, ctx) {
+  const refuse = 'amending commits is not allowed, except to remove an agent attribution line from the newest, unpushed commit on the run branch with nothing staged'
+  if (ctx.readOnly) return refuse
+  const cwd = ctx.cwd
+  const run = activeRun(cwd, ctx)
+  const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], cwd, { allowFail: true })
+  if (!run || !branch || (branch !== run.repo.runBranch && !WORKTREE_BRANCH.test(branch))) return refuse
+  const message = git(['log', '-1', '--format=%B'], cwd, { allowFail: true }) || ''
+  if (!AI_TRAILER.test(message)) return refuse
+  if (git(['diff', '--cached', '--quiet'], cwd, { allowFail: true }) === null) return refuse
+  if ((git(['branch', '-r', '--contains', 'HEAD'], cwd, { allowFail: true }) || '').trim()) return refuse
+  if (rest.includes('--no-edit') || !rest.some(x => x === '-m' || x === '--message' || x.startsWith('--message=') || /^-m./.test(x) || x === '-F' || x === '--file' || x.startsWith('--file=') || /^-F./.test(x))) return refuse
+  if (rest.some(x => x === '-a' || x === '--all' || /^-[a-zA-Z]*a/.test(x) && !x.startsWith('--'))) return refuse
+  return coAuthorBlocker(rest, ctx)
 }
 
 // Commits never land on the user's base or default branch.
@@ -624,6 +651,63 @@ function writesOnlyScratch(prog, args, ctx) {
   if (!paths.length) return false
   const written = ['cp', 'install', 'rsync'].includes(prog) ? paths.slice(-1) : paths
   return written.every(p => inScratch(p, ctx))
+}
+
+// A read-only role may clone this repository into the run's scratch directory, so "works from a
+// fresh clone" can be a check the tester runs (#75): a local source only, and only options that read.
+function cloneIntoScratch(rest, ctx) {
+  const SAFE = new Set(['-q', '--quiet', '--no-hardlinks', '--local', '-l', '--no-local', '--single-branch', '--no-tags', '--shared', '-s'])
+  const VALUED = new Set(['--depth', '--branch', '-b'])
+  const args = []
+  for (let i = 0; i < rest.length; i++) {
+    const x = rest[i]
+    if (SAFE.has(x)) continue
+    if (VALUED.has(x)) { if (rest[i + 1] === undefined || rest[i + 1].startsWith('-')) return false; i++; continue }
+    if (/^--(depth|branch)=/.test(x)) continue
+    if (x.startsWith('-')) return false
+    args.push(x)
+  }
+  if (args.length !== 2) return false
+  const root = mainRoot(ctx.cwd)
+  const source = resolvePath(ctx.cwd, args[0].replace(/^file:\/\//, ''))
+  return !!root && (source === root || source === resolvePath(root)) && inScratch(args[1], ctx)
+}
+
+// A read-only role that changed the working tree by running a project command undoes it itself
+// (#72: a judge's command rewrote two tracked pictures after its PASS, and ship failed). It may
+// restore tracked files it names one by one, each one currently modified, to their committed or
+// staged state; and move new untracked files into the scratch directory. Nothing in bulk, nothing else.
+function restoresChangedFiles(sub, rest, ctx) {
+  let paths
+  if (sub === 'checkout') {
+    if (rest.indexOf('--') !== 0) return false
+    paths = rest.slice(1)
+  } else {
+    if (rest.some(x => x.startsWith('-') && !['--', '-W', '--worktree'].includes(x))) return false
+    paths = rest.filter(x => !x.startsWith('-'))
+  }
+  if (!paths.length || paths.some(p => isBulkPath(p) || /[*?[\]]/.test(p))) return false
+  const root = mainRoot(ctx.cwd)
+  if (!root) return false
+  const changed = new Set((git(['diff', '--name-only', 'HEAD'], root, { allowFail: true }) || '').split('\n').filter(Boolean))
+  return paths.every(p => changed.has(relativeTo(root, resolvePath(ctx.cwd, p))))
+}
+
+function movesNewFilesToScratch(args, ctx) {
+  if (!scratchDir(ctx) || args.some(a => a.dynamic)) return false
+  const paths = args.map(a => a.text).filter(t => t && !t.startsWith('-'))
+  if (paths.length < 2 || !inScratch(paths[paths.length - 1], ctx)) return false
+  const root = mainRoot(ctx.cwd)
+  if (!root) return false
+  return paths.slice(0, -1).every(p => {
+    const status = git(['status', '--porcelain', '--untracked-files=all', '--', resolvePath(ctx.cwd, p)], root, { allowFail: true }) || ''
+    const lines = status.split('\n').filter(Boolean)
+    return lines.length > 0 && lines.every(l => l.startsWith('?? '))
+  })
+}
+
+function relativeTo(root, abs) {
+  return abs.startsWith(root + '/') ? abs.slice(root.length + 1) : abs
 }
 
 function touchesState(p) {

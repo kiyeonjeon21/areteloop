@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming } from '../plugin/scripts/hook.mjs'
+import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming, screenAttribution } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs, stop } from '../plugin/scripts/state.mjs'
 import { redact } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -119,7 +119,7 @@ test('agent commits with an AI co-author trailer are denied unless the configura
     for (const c of withTrailer) for (const role of ['builder', 'simplifier']) {
       const d = bash(role, c, r.dir)
       assert.ok(denied(d), `${role}: ${c}`)
-      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without that line/)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /Commit again without it/)
     }
     // Ordinary commits, a person's trailer, and a message that only mentions the word pass.
     for (const c of ['git commit -m "feat: x"', 'git commit -m "feat: x" -m "Co-Authored-By: Ada Lovelace <ada@example.com>"', 'git commit -m "docs: explain how Co-Authored-By: Claude lines are handled"']) {
@@ -128,6 +128,63 @@ test('agent commits with an AI co-author trailer are denied unless the configura
     mkdirSync(join(r.dir, '.claude'))
     writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ allowCoAuthorTrailer: true }))
     for (const c of withTrailer) assert.equal(bash('builder', c, r.dir), null, `allowed: ${c}`)
+  } finally { r.cleanup() }
+})
+
+test('Claude-Session and "Generated with Claude Code" lines are refused like an AI co-author trailer', () => {
+  // Issue #76: four simplifier commits ended with a Claude-Session trailer.
+  const r = repoWithRun({ verdict: null })
+  try {
+    for (const c of [
+      'git commit -m "refactor: x" -m "Claude-Session: https://claude.ai/code/session_abc"',
+      "git commit -F - <<'EOF'\nrefactor: x\n\nClaude-Session: https://claude.ai/code/session_abc\nEOF",
+      'git commit -m "feat: x" -m "🤖 Generated with [Claude Code](https://claude.com/claude-code)"',
+      'git commit -m "feat: x" -m "Generated with Claude Code"',
+    ]) {
+      const d = bash('simplifier', c, r.dir)
+      assert.ok(denied(d), c)
+      assert.match(d.hookSpecificOutput.permissionDecisionReason, /agent attribution line/)
+    }
+    assert.equal(bash('builder', 'git commit -m "docs: say that sessions are linked in the PR, not in commits"', r.dir), null)
+  } finally { r.cleanup() }
+})
+
+test('a builder may amend only to remove an attribution line from the newest unpushed commit, with nothing staged', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    const commit = msg => { writeFileSync(join(r.dir, `f${Math.random()}.txt`), 'x'); sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', msg]) }
+    const amend = 'git commit --amend -m "feat: x"'
+    commit('feat: x')
+    assert.ok(denied(bash('builder', amend, r.dir)), 'no attribution line to remove')
+    commit('feat: x\n\nClaude-Session: https://claude.ai/code/session_abc')
+    assert.equal(bash('builder', amend, r.dir), null, 'removes the line')
+    assert.equal(bash('builder', "git commit --amend -F - <<'EOF'\nfeat: x\nEOF", r.dir), null)
+    assert.ok(denied(bash('builder', 'git commit --amend -m "feat: x" -m "Claude-Session: y"', r.dir)), 'keeps a line')
+    assert.ok(denied(bash('builder', 'git commit --amend --no-edit', r.dir)), 'message unchanged')
+    assert.ok(denied(bash('builder', 'git commit --amend -am "feat: x"', r.dir)), 'would stage changes')
+    assert.ok(denied(bash('builder', 'git commit --amend -a -m "feat: x"', r.dir)), 'would stage changes (-a)')
+    assert.ok(denied(bash('builder', 'git commit --amend --all -m "feat: x"', r.dir)), 'would stage changes (--all)')
+    assert.ok(denied(bash('reviewer', amend, r.dir)), 'read-only role')
+    writeFileSync(join(r.dir, 'staged.txt'), 'y'); sh(r.dir, 'git', ['add', 'staged.txt'])
+    assert.ok(denied(bash('builder', amend, r.dir)), 'something staged')
+    sh(r.dir, 'git', ['reset', '-q', 'staged.txt'])
+    // Pushed: a remote branch contains HEAD.
+    sh(r.dir, 'git', ['update-ref', 'refs/remotes/origin/x', 'HEAD'])
+    assert.ok(denied(bash('builder', amend, r.dir)), 'already pushed')
+  } finally { r.cleanup() }
+})
+
+test('a builder or simplifier output is refused while the newest commit has an attribution line', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    writeFileSync(join(r.dir, 'a.txt'), 'a'); sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'feat: a\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'])
+    const head = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    const so = (role, out) => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'build', iteration: 1 }, ...out }, cwd: r.dir })
+    assert.match(so('builder', { headSha: head }).hookSpecificOutput.permissionDecisionReason, /has an agent attribution line[\s\S]*git commit --amend -m/)
+    assert.match(so('simplifier', { commitSha: head }).hookSpecificOutput.permissionDecisionReason, /agent attribution line/)
+    sh(r.dir, 'git', ['commit', '-q', '--amend', '-m', 'feat: a'])
+    assert.equal(so('builder', { headSha: sh(r.dir, 'git', ['rev-parse', 'HEAD']) }), null)
+    assert.equal(screenAttribution(r.dir), null)
   } finally { r.cleanup() }
 })
 
@@ -703,5 +760,67 @@ test('builders and the simplifier may run a slow build, but not in a worktree la
     mkdirSync(lane, { recursive: true })
     sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'worktree-wf_abc-1', lane])
     assert.match(bash('builder', BUILD, lane).hookSpecificOutput.permissionDecisionReason, /does not run the slow build "Release build" in a parallel worktree lane/)
+  } finally { r.cleanup() }
+})
+
+test('the tester and judge may clone this repository into the scratch directory, and nothing else', () => {
+  // Issue #75: "works from a fresh clone" had no way to be a check.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const S = join(r.dir, '.claude', 'scratch', `areteloop-${r.runId}`)
+    mkdirSync(S, { recursive: true })
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S }))
+    for (const role of ['tester', 'judge']) {
+      for (const c of [`git clone -q . ${S}/fresh`, `git clone --no-hardlinks --depth 1 ${r.dir} ${S}/fresh`, `git clone -q . ${S}/fresh && cd ${S}/fresh && make test`, `git clone file://${r.dir} ${S}/f2`]) {
+        assert.equal(bash(role, c, r.dir), null, `${role}: ${c}`)
+      }
+      for (const c of [`git clone -q . /tmp/elsewhere`, `git clone -q . fresh`, `git clone https://github.com/o/r ${S}/x`, `git clone -q ../other ${S}/x`, `git clone --upload-pack=evil . ${S}/x`, `git clone -c core.hooksPath=x . ${S}/x`, `git clone -q .`]) {
+        assert.ok(denied(bash(role, c, r.dir)), `${role}: ${c}`)
+      }
+    }
+  } finally { r.cleanup() }
+})
+
+test('a reviewer or judge that left the tree changed after a clean test pass is refused until it undoes it', () => {
+  // Issue #72: a judge's command rewrote two tracked pictures after its PASS, and ship failed.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const S = join(r.dir, '.claude', 'scratch', `areteloop-${r.runId}`)
+    mkdirSync(S, { recursive: true })
+    appendFileSync(join(r.dir, '.git', 'info', 'exclude'), '.claude/scratch/\n')
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S }))
+    mkdirSync(join(r.dir, 'public'))
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'original')
+    sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'pictures'])
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { checks: [], workingTreeClean: true } }) + '\n')
+    const so = role => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'judge', iteration: 1 }, verdict: 'PASS' }, cwd: r.dir })
+    assert.equal(so('judge'), null, 'clean tree')
+    // The judge's command rewrote a tracked file and left a new one.
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'reshot')
+    writeFileSync(join(r.dir, 'public', 'og-night.jpg'), 'new')
+    for (const role of ['judge', 'reviewer']) {
+      const reason = so(role).hookSpecificOutput.permissionDecisionReason
+      assert.match(reason, /M public\/og\.jpg/)
+      assert.match(reason, /\?\? public\/og-night\.jpg/)
+    }
+    // It may undo exactly that, and nothing more.
+    assert.equal(bash('judge', 'git restore -- public/og.jpg', r.dir), null)
+    assert.equal(bash('judge', 'git checkout -- public/og.jpg', r.dir), null)
+    assert.ok(denied(bash('judge', 'git restore -- README.md', r.dir)), 'an unchanged file')
+    assert.ok(denied(bash('judge', 'git restore -- .', r.dir)), 'in bulk')
+    assert.ok(denied(bash('judge', "git restore -- 'public/*'", r.dir)), 'a pattern')
+    assert.ok(denied(bash('judge', 'git restore --source=HEAD~1 -- public/og.jpg', r.dir)), 'from another commit')
+    assert.equal(bash('judge', `mv public/og-night.jpg ${S}/`, r.dir), null)
+    assert.ok(denied(bash('judge', `mv README.md ${S}/`, r.dir)), 'a tracked file')
+    assert.ok(denied(bash('judge', 'mv public/og-night.jpg /tmp/', r.dir)), 'out of the project')
+    sh(r.dir, 'git', ['restore', '--', 'public/og.jpg'])
+    sh(r.dir, 'mv', ['public/og-night.jpg', `${S}/`])
+    assert.equal(so('judge'), null, 'undone')
+    // When the tester already reported a dirty tree, the gate handles it; no refusal here.
+    writeFileSync(join(r.dir, 'public', 'og.jpg'), 'dirty')
+    appendFileSync(r.events, JSON.stringify({ role: 'tester', phase: 'test', output: { checks: [], workingTreeClean: false } }) + '\n')
+    assert.equal(so('judge'), null)
   } finally { r.cleanup() }
 })
