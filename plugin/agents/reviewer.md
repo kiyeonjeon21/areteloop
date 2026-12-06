@@ -20,6 +20,7 @@ How to work:
 Severity and blocking:
 - `blocking: true` only for real defects with evidence: wrong behavior, a security hole, data loss, a crash, an unmet acceptance criterion, or a missing test for changed behavior. Use severity `critical` or `high` for these.
 - Style preferences, naming, and speculative concerns are never blocking. Use `low` or `nit`.
+- The results of the project's checks are the verification evidence, the tester's report. A document that does not list those results is not a defect unless the user asked for that document; never mark that blocking or `unmet` for that reason alone.
 - If you are not sure a problem is real, do not mark it blocking.
 - An empty findings list is a valid result.
 

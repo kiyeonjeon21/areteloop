@@ -175,6 +175,8 @@ The existing confirmations stay: the default permission mode asks before using t
 History is never rewritten in a run, so the message has to be right when the commit is made, which only a check in code can ensure.
 Blocking by default matches what a user who never configured anything gets from areteloop's own rules; a user who wants the trailer can allow it in one line.
 A person's co-author trailer and a message that merely mentions the word are not affected.
+The same applies to a `Claude-Session:` trailer and a "Generated with Claude Code" line (#76): in a 12-milestone roadmap four simplifier commits carried `Claude-Session:` after the session was told to add it to every commit, and the branch had to be rewritten.
+A commit that gets through anyway is caught when its builder or simplifier reports, and the agent removes the line by amending that newest, unpushed commit with nothing staged; that is the only amend the guard allows, because it changes the message and nothing else before anyone has the commit.
 
 ## Read-only roles leave the tree as the tester found it
 
@@ -256,6 +258,7 @@ A guard on every variant of a slow command: a narrower run (one spec file) is ex
 A slow build is not a suite (#64). In a real iOS roadmap the planner made the Release build a slow check, the guard refused it to builders, and in both milestones the builder wrote the screen and its Maestro flow without ever seeing the app it changed, reporting `partial`; mistakes would surface only an iteration later.
 So builders and the simplifier may run a check of kind `build`, once before they finish; the judge still looks at what the tester built and installed. A command counts as a build when any plan in the run called it one: the same planner labelled the same build `build` in M1 and `e2e` in M2.
 Not in parallel worktree lanes: they share one device, and a fresh worktree has no generated native project, so each build would be a full one.
+The rule reached a milestone from the definer's side too (#75): its criteria asked for documents listing test counts "from an actual `make test` run" and a fresh-clone run, which only a builder could write and which the guard refused to builders; the milestone failed twice with every check green. Now the definer, planner and scoper are told that results are the tester's evidence, the reviewer and judge do not block a change for a document without them, and a fresh-clone run is a check the tester runs in the scratch directory.
 Rejected: a `builderMayRun` field set by the planner, which would depend on the same inconsistent labelling; and the latest plan's label only, which would refuse the build again in the next milestone.
 
 ## A check that runs past its time limit runs again with a longer one

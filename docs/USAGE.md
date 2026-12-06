@@ -209,6 +209,8 @@ A check is slow when the plan marks it `slow`, when its kind is `e2e`, or when t
 Builders, the simplifier and the judge do not run slow checks in full: the tester runs each one once per pass, right after the build, and the plugin refuses the command for the other roles, also when it is wrapped (`time`, `env`, `sh -c`) or followed by `; echo $?` or a pipe.
 The tester runs each check in a Bash call of its own, and the plugin times those calls: a reported duration clearly shorter than the measured one is refused, because time limits and the slow list are derived from it.
 They may still run a narrower part of one, such as one spec file or one test name, to check their own work.
+Because builders cannot run slow suites, the definer and planner never ask a builder to write a suite's results into a document: a criterion about results is met by the tester's report, and the reviewer and judge do not block a change because a document lacks those numbers.
+To check that the project works from a fresh clone, a check can clone the repository into the run's scratch directory and run there (`git clone -q . <scratch>/fresh && cd <scratch>/fresh && make test`); the tester and judge may clone this repository into the scratch directory, and nowhere else.
 A slow build is the exception: a check of kind `build` (a native or release build that installs the app) is how a builder sees the app it is changing, so builders and the simplifier may run it, once before they finish; the judge may not, and neither may a builder in a parallel worktree lane, because lanes share one device.
 A command counts as a build when any plan in the run called it one, because planners have labelled the same build `build` in one milestone and `e2e` in the next.
 When a slow check fails, the tester runs it once more on its own; if it then passes, it counts as passed, and the report lists it as flaky so you can look at it.
@@ -290,7 +292,7 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
 For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
 
-`allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
+`allowCoAuthorTrailer` (default `false`): agents' commits may not carry agent attribution: an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`, a `Claude-Session:` trailer, or a "Generated with Claude Code" line. The guard refuses such a commit and the agent commits again without it; if one gets through, the builder's or simplifier's report is refused until it removes the line by amending that newest, unpushed commit, the one amend areteloop allows.
 Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
 Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for scoper, tester and shipper.

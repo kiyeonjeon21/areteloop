@@ -1130,6 +1130,8 @@ test('builders run fast checks and leave slow suites to the tester: planned slow
   // world was planned as a normal test but took 95 s at baseline.
   for (const n of ['world', 'e2e', 'integration']) assert.match(slow, new RegExp(`"${n}"`))
   assert.match(slow, /run only the part that covers what you changed/)
+  // Issue #75: a task that asks for a slow suite's results is no reason to report partial.
+  assert.match(slow, /write down how to run it, not a result: the tester's report is the record/)
   assert.match(builder, /## Notes from the planner on the code you will change\nHandlers live in src\/routes/)
   // The tester reports durations, and retries a failing slow check once on its own.
   const test1 = calls.find(c => c.label === 'test #1').prompt
