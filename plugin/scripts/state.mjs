@@ -537,6 +537,11 @@ function roadmapResume(run, evs) {
     passedMilestones: passed.map(m => ({ id: m.id })),
     carriedChecks: carried,
   })
+  // The last passed milestone's last test pass, so the next milestone's baseline can reuse it when
+  // HEAD has not moved since (#73).
+  const lastPassed = passed[passed.length - 1]
+  const lastTest = lastPassed && [...evs].reverse().find(e => e.role === 'tester' && e.milestone === lastPassed.id && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
+  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
   const next = roadmap.milestones.find(m => !passedIds.has(m.id))
   // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
   // hand over the last milestone's specification and plan, so the gate can run again before ship.
