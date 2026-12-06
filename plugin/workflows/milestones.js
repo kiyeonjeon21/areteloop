@@ -175,16 +175,27 @@ async function main() {
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
     const rest = ms.length - i - 1
-    // A person looks at what a checkpoint milestone produced before the rest is built, even with
-    // --auto: when tests cannot judge the output, building on an unusable one wastes the run (issue #32).
-    if (m.checkpoint && m.checkpoint.needed && rest) {
+    // A person looks at what a checkpoint milestone produced before the rest is built, or before it
+    // ships when it is the last one, even with --auto: when tests cannot judge the output, building on
+    // or shipping an unusable one wastes the run (issues #32, #71).
+    if (m.checkpoint && m.checkpoint.needed) {
       S.checkpoint = m
-      return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. Before the remaining ${rest} milestone(s) are built, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
+      const before = rest ? `Before the remaining ${rest} milestone(s) are built` : 'Before it ships'
+      return report('stopped', 'needs_review', `Milestone ${m.id} passed its quality gate. ${before}, look at what it produced: ${m.checkpoint.showUser} ${m.checkpoint.question}`.trim())
     }
     // The user chose where this attempt ends: --until, or /areteloop:stop --after-milestone (issue #47).
     if (rest && (A.until === m.id || stopRequested)) {
       return report('stopped', 'stopped_after_milestone', `Milestone ${m.id} passed its quality gate, and the roadmap stopped there as you asked. ${rest} milestone(s) are left; /areteloop:resume builds them.`)
     }
+  }
+  // Every milestone passed in an earlier attempt, and the last one stopped at its checkpoint before
+  // shipping (#71): ship now, behind the gate again at HEAD (test, review, judge), never without it.
+  if (!S.last && A.finalMilestone && ms.every(m => S.passed.has(m.id))) {
+    const m = ms.find(x => x.id === A.finalMilestone.id) || ms[ms.length - 1]
+    log(`every milestone has passed; verifying ${m.id} again at HEAD and shipping`)
+    S.last = await shipFinal(m, ms.indexOf(m), ms.length)
+    if (!S.last) throw halt('milestone_failed', `Milestone ${m.id} could not be verified again before shipping.`)
+    return report(S.last.status, S.last.terminationReason, S.last.detail)
   }
   const last = S.last
   if (!last) return report('ready', 'quality_gate_passed', 'Every milestone had already passed.')
@@ -214,6 +225,29 @@ async function makeRoadmap(previous) {
   return r
 }
 
+async function shipFinal(m, index, total) {
+  const f = A.finalMilestone
+  const childArgs = {
+    runId: RUN,
+    mode: MODE,
+    phase: 'ship',
+    requirement: milestoneRequirement(m),
+    clarifications: A.clarifications || undefined,
+    limits: childLimits(),
+    models: A.models || {},
+    repo: Object.assign({}, REPO, { headSha: S.head }),
+    milestone: { id: m.id, title: m.title, index, total, last: true },
+    carriedChecks: S.carriedChecks,
+    completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id) && x.id !== m.id).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
+  }
+  for (const k of ['spec', 'plan', 'baseline']) if (f[k] !== undefined) childArgs[k] = f[k]
+  try {
+    return await workflow(`${PLUGIN}:loop`, childArgs)
+  } catch (e) {
+    throw halt('milestone_failed', `Milestone ${m.id} could not be shipped: ${String((e && e.message) || e)}`)
+  }
+}
+
 async function runMilestone(m, index, total) {
   const resume = A.resumeMilestone && A.resumeMilestone.id === m.id ? A.resumeMilestone : null
   const childArgs = {
@@ -225,7 +259,8 @@ async function runMilestone(m, index, total) {
     limits: childLimits(),
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
-    milestone: { id: m.id, title: m.title, index, total, last: index === total - 1 },
+    // A last milestone with a checkpoint does not ship yet: a person looks first (#71).
+    milestone: { id: m.id, title: m.title, index, total, last: index === total - 1 && !(m.checkpoint && m.checkpoint.needed) },
     carriedChecks: S.carriedChecks,
     completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id)).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
   }
@@ -523,6 +558,7 @@ function validateArgs(a) {
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.afterCheckpoint !== undefined && typeof a.afterCheckpoint !== 'boolean') p.push('afterCheckpoint must be true or false')
+  if (a.finalMilestone !== undefined && (!a.finalMilestone || typeof a.finalMilestone.id !== 'string' || !SAFE_ID.test(a.finalMilestone.id))) p.push('finalMilestone must name a milestone')
   if (a.until !== undefined && (typeof a.until !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/.test(a.until))) p.push('until must be a milestone id')
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')

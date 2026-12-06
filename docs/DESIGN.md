@@ -175,6 +175,16 @@ The existing confirmations stay: the default permission mode asks before using t
 History is never rewritten in a run, so the message has to be right when the commit is made, which only a check in code can ensure.
 Blocking by default matches what a user who never configured anything gets from areteloop's own rules; a user who wants the trailer can allow it in one line.
 A person's co-author trailer and a message that merely mentions the word are not affected.
+The same applies to a `Claude-Session:` trailer and a "Generated with Claude Code" line (#76): in a 12-milestone roadmap four simplifier commits carried `Claude-Session:` after the session was told to add it to every commit, and the branch had to be rewritten.
+A commit that gets through anyway is caught when its builder or simplifier reports, and the agent removes the line by amending that newest, unpushed commit with nothing staged; that is the only amend the guard allows, because it changes the message and nothing else before anyone has the commit.
+
+## Read-only roles leave the tree as the tester found it
+
+**Choice.** After a test pass that found the tree clean, the hook refuses a reviewer's or judge's report while `git status` shows changes, and lists them. The agent undoes exactly what its command wrote: the guard lets a read-only role restore files that are currently modified, named one by one, and move new untracked files into the scratch directory, and nothing else. The judge and reviewer are told to give every tool its output directory.
+
+**Why.** A judge ran the project's picture tool to check that it reshoots eight pictures; a second run without its output argument wrote into `public/`, the judge killed it and still returned PASS, and the roadmap ended with `ship_failed` after every gate had passed ([#72](https://github.com/kiyeonjeon21/areteloop/issues/72)).
+
+**Rejected.** Restoring the files automatically in the hook: the change might be the user's own edit made at the same moment, and the agent that ran the command knows what it wrote. Refusing every command that might write: the judge has to run the product to look at it.
 
 ## A check that cannot run is not a failing check
 
@@ -248,6 +258,7 @@ A guard on every variant of a slow command: a narrower run (one spec file) is ex
 A slow build is not a suite (#64). In a real iOS roadmap the planner made the Release build a slow check, the guard refused it to builders, and in both milestones the builder wrote the screen and its Maestro flow without ever seeing the app it changed, reporting `partial`; mistakes would surface only an iteration later.
 So builders and the simplifier may run a check of kind `build`, once before they finish; the judge still looks at what the tester built and installed. A command counts as a build when any plan in the run called it one: the same planner labelled the same build `build` in M1 and `e2e` in M2.
 Not in parallel worktree lanes: they share one device, and a fresh worktree has no generated native project, so each build would be a full one.
+The rule reached a milestone from the definer's side too (#75): its criteria asked for documents listing test counts "from an actual `make test` run" and a fresh-clone run, which only a builder could write and which the guard refused to builders; the milestone failed twice with every check green. Now the definer, planner and scoper are told that results are the tester's evidence, the reviewer and judge do not block a change for a document without them, and a fresh-clone run is a check the tester runs in the scratch directory.
 Rejected: a `builderMayRun` field set by the planner, which would depend on the same inconsistent labelling; and the latest plan's label only, which would refuse the build again in the next milestone.
 
 ## A check that runs past its time limit runs again with a longer one
@@ -316,6 +327,14 @@ Each attempt records the plugin version that ran it.
 
 **Rejected.** Backfilling the attempt in progress: the hook records its agents when they stop, and reading a transcript still being written would count it twice or half.
 A separate backfill command: the numbers would stay wrong until someone knew to run it.
+
+## A checkpoint on the last milestone stops before ship
+
+**Choice.** A last milestone with a checkpoint runs without its ship step and stops with `needs_review` like any other checkpoint. Resuming without an answer hands that milestone's specification and plan back, and the loop's ship-only path runs test, review and the judge again at HEAD before it ships; an answer replans as at any checkpoint.
+
+**Why.** A roadmap with checkpoints on M2 and M5 stopped at M2 but went straight from M5's judge to ship; two of its eight pictures needed reshooting, which no test could judge ([#71](https://github.com/kiyeonjeon21/areteloop/issues/71)). The stop required milestones still to build, which is only half of what a checkpoint is for.
+
+**Rejected.** Shipping on resume without running the gate again: time passes at a checkpoint and the user may change things, and nothing ships without a passing gate on the commit it ships.
 
 ## Waiting and measuring without running suites again
 
