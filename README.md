@@ -147,9 +147,9 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-12-01:
+With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-06:
 
-- Deterministic tests (`npm test`, 259 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- Deterministic tests (`npm test`, 268 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
@@ -189,9 +189,10 @@ With Claude Code 2.1.332 on macOS, between 2026-11-29 and 2026-12-01:
 | 29 | 0.6.1 dev | The same app on the Android emulator (Pixel 8 AVD, Android 16), with a release build and Maestro flows, run alongside row 28 | M1 passed and stopped at `--until M1` ($4.45, 25 minutes). The release build took 60 seconds and the Maestro flow 40; the judge checked all five user-visible changes on the running app. |
 | 30 | 0.6.2 dev | Row 28's iOS app again, up to M1, with builders allowed to run the slow Release build (#64) | The planner labelled the build `kind: build` and the Maestro flow `e2e`. The builder built and installed the app (83 seconds, then 12 incrementally), checked its screen with a throwaway Maestro flow, and reported `done` instead of `partial`. M1 passed in 1 iteration instead of 2, in 18 minutes instead of 24 ($4.40 instead of $5.64). |
 | 31 | 0.7.0 dev | The standalone runner (`runner/cli.mjs`): one requirement (add a flag to a small Node CLI) through Codex, OpenCode and Claude Code | All three passed the gate on the light path: Codex in 274 seconds, OpenCode with `google/gemini-3.6-flash` in 157, Claude with `sonnet` in 92; each commit was checked by hand. Two failures found on the way are fixed: Codex's sandbox kept `.git` read-only, so its first builder could not commit (`repeated_failure`), and the Claude adapter's builder added an AI co-author trailer, which the runner now stops. |
+| 32 | 0.7.1 dev | A two-milestone roadmap on a small Node CLI (`--shout`, then an ASCII `--banner` whose look a person must judge) | The roadmapper put a checkpoint on the last milestone, M2. Both milestones passed, and the run stopped with `needs_review` before shipping (#71; $4.39, 11 minutes). `/areteloop:resume` without an answer ran the tester, reviewer and judge again on the same HEAD, then shipped: `ready`, `quality_gate_passed` ($1.20, 3 minutes). None of the three commits carried an attribution line (#76), and the working tree was clean after the judge (#72). |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
-In runs 6, 9 to 12 and 13, where commit messages were checked, no commit carried a co-author trailer.
+In runs 6, 9 to 12, 13 and 32, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
 

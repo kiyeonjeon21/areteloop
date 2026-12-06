@@ -4,6 +4,20 @@
 
 All notable changes to this project are listed here.
 
+## [0.7.1] - 2026-12-06
+
+### Bug fixes
+
+- **guard:** Refuse Claude-Session and "Generated with Claude Code" lines in agents' commits, like an AI co-author trailer (#76) (#77)
+- Never ask builders for results of checks they may not run, and let a fresh-clone run be a check (#75) (#78)
+- Refuse a reviewer's or judge's report while its commands left the tree changed, and let it undo exactly that (#72) (#79)
+- **roadmap:** Stop at a checkpoint on the last milestone before shipping, and ship on resume behind the gate (#71) (#80)
+- **guard:** Refuse wait loops that match their own shell, and keep the definer and planner from running slow suites (#70) (#81)
+
+### Documentation
+
+- Record the 0.7.1 run, and set version 0.7.1
+
 ## [0.7.0] - 2026-12-02
 
 ### Features

@@ -1336,3 +1336,24 @@ test('status says when its token numbers cover only some of the run, and fills t
     r.cleanup()
   }
 })
+
+test('roadmap resume hands the next milestone the last passed milestone\'s final test pass', () => {
+  // Issue #73: the baseline reuses it when HEAD has not moved.
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }] }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
+    const check = (name, status) => ({ name, command: `npm run ${name}`, exitCode: status === 'passed' ? 0 : 1, status, failures: [], errorKind: 'none', outputExcerpt: 'long output', durationSeconds: 12 })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { headSha: 'b'.repeat(40), checks: [check('test', 'failed')], workingTreeClean: true } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { headSha: 'c'.repeat(40), checks: [check('test', 'passed')], workingTreeClean: true } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [] } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.priorTest.headSha, 'c'.repeat(40))
+    assert.deepEqual(res.priorTest.checks, [{ name: 'test', command: 'npm run test', exitCode: 0, status: 'passed', failures: [], durationSeconds: 12 }])
+  } finally { r.cleanup() }
+})
