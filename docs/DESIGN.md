@@ -178,6 +178,14 @@ A person's co-author trailer and a message that merely mentions the word are not
 The same applies to a `Claude-Session:` trailer and a "Generated with Claude Code" line (#76): in a 12-milestone roadmap four simplifier commits carried `Claude-Session:` after the session was told to add it to every commit, and the branch had to be rewritten.
 A commit that gets through anyway is caught when its builder or simplifier reports, and the agent removes the line by amending that newest, unpushed commit with nothing staged; that is the only amend the guard allows, because it changes the message and nothing else before anyone has the commit.
 
+## Read-only roles leave the tree as the tester found it
+
+**Choice.** After a test pass that found the tree clean, the hook refuses a reviewer's or judge's report while `git status` shows changes, and lists them. The agent undoes exactly what its command wrote: the guard lets a read-only role restore files that are currently modified, named one by one, and move new untracked files into the scratch directory, and nothing else. The judge and reviewer are told to give every tool its output directory.
+
+**Why.** A judge ran the project's picture tool to check that it reshoots eight pictures; a second run without its output argument wrote into `public/`, the judge killed it and still returned PASS, and the roadmap ended with `ship_failed` after every gate had passed ([#72](https://github.com/kiyeonjeon21/areteloop/issues/72)).
+
+**Rejected.** Restoring the files automatically in the hook: the change might be the user's own edit made at the same moment, and the agent that ran the command knows what it wrote. Refusing every command that might write: the judge has to run the product to look at it.
+
 ## A check that cannot run is not a failing check
 
 **Choice.** The tester reports why a check could not run (`blocked`, `usage`, `shell`, `missing_tool`, `other`). A blocked or rejected required check goes back to the planner, never to a builder, and stops the run with `check_blocked` or `check_invalid` when revising it does not help. The hook screens the planner's checks against the tester's guard, and the tester's report against the guard, before either is accepted.

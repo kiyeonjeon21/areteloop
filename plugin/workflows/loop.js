@@ -1561,7 +1561,7 @@ function nextSteps(status, reason) {
     build_failed: ['The builder could not complete a task. Read its blockers.'],
     revert_failed: [`Inspect ${REPO.runBranch} by hand: a simplification regression could not be reverted automatically.`],
     gate_failed: ['Fix the unresolved issues, then run /areteloop:ship again.'],
-    ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged.'],
+    ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged. If the working tree has changes nobody committed, look at them, restore or keep them yourself, then run /areteloop:resume.'],
     milestone_passed: ['The roadmap continues with the next milestone.'],
     budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). Run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],

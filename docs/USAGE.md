@@ -249,6 +249,8 @@ They list the files first, and refuse when secrets (`.env`, keys, credentials) o
 
 ## What a run does to your repository
 
+The reviewer and the judge run project commands, and a command can write into the project. After the tester found the tree clean, their report is refused while the tree has changes, until they restore the modified files by name and move new ones into the scratch directory.
+
 Each run has a scratch directory, `.claude/scratch/areteloop-<run id>/` in your project, for the scripts, screenshots and logs agents make while they work, for example the judge's screenshots of your app.
 It is excluded from git through `.git/info/exclude`, like `.claude/worktrees/`, so it never shows up as a change; it is inside the project because Claude Code lets agents read only files in their working directories.
 Read-only roles may write only there. It is removed when the run ends, when you stop it, and before a resume, so a run leaves nothing in `/tmp` or in your ignored project directories.

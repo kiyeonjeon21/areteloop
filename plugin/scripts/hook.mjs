@@ -59,6 +59,21 @@ export function screenAttribution(cwd) {
   return deny(`commit ${sha} has an agent attribution line (Co-Authored-By, Claude-Session or "Generated with Claude Code"), which the user's configuration does not allow. Remove it with \`git commit --amend -m "<the message without that line>"\` (nothing staged; the plugin allows exactly this), then submit again with the new HEAD.`)
 }
 
+// The reviewer and the judge run project commands, and some of them write (#72). After the tester
+// reported a clean tree, theirs must still be clean, or their report is refused until they undo what
+// their commands changed: tracked files restored by name, new files moved into the scratch directory.
+export function screenTree(cwd, out) {
+  const root = mainRoot(cwd)
+  const runId = out.run && out.run.runId
+  if (!root || typeof runId !== 'string' || !SAFE_ID.test(runId)) return null
+  const testers = events(root, runId).filter(e => e.role === 'tester' && e.output)
+  const last = testers[testers.length - 1]
+  if (!last || last.output.workingTreeClean === false) return null
+  const status = (git(['status', '--porcelain', '--untracked-files=all'], root, { allowFail: true }) || '').split('\n').filter(Boolean)
+  if (!status.length) return null
+  return deny(`the working tree changed after the tester found it clean, so your report is not accepted yet:\n${status.slice(0, 15).map(l => `  ${l}`).join('\n')}\nA command you ran wrote these files. Undo exactly that: \`git restore -- <file> ...\` for each modified file (named one by one), and \`mv <new file> <the scratch directory>/\` for each new one. Then submit again. Send any command's output into the scratch directory, never into the project.`)
+}
+
 export function screenHead(out, cwd) {
   const head = git(['rev-parse', 'HEAD'], cwd, { allowFail: true })
   if (!head || !/^[0-9a-f]{40}$/.test(head)) return null
@@ -134,6 +149,10 @@ export function screenOutput(input) {
   if ((role === 'areteloop:builder' || role === 'areteloop:simplifier') && (typeof out.headSha === 'string' || typeof out.commitSha === 'string')) {
     const attribution = screenAttribution(cwd)
     if (attribution) return attribution
+  }
+  if (role === 'areteloop:reviewer' || role === 'areteloop:judge') {
+    const tree = screenTree(cwd, out)
+    if (tree) return tree
   }
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
   // The light path's scoper plans checks too, inside its plan.

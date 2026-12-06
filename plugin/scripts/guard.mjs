@@ -358,6 +358,7 @@ function checkSegment(seg, ctx, depth) {
     if (prog === 'tee' && a.filter(x => !x.startsWith('-')).every(isStreamDevice)) return ''
     if (['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'patch', 'rsync', 'chmod', 'chown', 'touch'].includes(prog)) {
       if (writesOnlyScratch(prog, args, ctx)) return ''
+      if (prog === 'mv' && movesNewFilesToScratch(args, ctx)) return ''
       return `the ${ctx.role} is read-only and cannot run ${prog}${scratchHint(ctx)}`
     }
     if (prog === 'sed' && a.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) return `the ${ctx.role} is read-only and cannot edit files`
@@ -454,6 +455,7 @@ function checkGit(args, ctx) {
   if (ctx.readOnly) {
     if (GIT_READ.has(sub)) return ''
     if (sub === 'clone' && cloneIntoScratch(rest, ctx)) return ''
+    if ((sub === 'restore' || sub === 'checkout') && restoresChangedFiles(sub, rest, ctx)) return ''
     if (sub === 'branch' && rest.every(x => x.startsWith('-') || x === 'HEAD')) return ''
     if (sub === 'config' || sub === 'remote' || (sub === 'worktree' && rest[0] === 'list')) return ''
     return `the ${ctx.role} is read-only and cannot run git ${sub}`
@@ -669,6 +671,43 @@ function cloneIntoScratch(rest, ctx) {
   const root = mainRoot(ctx.cwd)
   const source = resolvePath(ctx.cwd, args[0].replace(/^file:\/\//, ''))
   return !!root && (source === root || source === resolvePath(root)) && inScratch(args[1], ctx)
+}
+
+// A read-only role that changed the working tree by running a project command undoes it itself
+// (#72: a judge's command rewrote two tracked pictures after its PASS, and ship failed). It may
+// restore tracked files it names one by one, each one currently modified, to their committed or
+// staged state; and move new untracked files into the scratch directory. Nothing in bulk, nothing else.
+function restoresChangedFiles(sub, rest, ctx) {
+  let paths
+  if (sub === 'checkout') {
+    if (rest.indexOf('--') !== 0) return false
+    paths = rest.slice(1)
+  } else {
+    if (rest.some(x => x.startsWith('-') && !['--', '-W', '--worktree'].includes(x))) return false
+    paths = rest.filter(x => !x.startsWith('-'))
+  }
+  if (!paths.length || paths.some(p => isBulkPath(p) || /[*?[\]]/.test(p))) return false
+  const root = mainRoot(ctx.cwd)
+  if (!root) return false
+  const changed = new Set((git(['diff', '--name-only', 'HEAD'], root, { allowFail: true }) || '').split('\n').filter(Boolean))
+  return paths.every(p => changed.has(relativeTo(root, resolvePath(ctx.cwd, p))))
+}
+
+function movesNewFilesToScratch(args, ctx) {
+  if (!scratchDir(ctx) || args.some(a => a.dynamic)) return false
+  const paths = args.map(a => a.text).filter(t => t && !t.startsWith('-'))
+  if (paths.length < 2 || !inScratch(paths[paths.length - 1], ctx)) return false
+  const root = mainRoot(ctx.cwd)
+  if (!root) return false
+  return paths.slice(0, -1).every(p => {
+    const status = git(['status', '--porcelain', '--untracked-files=all', '--', resolvePath(ctx.cwd, p)], root, { allowFail: true }) || ''
+    const lines = status.split('\n').filter(Boolean)
+    return lines.length > 0 && lines.every(l => l.startsWith('?? '))
+  })
+}
+
+function relativeTo(root, abs) {
+  return abs.startsWith(root + '/') ? abs.slice(root.length + 1) : abs
 }
 
 function touchesState(p) {
