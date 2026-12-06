@@ -344,6 +344,16 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Refusing a second copy of a command still running in the background: running a command again is often legitimate, and the hang came from the wait, not from the second copy.
 
+## A watcher keeps the machine awake while a run works
+
+**Choice.** When a run is prepared or resumed, `state.mjs` starts one detached watcher (`awake.mjs`) for it, unless `keepAwake` is `false`. The watcher runs `caffeinate -i -w <its pid>` on macOS, or `systemd-inhibit` around `tail --pid=<its pid>` on Linux, so the inhibitor cannot outlive it. It checks the run once a minute and ends when the run is no longer running, its state is gone, or nothing was recorded for three hours. Ending, stopping or finishing a run also ends it. A minute that took far longer on the wall clock is recorded in `sleep.jsonl`, and working time leaves it out.
+
+**Why.** Roadmaps run for hours with nobody at the keyboard, which is when a laptop sleeps; when it did, the workflow stopped, and the hours since the last step were lost until someone found, stopped and resumed the run ([#67](https://github.com/kiyeonjeon21/areteloop/issues/67)). A user who ran `caffeinate -i` by hand lost no more runs to sleep. Sleep that still happens (a closed lid) used to count as working time, and inflated milestone times and time limits.
+
+**Exception.** The plugin otherwise runs no process that outlives a command. The watcher holds no data, serves nothing and writes only its pid file and `sleep.jsonl`, and the rules above end it, so a session that dies without ending the run leaves it running for at most three hours.
+
+**Rejected.** Keeping the machine awake from the hook while agents run: hooks run only around tool calls, and a long test suite or a long model turn has none.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.
