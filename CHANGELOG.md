@@ -4,6 +4,26 @@
 
 All notable changes to this project are listed here.
 
+## [0.8.0] - 2026-12-06
+
+### Features
+
+- Keep the machine awake while a run works, and leave out time it slept anyway (#67) (#85)
+- Say when a newer areteloop is installed while a run works on an older one (#69) (#86)
+
+### Bug fixes
+
+- **plan:** Keep shared documentation from chaining independent tasks, and show each milestone's tasks and lanes (#74) (#83)
+- **build:** Apply parallel lanes with cherry-pick so the run branch stays linear, and catch bundled branch flags (#68) (#84)
+
+### Performance
+
+- Reuse the previous milestone's test pass as the baseline on the same commit, and skip the re-test after a docs-only simplify (#73) (#82)
+
+### Documentation
+
+- Record the 0.8.0 run, and set version 0.8.0
+
 ## [0.7.1] - 2026-12-06
 
 ### Bug fixes
