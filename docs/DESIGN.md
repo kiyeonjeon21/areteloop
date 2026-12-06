@@ -360,6 +360,14 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Cutting dependencies in code: whether one task needs another's code is something only the planner can judge, and a wrong cut builds against code that does not exist yet.
 
+## Lanes are cherry-picked, so the run branch stays linear
+
+**Choice.** Parallel lanes reach the run branch with `git cherry-pick <group base>..<lane branch>` instead of `git merge --no-ff`. Each task's commits arrive as they are, and the run branch's existing commits are never rewritten. A lane branch, which `git branch -d` no longer sees as merged, may be force-deleted only when `git cherry` shows all its commits on HEAD.
+
+**Why.** In a 5-milestone roadmap, 26 of the 75 commits the run branch brought to main were merge commits with no meaning for a reader, and `git bisect`, reverting one task or rewriting messages had to deal with merge parents ([#68](https://github.com/kiyeonjeon21/areteloop/issues/68)). Lanes do not share files, so a merge commit records nothing a linear history would lose. Cherry-pick gives the same result as rebasing the lane and fast-forwarding, without rewriting the lane branch.
+
+**Rejected.** Squashing each milestone into one commit: per-task commits are what makes `git revert` and `git bisect` useful.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

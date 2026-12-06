@@ -431,8 +431,12 @@ function checkGit(args, ctx) {
   if (sub === 'worktree' && rest[0] === 'remove' && (shortFlag('f') || has('--force'))) return 'force-removing a worktree is not allowed'
   if (sub === 'worktree' && ['add', 'move', 'prune', 'lock', 'unlock', 'repair'].includes(rest[0])) return `git worktree ${rest[0]} is not allowed`
   if (sub === 'branch') {
-    if (has('-D', '-f', '--force', '-m', '-M', '-c', '-C', '--copy', '--move', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description')) return 'renaming, copying, forcing or force-deleting branches is not allowed'
-    if (has('-d', '--delete')) {
+    // A lane applied with cherry-pick (#68) is not merged in git's sense, so -d refuses it; -D is
+    // allowed for worktree-* branches whose every commit has an equal patch on HEAD (`git cherry`).
+    if (has('-D') && !ctx.readOnly && pickedWorktreeBranches(rest, ctx)) return ''
+    // Short flags count inside bundles too: git takes `-Dq` as `-D -q`.
+    if (['D', 'f', 'm', 'M', 'c', 'C', 'u'].some(shortFlag) || has('--force', '--copy', '--move', '--set-upstream-to', '--unset-upstream', '--edit-description')) return 'renaming, copying, forcing or force-deleting branches is not allowed'
+    if (shortFlag('d') || has('--delete')) {
       const names = rest.filter(x => !x.startsWith('-'))
       if (!names.length || !names.every(n => WORKTREE_BRANCH.test(n))) return 'agents may only delete their own merged worktree-* branches'
     }
@@ -475,6 +479,16 @@ function checkGit(args, ctx) {
     return commitBlocker(ctx.cwd, ctx)
   }
   return ''
+}
+
+function pickedWorktreeBranches(rest, ctx) {
+  if (rest.some(x => x.startsWith('-') && x !== '-D')) return false
+  const names = rest.filter(x => !x.startsWith('-'))
+  if (!names.length || !names.every(n => WORKTREE_BRANCH.test(n))) return false
+  return names.every(n => {
+    const out = git(['cherry', 'HEAD', `refs/heads/${n}`], ctx.cwd, { allowFail: true })
+    return out !== null && out.split('\n').filter(Boolean).every(l => l.startsWith('- '))
+  })
 }
 
 // Output streams that are not files: discarding output or writing to the terminal.

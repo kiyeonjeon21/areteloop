@@ -408,7 +408,9 @@ test('independent tasks build in parallel worktrees and are integrated in one ca
     ['build T3', 'main'],
   ])
   const integrate = calls.find(c => c.label === 'integrate T1 T2').prompt
-  assert.match(integrate, /lane1 \(tasks T1[\s\S]*git merge --no-ff --no-edit worktree-T1[\s\S]*lane2 \(tasks T2[\s\S]*git merge --no-ff --no-edit worktree-T2/)
+  // Issue #68: lanes are cherry-picked from the group's base, so the run branch stays linear.
+  assert.match(integrate, /lane1 \(tasks T1[\s\S]*git cherry-pick a{40}\.\.worktree-T1`[\s\S]*git cherry-pick --abort[\s\S]*git branch -D worktree-T1[\s\S]*lane2 \(tasks T2[\s\S]*git cherry-pick a{40}\.\.worktree-T2`/)
+  assert.doesNotMatch(integrate, /git merge/)
   assert.match(calls.find(c => c.label === 'build T1 (worktree)').prompt, /git reset --keep a{40}/)
   assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
 })

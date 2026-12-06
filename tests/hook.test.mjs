@@ -877,3 +877,36 @@ test('a simplifier\'s filesChanged must be exactly what changed since the tested
     assert.match(so(['src/a.js', 'README.md'], tested).hookSpecificOutput.permissionDecisionReason, /commitSha must be the HEAD/)
   } finally { r.cleanup() }
 })
+
+test('branch flags are refused inside bundles too, such as -Dq', () => {
+  // Found while changing lane integration (#68): `git branch -Dq feature` force-deleted a branch.
+  for (const c of ['git branch -Dq feature', 'git branch -qD feature', 'git branch -dq feature', 'git branch -qm feature x', 'git branch -fq main HEAD~1', 'git branch -dq worktree-x main']) {
+    assert.ok(denied(bash('builder', c)), c)
+  }
+  for (const c of ['git branch -dq worktree-x', 'git branch -vv', 'git branch --list']) assert.equal(bash('builder', c), null, c)
+})
+
+test('a lane applied with cherry-pick may have its worktree branch force-deleted, and only then', () => {
+  // Issue #68: cherry-picked commits are copies, so `git branch -d` refuses the lane branch.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const run = sh(r.dir, 'git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim()
+    sh(r.dir, 'git', ['switch', '-q', '-c', 'worktree-lane1'])
+    writeFileSync(join(r.dir, 'a.txt'), 'lane work\n')
+    sh(r.dir, 'git', ['add', 'a.txt']); sh(r.dir, 'git', ['commit', '-qm', 'feat: lane work'])
+    sh(r.dir, 'git', ['switch', '-q', run])
+    sh(r.dir, 'git', ['branch', 'worktree-lane2', 'worktree-lane1'])
+    // Not yet on the run branch: refused, since its work would be lost.
+    assert.ok(denied(bash('builder', 'git branch -D worktree-lane1', r.dir)))
+    assert.equal(bash('builder', `git cherry-pick ${run}..worktree-lane1`, r.dir), null)
+    assert.equal(bash('builder', 'git cherry-pick --abort', r.dir), null)
+    sh(r.dir, 'git', ['cherry-pick', `${run}..worktree-lane1`])
+    assert.equal(sh(r.dir, 'git', ['rev-list', '--merges', 'HEAD']).trim(), '', 'the run branch stays linear')
+    assert.equal(bash('builder', 'git branch -D worktree-lane1', r.dir), null)
+    assert.equal(bash('builder', 'git branch -D worktree-lane1 worktree-lane2', r.dir), null)
+    assert.ok(denied(bash('builder', `git branch -D ${run}`, r.dir)), 'not a worktree branch')
+    assert.ok(denied(bash('builder', 'git branch -D -f worktree-lane1', r.dir)), 'other flags')
+    assert.ok(denied(bash('builder', 'git branch -D worktree-missing', r.dir)), 'no such branch')
+    assert.ok(denied(bash('reviewer', 'git branch -D worktree-lane1', r.dir)), 'read-only role')
+  } finally { r.cleanup() }
+})
