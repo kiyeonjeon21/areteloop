@@ -18,7 +18,7 @@ import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, r
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, usage, sumUsage, events } from './state.mjs'
+import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events } from './state.mjs'
 
 export { decide }
 
@@ -116,7 +116,7 @@ export function budgetState(root, runId, run) {
   const over = []
   const used = []
   if (limits.maxMinutes) {
-    const minutes = Math.floor(elapsedMs(run) / 60000)
+    const minutes = Math.floor(elapsedMs(run, Date.now(), sleeps(root, runId)) / 60000)
     ;(minutes >= limits.maxMinutes ? over : used).push(`${minutes} of ${limits.maxMinutes} minutes used`)
   }
   if (limits.maxTokens) {

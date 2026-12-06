@@ -287,9 +287,17 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "mode": "local",
   "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
   "models": { "builder": "opus", "judge": "fable" },
-  "allowCoAuthorTrailer": false
+  "allowCoAuthorTrailer": false,
+  "keepAwake": true
 }
 ```
+
+`keepAwake` (default `true`, in either file): while a run works, a small watcher keeps the machine from idle sleep with `caffeinate -i` on macOS or `systemd-inhibit` on Linux, tied to the watcher's own process.
+The run's start line says so.
+It ends when the run ends, is stopped or stops for you (a checkpoint, `needs_review`, `budget_reached`), when the run's state is gone, or after three hours with nothing recorded.
+Closing a laptop lid still sleeps the machine; keep the lid open while a run works.
+If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.
+Set it to `false` to let the machine sleep. The standalone runner does not start a watcher.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.

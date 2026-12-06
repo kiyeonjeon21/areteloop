@@ -7,7 +7,7 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 | Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
 | Workflows | `plugin/workflows/loop.js`, `plugin/workflows/milestones.js` | All orchestration. `loop` runs one requirement through every phase and the gate; `milestones` splits a specification and runs `loop` once per milestone. |
 | Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns reports unchanged. |
-| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, and a permission guard. |
+| Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `awake.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, a permission guard, and the keep-awake watcher. |
 
 There is no server, database, package dependency or network service.
 The scripts need Node.js 20 or newer and git.
@@ -29,7 +29,7 @@ The scripts need Node.js 20 or newer and git.
 /areteloop:run "<requirement>"
   │
   ├─ preflight (state.mjs, injected into the skill)      repository facts
-  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, stored args
+  ├─ prepare   (state.mjs, parses the raw arguments)     run id, run branch, stored args, keep-awake watcher
   ├─ Workflow areteloop:loop (args ref) ─────────────────────────────────────────┐
   │     Define ─ Plan ─ Baseline ─┐                                               │
   │                               ▼                                               │

@@ -9,7 +9,12 @@ import { prepare, finish, status, statusData, inspect, parseUserArgs, note, clea
 import { tempRepo, sh } from './helpers.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
-const env = { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent-areteloop-test' }
+// A user configuration that turns the keep-awake watcher off, so `state.mjs prepare` in these tests
+// starts no watcher and no caffeinate (tests/awake.test.mjs covers the watcher).
+const CONFIG_HOME = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
+writeFileSync(join(CONFIG_HOME, 'areteloop.json'), '{"keepAwake": false}\n')
+process.on('exit', () => rmSync(CONFIG_HOME, { recursive: true, force: true }))
+const env = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG_HOME }
 process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
 
 function addEvent(root, runId, e) {
