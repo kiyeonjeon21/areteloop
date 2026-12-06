@@ -378,6 +378,14 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Keeping the machine awake from the hook while agents run: hooks run only around tool calls, and a long test suite or a long model turn has none.
 
+## A run on an older plugin says so, and the user decides when to switch
+
+**Choice.** When a newer areteloop is installed while a run works, the first step recorded after it notes the two versions in `run.json` and runs the user's `notifyCommand` once. `/areteloop:status` shows the same line while the run is running: "areteloop X is installed, but this run is on Y ... To switch: `/areteloop:stop --after-milestone`, then `/areteloop:resume`."
+
+**Why.** A user updated the plugin to get fixes for problems they had just seen, but the running roadmap kept its old script for hours, and nothing said so ([#69](https://github.com/kiyeonjeon21/areteloop/issues/69)). The hook runs the installed version after `/reload-plugins`, and the status command always does, so both know the newer version; the workflow cannot.
+
+**Rejected.** Switching automatically at the next milestone: a workflow cannot replace its own script, and stopping is the user's call. The end-of-run report: the main session reports the old workflow's own return value, so the newer version's code is not there to add the line.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

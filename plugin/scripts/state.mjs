@@ -1021,6 +1021,47 @@ export function finalizeRun(root, runId, result) {
 // facts in environment variables, never in the command text, and it cannot affect the run.
 const NOTIFY_TIMEOUT_MS = 10000
 
+// ---------------------------------------------------------------------------
+// A newer plugin installed while a run works (#69)
+// ---------------------------------------------------------------------------
+
+// True when version a is newer than b (numeric dot parts; anything else compares as not newer).
+export function newerVersion(a, b) {
+  const parse = v => (/^\d+(\.\d+)*$/.test(String(v)) ? String(v).split('.').map(Number) : null)
+  const x = parse(a)
+  const y = parse(b)
+  if (!x || !y) return false
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
+  }
+  return false
+}
+
+// A workflow keeps the script it started with, so a plugin update reaches a running run only when
+// it is resumed. The line that says so, or '' when the run is not running on an older version.
+export function newerPluginNote(run, installed = PLUGIN_VERSION) {
+  if (!run || run.status !== 'running') return ''
+  const attempt = run.history && run.history[run.history.length - 1]
+  const running = attempt && attempt.pluginVersion
+  if (!running || !newerVersion(installed, running)) return ''
+  const stop = run.kind === 'roadmap' ? '/areteloop:stop --after-milestone' : '/areteloop:stop'
+  return `areteloop ${installed} is installed, but this run is on ${running}, so the newer version does not apply to it. To switch: ${stop}, then /areteloop:resume.`
+}
+
+// Called by the hook as it records each step: the first time a newer plugin is seen, the run
+// records it in run.json and the user's notifyCommand runs, once per installed version.
+export function noteNewerPlugin(root, runId, installed = PLUGIN_VERSION) {
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  const line = newerPluginNote(run, installed)
+  if (!line || (run.newerPlugin && run.newerPlugin.installed === installed)) return ''
+  const attempt = run.history[run.history.length - 1]
+  run.newerPlugin = { installed, running: attempt.pluginVersion, at: new Date().toISOString() }
+  writeJSON(path, run)
+  notify(root, runId, { status: 'running', terminationReason: 'newer_plugin_installed', detail: line })
+  return line
+}
+
 export function notify(root, runId, result) {
   const command = loadConfig(root).config.notifyCommand
   if (!command) return false
@@ -1311,6 +1352,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   // The version that created the run is not necessarily the one running it now (issue #48).
   const now_ = d.attempt.pluginVersion
   lines.push(`areteloop run ${run.runId} (${now_ && now_ !== run.pluginVersion ? `created on plugin ${run.pluginVersion}, this attempt on ${now_}` : `plugin ${run.pluginVersion}`})`)
+  const newer = newerPluginNote(run)
+  if (newer) lines.push(newer)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
   if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
   const att = d.attempt
