@@ -82,6 +82,28 @@ export function screenHead(out, cwd) {
   return deny(`headSha must be the HEAD of your working directory, ${head}. Submit again with that value.`)
 }
 
+// The workflow skips the re-test after a simplification that changed only documentation (#73), so
+// the simplifier's filesChanged must be exactly what changed since the commit the tester last tested,
+// and its commitSha must be HEAD. Its word alone would let a code change through untested.
+export function screenSimplified(out, cwd) {
+  const root = mainRoot(cwd)
+  const runId = out.run && out.run.runId
+  if (!root || typeof runId !== 'string' || !SAFE_ID.test(runId)) return null
+  const head = git(['rev-parse', 'HEAD'], cwd, { allowFail: true })
+  if (!head || !/^[0-9a-f]{40}$/.test(head)) return null
+  const sha = String(out.commitSha || '').trim().toLowerCase()
+  if (sha.length < 7 || !head.startsWith(sha)) return deny(`commitSha must be the HEAD of your working directory, ${head}. Submit again with that value.`)
+  const testers = events(root, runId).filter(e => e.role === 'tester' && e.output && typeof e.output.headSha === 'string' && /^[0-9a-f]{7,40}$/.test(e.output.headSha))
+  const tested = testers.length ? testers[testers.length - 1].output.headSha : ''
+  if (!tested) return null
+  const actual = (git(['diff', '--name-only', tested, head], cwd, { allowFail: true }) || '').split('\n').filter(Boolean).sort()
+  const said = [...new Set((Array.isArray(out.filesChanged) ? out.filesChanged : []).map(f => String(f).replace(/^\.\//, '')))].sort()
+  if (actual.join('\n') === said.join('\n')) return null
+  const missing = actual.filter(f => !said.includes(f))
+  const extra = said.filter(f => !actual.includes(f))
+  return deny(`filesChanged must list exactly the files that changed between the tested commit ${tested.slice(0, 10)} and HEAD.${missing.length ? ` Missing: ${missing.join(', ')}.` : ''}${extra.length ? ` Not changed: ${extra.join(', ')}.` : ''} Submit again with the exact list.`)
+}
+
 // The workflow cannot read a clock or a file. With a time or token limit, every areteloop agent
 // reports withinBudget in its stamp, and only the true answer is accepted: working time from
 // run.json over all attempts, and output tokens from the usage measured from the agents'
@@ -155,6 +177,7 @@ export function screenOutput(input) {
     if (tree) return tree
   }
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
+  if (role === 'areteloop:simplifier' && out.changed === true) return screenSimplified(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
   if (!Array.isArray(planned)) return null

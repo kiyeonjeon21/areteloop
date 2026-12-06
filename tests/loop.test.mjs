@@ -105,6 +105,79 @@ test('regression introduced by simplification is reverted and re-verified', asyn
   assert.deepEqual(roles.slice(roles.indexOf('simplifier')), ['simplifier', 'tester', 'builder', 'tester', 'judge', 'shipper'])
 })
 
+test('a baseline on the commit the previous milestone last tested reuses its results, and runs only what it lacks', async () => {
+  const prior = { headSha: sha(3), checks: [{ name: 'test', command: 'npm test', exitCode: 0, status: 'passed', failures: [], durationSeconds: 40 }] }
+  const repo = { ...baseArgs().repo, headSha: sha(3) }
+  const milestone = { id: 'M2', index: 1, total: 3, last: false }
+  const one = await runLoop(baseArgs({ repo, milestone, priorTest: prior }), happy())
+  const b = one.calls.find(c => c.label === 'baseline')
+  assert.deepEqual([...b.prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1]), ['lint'])
+  assert.doesNotMatch(b.prompt, /again/)
+  assert.deepEqual(one.result.summary.baselineReused, ['test'])
+  assert.ok(one.result.trace.some(t => t.event === 'baseline_reused'))
+  // The report hands this milestone's last test pass to the next one.
+  assert.equal(one.result.finalTest.headSha, sha(9))
+  // Everything reused: no baseline call at all.
+  const both = { ...prior, checks: prior.checks.concat([{ name: 'lint', command: 'npm run lint', exitCode: 0, status: 'passed', failures: [], durationSeconds: 3 }]) }
+  const two = await runLoop(baseArgs({ repo, milestone, priorTest: both }), happy())
+  assert.ok(!two.calls.some(c => c.label === 'baseline'))
+  // Another commit: the whole baseline runs.
+  const three = await runLoop(baseArgs({ repo: { ...repo, headSha: sha(4) }, milestone, priorTest: both }), happy())
+  assert.deepEqual([...three.calls.find(c => c.label === 'baseline').prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1]), ['test', 'lint'])
+  assert.deepEqual(three.result.summary.baselineReused, [])
+})
+
+test('a simplification that changed only documentation is not tested again; one that changed anything else is', async () => {
+  const docs = await runLoop(baseArgs(), happy({ simplifier: { changed: true, commitSha: sha(5), filesChanged: ['README.md', 'docs/usage.md'], rationale: 'tidy' } }))
+  assert.equal(docs.result.status, 'ready')
+  const roles = docs.calls.map(c => c.role)
+  assert.deepEqual(roles.slice(roles.indexOf('simplifier')), ['simplifier', 'judge', 'shipper'])
+  assert.ok(docs.result.trace.some(t => t.event === 'simplify_docs_only'))
+  // In a roadmap, the next milestone may still reuse the pass: the report names the docs-only commit.
+  const milestone = { id: 'M1', index: 0, total: 2, last: false }
+  const ms = await runLoop(baseArgs({ milestone }), happy({ simplifier: { changed: true, commitSha: sha(5), filesChanged: ['README.md'], rationale: 'tidy' } }))
+  assert.equal(ms.result.finalTest.docsOnlyHead, sha(5))
+  const next = await runLoop(baseArgs({ repo: { ...baseArgs().repo, headSha: sha(5) }, milestone: { ...milestone, id: 'M2', index: 1 }, priorTest: ms.result.finalTest }), happy())
+  assert.ok(!next.calls.some(c => c.label === 'baseline'))
+  for (const files of [['README.md', 'src/sum.js'], ['test/fixtures/expected.md'], []]) {
+    const r = await runLoop(baseArgs(), happy({ simplifier: { changed: true, commitSha: sha(5), filesChanged: files, rationale: 'tidy' } }))
+    const rs = r.calls.map(c => c.role)
+    assert.deepEqual(rs.slice(rs.indexOf('simplifier'), rs.indexOf('simplifier') + 2), ['simplifier', 'tester'], files.join(','))
+  }
+})
+
+test('a chain of tasks linked only by shared documentation is sent back to the planner once', async () => {
+  // Issue #74: four tasks each touching CLAUDE.md became one lane; the planner may keep a real chain.
+  const chain = plan({ tasks: [task('T1', ['src/a.js', 'CLAUDE.md']), task('T2', ['src/b.js', 'CLAUDE.md'], ['T1']), task('T3', ['src/c.js', 'docs/status.md'], ['T2']), task('T4', ['src/d.js', 'docs/status.md'], ['T3'])] })
+  const fixed = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['src/c.js']), task('T4', ['src/d.js']), task('T5', ['CLAUDE.md', 'docs/status.md'], ['T1', 'T2', 'T3', 'T4'], 'small')] })
+  const { result, calls } = await runLoop(baseArgs(), happy({ planner: [chain, fixed], builder: built(['T1', 'T2', 'T3', 'T4', 'T5']) }))
+  const re = calls.find(c => c.label === 'revise plan')
+  assert.ok(re)
+  assert.match(re.prompt, /"sharedFiles": \[\s*"CLAUDE\.md"\s*\]/)
+  assert.equal(calls.filter(c => c.role === 'planner').length, 2)
+  const t = result.trace.find(x => x.event === 'plan_chain_revised')
+  assert.deepEqual([t.before, t.after], ['tasks 4, lanes 1', 'tasks 5, lanes 4'])
+  assert.equal(result.summary.shape, 'tasks 5, lanes 4')
+  // The planner's second answer stands, even if it keeps the chain.
+  const kept = await runLoop(baseArgs(), happy({ planner: [chain, chain], builder: built(['T1', 'T2', 'T3', 'T4']) }))
+  assert.equal(kept.calls.filter(c => c.role === 'planner').length, 2)
+  assert.equal(kept.result.summary.shape, 'tasks 4, lanes 1')
+  // The issue's case: one link really shares code, the others only documentation; only those are listed.
+  const mixed = plan({ tasks: [task('T1', ['crates/engine/lib.rs', 'CLAUDE.md']), task('T2', ['crates/outbox.rs', 'CLAUDE.md'], ['T1']), task('T3', ['crates/outbox.rs', 'docs/architecture.svg'], ['T2']), task('T4', ['ios/Push.swift', 'docs/architecture.svg'], ['T3'])] })
+  const m = await runLoop(baseArgs(), happy({ planner: [mixed, mixed], builder: built(['T1', 'T2', 'T3', 'T4']) }))
+  const listed = m.calls.find(c => c.label === 'revise plan').prompt.split('These dependencies link tasks that share no file except documentation')[1].split('A dependency only')[0]
+  assert.deepEqual([...listed.matchAll(/"task": "(T\d)",\s*"dependsOn": "(T\d)"/g)].map(x => `${x[1]}<-${x[2]}`), ['T2<-T1', 'T4<-T3'])
+  // Links that share code or nothing, two tasks, and a final documentation task are not questioned.
+  for (const p of [
+    plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/a.js', 'README.md'], ['T1']), task('T3', ['src/c.js'], ['T2'])] }),
+    plan({ tasks: [task('T1', ['src/a.js', 'CLAUDE.md']), task('T2', ['src/b.js', 'CLAUDE.md'], ['T1'])] }),
+    plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['CLAUDE.md'], ['T1', 'T2'])] }),
+  ]) {
+    const r = await runLoop(baseArgs(), happy({ planner: p, builder: built(p.tasks.map(x => x.id)) }))
+    assert.ok(!r.calls.some(c => c.label === 'revise plan'), JSON.stringify(p.tasks.map(x => x.files)))
+  }
+})
+
 test('maximum iteration exhaustion stops without shipping', async () => {
   let n = 0
   const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 3, maxStalled: 10 } }), happy({
@@ -335,7 +408,9 @@ test('independent tasks build in parallel worktrees and are integrated in one ca
     ['build T3', 'main'],
   ])
   const integrate = calls.find(c => c.label === 'integrate T1 T2').prompt
-  assert.match(integrate, /lane1 \(tasks T1[\s\S]*git merge --no-ff --no-edit worktree-T1[\s\S]*lane2 \(tasks T2[\s\S]*git merge --no-ff --no-edit worktree-T2/)
+  // Issue #68: lanes are cherry-picked from the group's base, so the run branch stays linear.
+  assert.match(integrate, /lane1 \(tasks T1[\s\S]*git cherry-pick a{40}\.\.worktree-T1`[\s\S]*git cherry-pick --abort[\s\S]*git branch -D worktree-T1[\s\S]*lane2 \(tasks T2[\s\S]*git cherry-pick a{40}\.\.worktree-T2`/)
+  assert.doesNotMatch(integrate, /git merge/)
   assert.match(calls.find(c => c.label === 'build T1 (worktree)').prompt, /git reset --keep a{40}/)
   assert.deepEqual(result.completedTaskIds.sort(), ['T1', 'T2', 'T3'])
 })

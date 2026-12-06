@@ -62,7 +62,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--max-iterations N` | 5 | Build-test-review-judge iterations before stopping (1-20). |
 | `--max-stalled N` | 2 | Consecutive iterations without fewer gate failures before stopping (1-10). |
 | `--max-agents N` | 60 | Agent invocations per run (5-500). |
-| `--max-parallel N` | 3 | Parallel builder worktrees (1-8). |
+| `--max-parallel N` | 3 | Parallel builder worktrees (1-8). The status shows each milestone's plan as "tasks N, lanes M"; tasks made dependent only by shared documentation go back to the planner once. |
 | `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |
@@ -181,6 +181,8 @@ areteloop keeps what users will notice in the gate:
 Before any change, the baseline runs the plan's project-wide checks (kinds `test`, `lint`, `typecheck`, `build`) to record what already fails.
 Probes for the change itself (`e2e`, `other`) run only after the build: on unchanged code they cannot pass, and a probe for code that does not exist yet can hang.
 Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
+In a roadmap, a milestone that starts on the commit the previous milestone last tested reuses those results as its baseline and runs only the checks they lack; on any other commit the whole baseline runs. The report lists the reused checks under `baselineReused`.
+After a simplification that changed only documentation (Markdown, reStructuredText or plain text outside test and fixture directories), the checks are not run again; the plugin verifies the simplifier's list of changed files against the commit.
 
 Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 seconds), raised to twice the longest time the check has taken in this run or an earlier milestone, and at most 1800 seconds (30 minutes).
 The tester runs the checks one at a time.

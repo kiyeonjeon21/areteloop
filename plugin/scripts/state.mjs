@@ -537,6 +537,11 @@ function roadmapResume(run, evs) {
     passedMilestones: passed.map(m => ({ id: m.id })),
     carriedChecks: carried,
   })
+  // The last passed milestone's last test pass, so the next milestone's baseline can reuse it when
+  // HEAD has not moved since (#73).
+  const lastPassed = passed[passed.length - 1]
+  const lastTest = lastPassed && [...evs].reverse().find(e => e.role === 'tester' && e.milestone === lastPassed.id && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
+  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
   const next = roadmap.milestones.find(m => !passedIds.has(m.id))
   // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
   // hand over the last milestone's specification and plan, so the gate can run again before ship.
@@ -1170,7 +1175,10 @@ export function statusData(runId, cwd) {
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
       else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
-      return { id: m.id, title: m.title, state, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
+      // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
+      const plans = ev.filter(e => e.role === 'planner' && e.milestone === m.id && e.output && Array.isArray(e.output.tasks))
+      const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plans.length ? `tasks ${plans[plans.length - 1].output.tasks.length}` : ''
+      return { id: m.id, title: m.title, state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
   }
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
@@ -1325,7 +1333,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     const partial = m => (m.agentsMeasured < m.agentsWorked ? ` from ${m.agentsMeasured} of ${m.agentsWorked} agents` : '')
     const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens${partial(m)}` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
     const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${cost(m)}`)
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${m.shape ? ` [${m.shape}]` : ''}${cost(m)}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   const b = d.budget

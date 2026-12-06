@@ -56,6 +56,8 @@ test('every milestone passes its own gate, and only the last one ships', async (
   assert.equal(calls.filter(c => c.role === 'judge').length, 3)
   // Each milestone result is recorded, then one final report.
   assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+  // Each record says how parallel the milestone's plan was (#74).
+  assert.deepEqual(recorded.slice(0, 3).map(r => r.result.result.shape), ['tasks 1, lanes 1', 'tasks 1, lanes 1', 'tasks 1, lanes 1'])
 })
 
 test('without --auto the roadmap stops after splitting', async () => {
@@ -535,4 +537,30 @@ test('the answer to a checkpoint replans only the milestones not built yet; resu
   const b = await runRoadmap(resumeArgs({}), milestoneResponders({ roadmapper: never('roadmapper') }))
   assert.equal(b.result.status, 'ready')
   assert.deepEqual(b.workflows.map(w => w.args.milestone.id), ['M2', 'M3'])
+})
+
+test('a milestone whose HEAD is the previous milestone\'s tested commit reuses that test pass as its baseline', async () => {
+  // Issue #73: 15 of 15 baselines after M1 re-ran checks M1's last test pass had just run on the same commit.
+  const { result, calls, workflows } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    tester: ({ prompt }) => {
+      const names = [...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+      return testOut(names.map(n => check(n)), { headSha: sha(1) })
+    },
+  }))
+  assert.equal(result.status, 'ready')
+  assert.equal(workflows[1].args.priorTest.headSha, sha(1))
+  const baselines = calls.filter(c => c.label === 'baseline')
+  // M1 runs its baseline in full; M2 and M3 run only their own new check, as a first run.
+  assert.equal(baselines.length, 3)
+  for (const [i, b] of baselines.slice(1).entries()) {
+    const names = [...b.prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1])
+    assert.deepEqual(names, [`test-M${i + 2}`])
+    assert.match(b.prompt, /on the unchanged code to record the baseline/)
+  }
+})
+
+test('a milestone whose HEAD moved since the previous test pass runs its whole baseline', async () => {
+  const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  const m2 = calls.filter(c => c.label === 'baseline')[1]
+  assert.deepEqual([...m2.prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1]).sort(), ['test-M1', 'test-M2'])
 })
