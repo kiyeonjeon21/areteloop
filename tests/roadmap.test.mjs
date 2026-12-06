@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipped, sha, countingBudget } from './harness.mjs'
+import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipped, sha, countingBudget, spec } from './harness.mjs'
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
 
@@ -486,11 +486,35 @@ test('a checkpoint milestone stops the roadmap after it passes, even with --auto
   assert.ok(!roles.includes('shipper'))
 })
 
-test('a checkpoint on the last milestone does not stop before shipping: there is nothing left to build', async () => {
-  const r = roadmapOut(['M1'])
-  r.milestones[0].checkpoint = { needed: true, showUser: 'x', question: 'y' }
-  const { result } = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: r }))
-  assert.equal(result.terminationReason, 'quality_gate_passed')
+test('a checkpoint on the last milestone stops before shipping, and resuming ships behind the gate again', async () => {
+  // Issue #71: M5's checkpoint was skipped and the run went straight to ship.
+  const lastCheckpoint = () => {
+    const r = roadmapOut(['M1', 'M2'])
+    r.milestones[1].checkpoint = { needed: true, showUser: 'the eight pictures in public/og/', question: 'Are they good enough to share?' }
+    return r
+  }
+  const first = await runRoadmap(roadmapArgs(), milestoneResponders({ roadmapper: lastCheckpoint(), shipper: never('shipper') }))
+  assert.equal(first.result.terminationReason, 'needs_review')
+  assert.match(first.result.detail, /Milestone M2 passed its quality gate\. Before it ships, look at what it produced: the eight pictures/)
+  assert.equal(first.workflows.at(-1).args.milestone.last, false, 'M2 ran without its ship step')
+  assert.ok(!first.roles.includes('shipper'))
+
+  // Resuming without an answer: every milestone passed, so the last one is verified again at HEAD and shipped.
+  const resumed = await runRoadmap(roadmapArgs({
+    roadmap: lastCheckpoint(), passedMilestones: [{ id: 'M1' }, { id: 'M2' }], afterCheckpoint: true,
+    finalMilestone: { id: 'M2', spec: spec(), plan: plan({ checks: [{ name: 'test-M2', command: 'npm test -- M2', kind: 'test', required: true }] }) },
+  }), milestoneResponders({ roadmapper: never('roadmapper'), definer: never('definer'), planner: never('planner'), builder: never('builder') }))
+  assert.equal(resumed.result.terminationReason, 'quality_gate_passed')
+  assert.deepEqual(resumed.workflows.map(w => [w.args.phase, w.args.milestone.id, w.args.milestone.last]), [['ship', 'M2', true]])
+  assert.deepEqual(resumed.roles, ['tester', 'reviewer', 'judge', 'shipper'], 'the gate runs again before ship')
+
+  // A judge that fails at HEAD keeps it from shipping.
+  const blocked = await runRoadmap(roadmapArgs({
+    roadmap: lastCheckpoint(), passedMilestones: [{ id: 'M1' }, { id: 'M2' }], afterCheckpoint: true,
+    finalMilestone: { id: 'M2', spec: spec(), plan: plan() },
+  }), milestoneResponders({ judge: verdict('FAIL'), shipper: never('shipper') }))
+  assert.notEqual(blocked.result.terminationReason, 'quality_gate_passed')
+  assert.ok(!blocked.roles.includes('shipper'))
 })
 
 test('the answer to a checkpoint replans only the milestones not built yet; resuming without one builds them as planned', async () => {

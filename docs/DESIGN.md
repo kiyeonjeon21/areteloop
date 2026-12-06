@@ -328,6 +328,14 @@ Each attempt records the plugin version that ran it.
 **Rejected.** Backfilling the attempt in progress: the hook records its agents when they stop, and reading a transcript still being written would count it twice or half.
 A separate backfill command: the numbers would stay wrong until someone knew to run it.
 
+## A checkpoint on the last milestone stops before ship
+
+**Choice.** A last milestone with a checkpoint runs without its ship step and stops with `needs_review` like any other checkpoint. Resuming without an answer hands that milestone's specification and plan back, and the loop's ship-only path runs test, review and the judge again at HEAD before it ships; an answer replans as at any checkpoint.
+
+**Why.** A roadmap with checkpoints on M2 and M5 stopped at M2 but went straight from M5's judge to ship; two of its eight pictures needed reshooting, which no test could judge ([#71](https://github.com/kiyeonjeon21/areteloop/issues/71)). The stop required milestones still to build, which is only half of what a checkpoint is for.
+
+**Rejected.** Shipping on resume without running the gate again: time passes at a checkpoint and the user may change things, and nothing ships without a passing gate on the commit it ships.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.
