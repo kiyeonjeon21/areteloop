@@ -317,6 +317,14 @@ Each attempt records the plugin version that ran it.
 **Rejected.** Backfilling the attempt in progress: the hook records its agents when they stop, and reading a transcript still being written would count it twice or half.
 A separate backfill command: the numbers would stay wrong until someone knew to run it.
 
+## Waiting and measuring without running suites again
+
+**Choice.** The guard refuses a wait loop on `pgrep -f`, `pkill -f` or `ps | grep` with a plain pattern, and every prompt says to wait on the background task's notice or its PID. The definer, planner and scoper fall under the slow-suite rule, and their prompts carry the check times measured so far.
+
+**Why.** In one milestone the definer and the planner each waited with `until ! pgrep -f "playwright test"`; the Bash tool runs the loop as `zsh -c '<the whole command>'`, whose command line contains the pattern, so neither wait could end before the tool's limit ([#70](https://github.com/kiyeonjeon21/areteloop/issues/70)). The same milestone ran the world and browser suites three times before any build: the definer and planner ran them to measure them, and then the baseline did.
+
+**Rejected.** Refusing a second copy of a command still running in the background: running a command again is often legitimate, and the hang came from the wait, not from the second copy.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

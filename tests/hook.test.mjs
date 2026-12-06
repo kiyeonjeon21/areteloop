@@ -705,3 +705,37 @@ test('builders and the simplifier may run a slow build, but not in a worktree la
     assert.match(bash('builder', BUILD, lane).hookSpecificOutput.permissionDecisionReason, /does not run the slow build "Release build" in a parallel worktree lane/)
   } finally { r.cleanup() }
 })
+
+test('a wait loop on pgrep -f with a plain pattern is refused, because it matches its own shell', () => {
+  // Issue #70: the definer and the planner both hung waiting like this in one milestone.
+  for (const c of [
+    'until ! pgrep -f "playwright test" >/dev/null; do sleep 10; done; tail -30 base-e2e.log',
+    "until ! pgrep -f 'vitest run --project world' >/dev/null; do sleep 5; done",
+    'while pgrep -f node >/dev/null; do sleep 2; done',
+    'while pkill -0 -f "npm run e2e"; do sleep 3; done',
+    'while ps aux | grep "playwright test" >/dev/null; do sleep 5; done',
+  ]) {
+    const d = bash('definer', c)
+    assert.ok(denied(d), c)
+    assert.match(d.hookSpecificOutput.permissionDecisionReason, /this wait loop would never end[\s\S]*kill -0 <pid>/)
+  }
+  for (const c of [
+    'until ! pgrep -f "[p]laywright test" >/dev/null; do sleep 10; done',
+    'until ! pgrep -fx "playwright test"; do sleep 5; done',
+    'npm run e2e & P=$!; until ! kill -0 $P 2>/dev/null; do sleep 5; done',
+    'pgrep -f playwright',
+    'while ps aux | grep -v grep | grep -q x; do sleep 1; done',
+  ]) assert.equal(bash('builder', c), null, c)
+})
+
+test('the definer, planner and scoper leave slow suites to the tester too', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    appendFileSync(r.events, JSON.stringify({ role: 'planner', phase: 'plan', output: { checks: [{ name: 'e2e', command: 'pnpm test:e2e', kind: 'e2e' }, { name: 'build', command: 'pnpm build:ios', kind: 'build', slow: true }] } }) + '\n')
+    for (const role of ['definer', 'planner', 'scoper']) {
+      assert.ok(denied(bash(role, 'pnpm test:e2e', r.dir)), `${role}: suite`)
+      assert.ok(denied(bash(role, 'pnpm build:ios', r.dir)), `${role}: slow build`)
+      assert.equal(bash(role, 'pnpm test:e2e -- login.spec.ts', r.dir), null, `${role}: narrower run`)
+    }
+  } finally { r.cleanup() }
+})
