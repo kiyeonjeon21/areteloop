@@ -175,6 +175,8 @@ The existing confirmations stay: the default permission mode asks before using t
 History is never rewritten in a run, so the message has to be right when the commit is made, which only a check in code can ensure.
 Blocking by default matches what a user who never configured anything gets from areteloop's own rules; a user who wants the trailer can allow it in one line.
 A person's co-author trailer and a message that merely mentions the word are not affected.
+The same applies to a `Claude-Session:` trailer and a "Generated with Claude Code" line (#76): in a 12-milestone roadmap four simplifier commits carried `Claude-Session:` after the session was told to add it to every commit, and the branch had to be rewritten.
+A commit that gets through anyway is caught when its builder or simplifier reports, and the agent removes the line by amending that newest, unpushed commit with nothing staged; that is the only amend the guard allows, because it changes the message and nothing else before anyone has the commit.
 
 ## A check that cannot run is not a failing check
 

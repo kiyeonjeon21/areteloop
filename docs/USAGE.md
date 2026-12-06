@@ -288,7 +288,7 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
 For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
 
-`allowCoAuthorTrailer` (default `false`): agents' commits may not add an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`; the guard refuses the commit and the agent commits again without it.
+`allowCoAuthorTrailer` (default `false`): agents' commits may not carry agent attribution: an AI co-author trailer such as `Co-Authored-By: Claude ... <noreply@anthropic.com>`, a `Claude-Session:` trailer, or a "Generated with Claude Code" line. The guard refuses such a commit and the agent commits again without it; if one gets through, the builder's or simplifier's report is refused until it removes the line by amending that newest, unpushed commit, the one amend areteloop allows.
 Set it to `true` to keep Claude Code's default attribution in areteloop commits.
 
 Default models: `fable` for definer, planner and judge; `opus` for builder, reviewer and simplifier; `sonnet` for scoper, tester and shipper.

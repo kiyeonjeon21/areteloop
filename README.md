@@ -135,7 +135,7 @@ Optional.
 | Time and output token limits for a whole run (`--max-minutes`, `--max-tokens`) | none |
 | Path for single runs (`--light`, `--full`, or `path` in the configuration) | `auto` |
 | Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: scoper, tester, shipper. |
-| AI co-author trailer in agents' commits | refused (`allowCoAuthorTrailer: true` allows it) |
+| Agent attribution in agents' commits (AI `Co-Authored-By`, `Claude-Session`, "Generated with Claude Code") | refused (`allowCoAuthorTrailer: true` allows it) |
 
 A model that returns nothing is retried on the agent default, then on your session model, and the report says so.
 
