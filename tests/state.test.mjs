@@ -524,6 +524,35 @@ test('a specification file outside the repository is copied into the run, so res
   } finally { r.cleanup(); rmSync(outside, { recursive: true, force: true }) }
 })
 
+test('a roadmap that stopped at its last milestone\'s checkpoint resumes to ship, with that milestone\'s spec and plan', () => {
+  // Issue #71.
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build link pictures'), r.dir) } finally { process.chdir(cwd) }
+    const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'pictures', checkpoint: { needed: true, showUser: 'x', question: 'y' } }] }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
+    for (const id of ['M1', 'M2']) {
+      addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: id, output: { summary: `spec ${id}`, blockingQuestions: [], acceptanceCriteria: [] } })
+      addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: id, output: { approach: `plan ${id}`, tasks: [{ id: 'T1' }], checks: [] } })
+      addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: id, gatePassed: true, requiredChecks: [] } } })
+    }
+    finish(a.runId, { status: 'stopped', terminationReason: 'needs_review' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.deepEqual(res.passedMilestones, [{ id: 'M1' }, { id: 'M2' }])
+    assert.equal(res.afterCheckpoint, true)
+    assert.equal(res.finalMilestone.id, 'M2')
+    assert.equal(res.finalMilestone.spec.summary, 'spec M2')
+    assert.equal(res.finalMilestone.plan.approach, 'plan M2')
+    // Once it shipped, there is nothing more to ship.
+    addEvent(r.dir, a.runId, { role: 'shipper', phase: 'ship', iteration: 1, milestone: 'M2', output: { status: 'prepared' } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).finalMilestone, undefined)
+  } finally { r.cleanup() }
+})
+
 test('roadmap resume skips passed milestones, carries their checks, and retries a failed one with a full budget', () => {
   const r = tempRepo()
   try {

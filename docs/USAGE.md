@@ -159,7 +159,8 @@ The first milestone then checks it as cheaply as possible, before any plumbing i
 When the work's value depends on output quality that tests cannot judge (generated media, copy, model output), the report says so.
 
 A milestone whose output a person must look at is a checkpoint.
-After it passes its gate, the roadmap stops with `needs_review`, even with `--auto`, and says what to look at and what to decide.
+After it passes its gate, the roadmap stops with `needs_review`, even with `--auto`, and says what to look at and what to decide; on the last milestone it stops before shipping.
+After a checkpoint on the last milestone, `/areteloop:resume` alone runs test, review and the judge again at HEAD and ships only if they pass.
 `/areteloop:resume <your answer>` plans the milestones not built yet again from your answer, keeping the ones already built; `/areteloop:resume` alone builds them as planned.
 If checking the assumption needs something your constraints forbid, such as a paid API call, the roadmapper asks first, and your answer becomes part of the requirement.
 

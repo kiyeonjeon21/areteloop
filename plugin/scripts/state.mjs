@@ -538,6 +538,18 @@ function roadmapResume(run, evs) {
     carriedChecks: carried,
   })
   const next = roadmap.milestones.find(m => !passedIds.has(m.id))
+  // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
+  // hand over the last milestone's specification and plan, so the gate can run again before ship.
+  if (!next && roadmap.milestones.length) {
+    const lastM = roadmap.milestones[roadmap.milestones.length - 1]
+    const shipped = evs.some(e => e.role === 'shipper' && e.milestone === lastM.id)
+    if (!shipped) {
+      const mx = loopResume(evs.filter(e => e.milestone === lastM.id))
+      const f = { id: lastM.id }
+      for (const k of ['spec', 'plan', 'baseline']) if (mx[k] !== undefined) f[k] = mx[k]
+      extra.finalMilestone = f
+    }
+  }
   if (next) {
     const mx = loopResume(evs.filter(e => e.milestone === next.id))
     // A milestone that already failed gets its full iteration budget again on retry.
