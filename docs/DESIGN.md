@@ -352,6 +352,14 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** A general cache keyed on the tree hash: it needs every check to depend only on the tree, which a check that reads a database, a simulator or the network does not.
 
+## Shared documentation does not make tasks dependent
+
+**Choice.** The planner puts documentation that several tasks would edit into one last task, and declares only real dependencies. A plan of three or more tasks in which some dependency links two tasks that share only documentation goes back to the planner once, with those links; whatever it answers stands.
+
+**Why.** In a 5-milestone roadmap, the planner made a pure chain in three of the four milestones with more than one task. In one, five fixes and a docs task ran one after another although only two of them shared code: the rest shared `CLAUDE.md`, an ADR and docs they each wanted to edit ([#74](https://github.com/kiyeonjeon21/areteloop/issues/74)). The build phase was about half of the run's working time. The status now shows "tasks N, lanes M" for each milestone, so this is visible.
+
+**Rejected.** Cutting dependencies in code: whether one task needs another's code is something only the planner can judge, and a wrong cut builds against code that does not exist yet.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

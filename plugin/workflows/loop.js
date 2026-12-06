@@ -589,10 +589,57 @@ async function makePlan(feedback) {
     shellNote(),
     measuredTimes(),
   ].join('\n')
-  const plan = await call('planner', 'Plan', S.iteration, prompt, PLAN)
+  let plan = await call('planner', 'Plan', S.iteration, prompt, PLAN)
   const issue = planIssue(plan)
   if (issue) throw halt('invalid_plan', issue)
+  // Tasks chained only by shared documentation build one after another (#74): the
+  // planner is asked once to reconsider, and its answer stands. Dependencies are never cut in code.
+  const links = docChain(plan)
+  if (links) {
+    log(`${links.length} task dependenc${links.length === 1 ? 'y shares' : 'ies share'} only documentation (${planShape(plan)}); asking the planner to reconsider`)
+    const again = await call('planner', 'Plan', S.iteration, [
+      prompt,
+      section('Your plan', json(plan)),
+      section('These dependencies link tasks that share no file except documentation', json(links)),
+      'A dependency only because two tasks edit the same document makes them build one after another. Move the shared documentation edits into one last task that depends on the others, and remove dependencies that are not real. Where a dependency is real (one task uses code, types or data another creates), keep it and say why in that task\'s description. Return the complete plan.',
+    ].join('\n'), PLAN, { label: 'revise plan' })
+    const issue2 = planIssue(again)
+    if (issue2) throw halt('invalid_plan', issue2)
+    S.trace.push({ iteration: S.iteration, event: 'plan_chain_revised', before: planShape(plan), after: planShape(again) })
+    plan = again
+  }
   return settleChecks(plan)
+}
+
+// Documentation files: Markdown, reStructuredText and plain text, and anything under docs/.
+function isDocPath(f) {
+  return /\.(md|mdx|rst|txt|adoc)$/i.test(f) || /(^|\/)docs?\//i.test(f)
+}
+
+// In a plan of three or more tasks, the dependencies whose two tasks share files, all of them
+// documentation: the signature of tasks chained only because each edits CLAUDE.md or a common doc
+// (#74). A dependency that shares code, or nothing (one task uses what another creates), is not
+// listed. Null when there is none.
+function docChain(plan) {
+  const tasks = plan.tasks
+  if (tasks.length < 3) return null
+  const links = []
+  for (const t of tasks) {
+    for (const d of t.dependsOn) {
+      const o = tasks.find(x => x.id === d)
+      if (!o) continue
+      const shared = t.files.filter(f => overlaps([f], o.files))
+      if (shared.length && shared.every(isDocPath)) links.push({ task: t.id, dependsOn: d, sharedFiles: shared })
+    }
+  }
+  return links.length ? links : null
+}
+
+// "tasks N, lanes M": how many tasks, and the most that can be built at once.
+function planShape(plan) {
+  if (!plan || !Array.isArray(plan.tasks)) return ''
+  const lanes = toWaves(plan.tasks).reduce((m, w) => Math.max(m, toLanes(w).length), 0)
+  return `tasks ${plan.tasks.length}, lanes ${lanes}`
 }
 
 async function build(tasks, it, allowParallel) {
@@ -1581,6 +1628,7 @@ function summarize() {
       return `${u.id}${c ? ` ${c.status}` : ''}: ${u.description}${via}`
     }) : [],
     questions: S.spec ? S.spec.blockingQuestions : [],
+    shape: planShape(S.plan),
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     mergedChecks: S.mergedChecks,

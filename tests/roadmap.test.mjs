@@ -56,6 +56,8 @@ test('every milestone passes its own gate, and only the last one ships', async (
   assert.equal(calls.filter(c => c.role === 'judge').length, 3)
   // Each milestone result is recorded, then one final report.
   assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+  // Each record says how parallel the milestone's plan was (#74).
+  assert.deepEqual(recorded.slice(0, 3).map(r => r.result.result.shape), ['tasks 1, lanes 1', 'tasks 1, lanes 1', 'tasks 1, lanes 1'])
 })
 
 test('without --auto the roadmap stops after splitting', async () => {

@@ -146,6 +146,38 @@ test('a simplification that changed only documentation is not tested again; one 
   }
 })
 
+test('a chain of tasks linked only by shared documentation is sent back to the planner once', async () => {
+  // Issue #74: four tasks each touching CLAUDE.md became one lane; the planner may keep a real chain.
+  const chain = plan({ tasks: [task('T1', ['src/a.js', 'CLAUDE.md']), task('T2', ['src/b.js', 'CLAUDE.md'], ['T1']), task('T3', ['src/c.js', 'docs/status.md'], ['T2']), task('T4', ['src/d.js', 'docs/status.md'], ['T3'])] })
+  const fixed = plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['src/c.js']), task('T4', ['src/d.js']), task('T5', ['CLAUDE.md', 'docs/status.md'], ['T1', 'T2', 'T3', 'T4'], 'small')] })
+  const { result, calls } = await runLoop(baseArgs(), happy({ planner: [chain, fixed], builder: built(['T1', 'T2', 'T3', 'T4', 'T5']) }))
+  const re = calls.find(c => c.label === 'revise plan')
+  assert.ok(re)
+  assert.match(re.prompt, /"sharedFiles": \[\s*"CLAUDE\.md"\s*\]/)
+  assert.equal(calls.filter(c => c.role === 'planner').length, 2)
+  const t = result.trace.find(x => x.event === 'plan_chain_revised')
+  assert.deepEqual([t.before, t.after], ['tasks 4, lanes 1', 'tasks 5, lanes 4'])
+  assert.equal(result.summary.shape, 'tasks 5, lanes 4')
+  // The planner's second answer stands, even if it keeps the chain.
+  const kept = await runLoop(baseArgs(), happy({ planner: [chain, chain], builder: built(['T1', 'T2', 'T3', 'T4']) }))
+  assert.equal(kept.calls.filter(c => c.role === 'planner').length, 2)
+  assert.equal(kept.result.summary.shape, 'tasks 4, lanes 1')
+  // The issue's case: one link really shares code, the others only documentation; only those are listed.
+  const mixed = plan({ tasks: [task('T1', ['crates/engine/lib.rs', 'CLAUDE.md']), task('T2', ['crates/outbox.rs', 'CLAUDE.md'], ['T1']), task('T3', ['crates/outbox.rs', 'docs/architecture.svg'], ['T2']), task('T4', ['ios/Push.swift', 'docs/architecture.svg'], ['T3'])] })
+  const m = await runLoop(baseArgs(), happy({ planner: [mixed, mixed], builder: built(['T1', 'T2', 'T3', 'T4']) }))
+  const listed = m.calls.find(c => c.label === 'revise plan').prompt.split('These dependencies link tasks that share no file except documentation')[1].split('A dependency only')[0]
+  assert.deepEqual([...listed.matchAll(/"task": "(T\d)",\s*"dependsOn": "(T\d)"/g)].map(x => `${x[1]}<-${x[2]}`), ['T2<-T1', 'T4<-T3'])
+  // Links that share code or nothing, two tasks, and a final documentation task are not questioned.
+  for (const p of [
+    plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/a.js', 'README.md'], ['T1']), task('T3', ['src/c.js'], ['T2'])] }),
+    plan({ tasks: [task('T1', ['src/a.js', 'CLAUDE.md']), task('T2', ['src/b.js', 'CLAUDE.md'], ['T1'])] }),
+    plan({ tasks: [task('T1', ['src/a.js']), task('T2', ['src/b.js']), task('T3', ['CLAUDE.md'], ['T1', 'T2'])] }),
+  ]) {
+    const r = await runLoop(baseArgs(), happy({ planner: p, builder: built(p.tasks.map(x => x.id)) }))
+    assert.ok(!r.calls.some(c => c.label === 'revise plan'), JSON.stringify(p.tasks.map(x => x.files)))
+  }
+})
+
 test('maximum iteration exhaustion stops without shipping', async () => {
   let n = 0
   const { result, roles } = await runLoop(baseArgs({ limits: { maxIterations: 3, maxStalled: 10 } }), happy({
