@@ -62,7 +62,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--max-iterations N` | 5 | Build-test-review-judge iterations before stopping (1-20). |
 | `--max-stalled N` | 2 | Consecutive iterations without fewer gate failures before stopping (1-10). |
 | `--max-agents N` | 60 | Agent invocations per run (5-500). |
-| `--max-parallel N` | 3 | Parallel builder worktrees (1-8). |
+| `--max-parallel N` | 3 | Parallel builder worktrees (1-8). The status shows each milestone's plan as "tasks N, lanes M"; tasks made dependent only by shared documentation go back to the planner once. |
 | `--model ROLE=MODEL` | see below | Model for one role. Repeatable. |
 | `--base REF` | merge base with the default branch | Diff base for standalone test, review, simplify and ship. |
 | `--run ID` | active or latest run | Which run to resume or attach to. |

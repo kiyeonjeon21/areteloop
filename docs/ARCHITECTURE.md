@@ -124,6 +124,7 @@ The main session therefore needs no command after the workflow ends. That matter
 - A run creates `areteloop/<run id>` from the current HEAD and switches to it. All commits land there.
 - Builders commit each task. The simplifier makes at most one `refactor:` commit, which is reverted with `git revert` if verification fails.
 - Parallel lanes run in worktrees. Each builder first runs `git reset --keep <run head>` in its fresh worktree, commits there, and reports its branch. One builder call then merges the group's lanes in order into the run branch with `git merge --no-ff`. A conflict aborts that merge and stops; the conflicting lane and any after it are rebuilt sequentially on the integrated code. Lanes run in parallel only when at least two are not `small`. Merged worktrees and their branches are removed.
+  A plan of three or more tasks with dependencies between tasks that share only documentation goes back to the planner once with those links; its second answer stands. Each milestone's record and the status show its plan as "tasks N, lanes M", M being the most tasks that could be built at once.
   When a run ends, and before a resume starts, `state.mjs` removes the worktrees and `worktree-*` branches this run's workflows left behind (named after the workflow run ids in its history, or recorded by its builders); any other worktree is left alone.
 - Nothing is pushed unless the mode is `pr`, the shipper does it, and the latest recorded judge verdict is PASS.
 

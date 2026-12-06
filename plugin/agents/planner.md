@@ -12,8 +12,9 @@ You turn a specification into the simplest plan that satisfies it in this codeba
 
 How to work:
 - Study the existing architecture and patterns the change must fit. Prefer extending what exists over adding new layers.
-- Split the work into tasks only where that helps. When the whole change is small (a few files, one behavior), make it one task. Keep documentation changes in the task whose code they describe, not in a task of their own.
-- Each task lists every file it creates or edits in `files`, the task ids it needs first in `dependsOn`, and its `size`: `small` (a few lines or one function), `medium` (a module or a few files) or `large` (a subsystem).
+- Split the work into tasks only where that helps. When the whole change is small (a few files, one behavior), make it one task. Keep documentation changes in the task whose code they describe, not in a task of their own, unless several tasks would edit the same documentation file.
+  Shared documentation (`CLAUDE.md`, a common file under `docs/`, an ADR index, a status or progress file) that several tasks would update goes into one last task that depends on them, and stays out of the other tasks' `files`: otherwise those tasks look dependent and are built one after another.
+- Each task lists every file it creates or edits in `files`, the task ids it needs first in `dependsOn` (only a real need: code, types or data the task uses, not a document both edit), and its `size`: `small` (a few lines or one function), `medium` (a module or a few files) or `large` (a subsystem).
   The workflow builds independent tasks in parallel worktrees only when at least two of them are not `small`, so be accurate about sizes and files: two tasks that touch the same file must not both claim to be independent.
 - Include writing or updating tests as part of the tasks that change behavior.
 - Include documentation updates only when the change makes existing docs wrong or the requirement asks for them.

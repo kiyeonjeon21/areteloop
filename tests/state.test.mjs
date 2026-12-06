@@ -562,7 +562,7 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
     const roadmap = { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }, { id: 'M2', title: 'two' }, { id: 'M3', title: 'three' }] }
     addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: roadmap })
-    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }, { name: 'scope-M1', command: '! grep -- --top src', kind: 'other', required: true }] } } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, shape: 'tasks 3, lanes 2', requiredChecks: [{ name: 'test-M1', command: 'npm test', kind: 'test', required: true }, { name: 'scope-M1', command: '! grep -- --top src', kind: 'other', required: true }] } } })
     addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M2', output: { blockingQuestions: [], acceptanceCriteria: [] } })
     addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M2', output: { tasks: [{ id: 'T1' }], checks: [] } })
     addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 1, milestone: 'M2', output: { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir } })
@@ -581,6 +581,8 @@ test('roadmap resume skips passed milestones, carries their checks, and retries 
     const text = statusData(a.runId, r.dir).milestones
     // While the resume runs, M2 is being retried; its earlier failure is not its current state (issue #11).
     assert.deepEqual(text.map(m => m.state), ['passed', 'retrying (last attempt: max_iterations)', 'pending'])
+    // How parallel each milestone's plan was (#74): from its record, or its plan's task count while it runs.
+    assert.deepEqual(text.map(m => m.shape), ['tasks 3, lanes 2', 'tasks 1', ''])
   } finally { r.cleanup() }
 })
 

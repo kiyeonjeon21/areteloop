@@ -333,6 +333,8 @@ async function recordMilestone(m, res, stat) {
     tokensSpent: tokensSpent(),
     agentCalls: stat.agentCalls,
     iterations: stat.iterations,
+    // "tasks N, lanes M" (#74): how much of the milestone could be built in parallel.
+    shape: res && res.summary && typeof res.summary.shape === 'string' ? res.summary.shape : '',
     milestone: m.id,
     title: m.title,
     status: res ? res.status : 'stopped',
