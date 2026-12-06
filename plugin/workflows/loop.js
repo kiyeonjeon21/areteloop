@@ -639,7 +639,7 @@ async function buildParallel(lanes, it) {
       }
     }
     if (usable.length) {
-      const merge = await call('builder', 'Build', it, integratePrompt(usable), integrateSchema(usable.map(u => u.lane.map(t => t.id))), { label: `integrate ${usable.map(u => ids(u.lane)).join(' ')}` })
+      const merge = await call('builder', 'Build', it, integratePrompt(usable, base), integrateSchema(usable.map(u => u.lane.map(t => t.id))), { label: `integrate ${usable.map(u => ids(u.lane)).join(' ')}` })
       setHead(merge.headSha)
       usable.forEach((u, k) => {
         const out = merge.lanes[`lane${k + 1}`]
@@ -1127,14 +1127,17 @@ function isSlow(c) {
   return c.slow === true || c.kind === 'e2e' || S.measuredSlow.has(c.name)
 }
 
-function integratePrompt(usable) {
+// Lanes are applied with cherry-pick, not merged, so the run branch stays linear (#68): each lane's
+// commits are copied onto the run branch as they are, and no merge commit is made. The run branch's
+// existing commits are never rewritten. Each lane started at `base`, so base..branch is exactly its work.
+function integratePrompt(usable, base) {
   return [
     `Integrate ${usable.length} finished worktree lane(s) into the run branch ${REPO.runBranch} in the main repository at ${REPO.root}, in the order below. Run exactly these steps there.`,
     `First confirm \`git rev-parse --abbrev-ref HEAD\` prints ${REPO.runBranch} and \`git status --porcelain\` is empty; otherwise report every lane merged=false and explain in notes.`,
     ...usable.map((u, k) => [
       `lane${k + 1} (tasks ${ids(u.lane)}; report taskIds exactly as ${JSON.stringify(u.lane.map(t => t.id))}):`,
-      `  \`git merge --no-ff --no-edit ${u.r.branch}\`. If it conflicts: \`git merge --abort\`, report this lane conflict=true with the conflicting files, report every later lane merged=false and conflict=false, and stop. Do not resolve conflicts.`,
-      `  If it merged: \`git worktree remove ${u.r.worktreePath}\` and \`git branch -d ${u.r.branch}\`, and report this lane merged=true.`,
+      `  \`git cherry-pick ${base}..${u.r.branch}\`. If it stops on a conflict: \`git cherry-pick --abort\`, report this lane conflict=true with the conflicting files, report every later lane merged=false and conflict=false, and stop. Do not resolve conflicts.`,
+      `  If every commit applied: \`git worktree remove ${u.r.worktreePath}\` and \`git branch -D ${u.r.branch}\` (its commits are now on the run branch as copies, so \`-d\` would refuse; the plugin allows \`-D\` only when every commit of the branch is on HEAD), and report this lane merged=true.`,
     ].join('\n')),
     'Finally report the run branch HEAD sha.',
   ].join('\n')
