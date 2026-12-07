@@ -1,6 +1,6 @@
 {
   "name": "areteloop",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "areteloop: a quality-gated development loop. A Claude Code plugin, and a runner that drives the same loop with other coding-agent CLIs. No runtime dependencies.",
   "license": "MIT",

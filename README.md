@@ -147,9 +147,9 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-06:
+With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-07:
 
-- Deterministic tests (`npm test`, 288 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- Deterministic tests (`npm test`, 291 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
 - The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
@@ -191,6 +191,7 @@ With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-06:
 | 31 | 0.7.0 dev | The standalone runner (`runner/cli.mjs`): one requirement (add a flag to a small Node CLI) through Codex, OpenCode and Claude Code | All three passed the gate on the light path: Codex in 274 seconds, OpenCode with `google/gemini-3.6-flash` in 157, Claude with `sonnet` in 92; each commit was checked by hand. Two failures found on the way are fixed: Codex's sandbox kept `.git` read-only, so its first builder could not commit (`repeated_failure`), and the Claude adapter's builder added an AI co-author trailer, which the runner now stops. |
 | 32 | 0.7.1 dev | A two-milestone roadmap on a small Node CLI (`--shout`, then an ASCII `--banner` whose look a person must judge) | The roadmapper put a checkpoint on the last milestone, M2. Both milestones passed, and the run stopped with `needs_review` before shipping (#71; $4.39, 11 minutes). `/areteloop:resume` without an answer ran the tester, reviewer and judge again on the same HEAD, then shipped: `ready`, `quality_gate_passed` ($1.20, 3 minutes). None of the three commits carried an attribution line (#76), and the working tree was clean after the judge (#72). |
 | 33 | 0.8.0 dev | A two-milestone roadmap on a small Node CLI: two independent commands (`wc`, `freq`), then `help` | Both milestones passed ($4.83, 12 minutes). M1's planner made one small task and two medium ones; the two ran in parallel worktrees and were cherry-picked onto the run branch, which had 4 commits and no merge commit (#68), and status showed `tasks 3, lanes 2` (#74). M2 started on the commit M1 last tested and ran no baseline (#73). A watcher kept `caffeinate -i -w` running during the run and ended with it (#67). No commit carried an attribution line. |
+| 34 | 0.8.1 dev | A full-path run on a small Node CLI with a 35-second integration test, with `/areteloop:status` sampled every 10 seconds (#87) | Passed in one iteration ($1.82, 5 minutes). Status named each agent's latest command as it worked, and showed `Running now: tester, npm run test:integration` while the slow test ran, at the baseline and again in the test pass. The judge passed on its first verdict, so the log line and the iteration numbers of a failed gate were not exercised. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32 and 33, where commit messages were checked, no commit carried a co-author trailer.
