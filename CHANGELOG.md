@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.8.1] - 2026-12-07
+
+### Bug fixes
+
+- Show what a run is doing between recorded steps, and when a failed gate sends it back to Build (#87) (#88)
+
+### Documentation
+
+- Record the 0.8.1 run, and set version 0.8.1
+
 ## [0.8.0] - 2026-12-06
 
 ### Features
