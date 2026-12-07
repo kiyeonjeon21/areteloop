@@ -108,7 +108,7 @@ Only `.claude/worktrees/` and `.claude/scratch/` are added to `.git/info/exclude
 | `args.json` | `state.mjs` `prepare` | the full workflow args of the latest attempt, which `hook.mjs` puts into the Workflow call in place of the reference `{areteloopArgs: {runId, attempt}}` |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
 | `usage.jsonl` | `hook.mjs` on `SubagentStop`; `state.mjs` status for agents of ended attempts that have none (`backfilled`) | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript |
-| `timings.jsonl` | `hook.mjs` on the tester's Bash `PreToolUse` and `PostToolUse` | when each of the tester's Bash calls started and ended, and whether it went on in the background; a test report whose durations are clearly shorter is refused |
+| `timings.jsonl` | `hook.mjs` on every areteloop agent's Bash `PreToolUse` and `PostToolUse` | when each agent's Bash calls started and ended, with its role (status shows a call still running); for the tester's calls, and whether it went on in the background; a test report whose durations are clearly shorter is refused |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |
 | `.claude/scratch/areteloop-<run id>/` in the project | agents | the run's scratch directory for scripts, screenshots and logs, excluded from git through `.git/info/exclude`; its path is kept in `run.json`, and it is removed when the run ends, is stopped, or resumes |

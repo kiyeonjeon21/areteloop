@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { inhibitor, endReason, slept, onPath, SLEEP_GAP_MS } from '../plugin/scripts/awake.mjs'
+import { inhibitor, endReason, slept, onPath, SLEEP_GAP_MS, lastActivity } from '../plugin/scripts/awake.mjs'
 import { prepare, statusData, startKeepAwake, stopKeepAwake, activeMs, elapsedMs, finish, stop } from '../plugin/scripts/state.mjs'
 import { tempRepo } from './helpers.mjs'
 
@@ -67,6 +67,19 @@ test('the watcher ends when the run stops, its state is gone, or nothing was rec
   assert.match(endReason(null, now, now), /gone/)
   assert.match(endReason({ status: 'running' }, now - 3 * 3600 * 1000 - 1, now), /nothing was recorded for 180 minutes/)
   assert.equal(endReason({ status: 'running' }, NaN, now), '')
+})
+
+test('a command an agent runs counts as activity, so a long check does not end the watcher', () => {
+  // The hook records every agent's Bash calls (#87), in timings.jsonl.
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-act-'))
+  try {
+    writeFileSync(join(dir, 'events.jsonl'), '')
+    const before = lastActivity(dir)
+    writeFileSync(join(dir, 'timings.jsonl'), '{}\n')
+    assert.ok(lastActivity(dir) >= before)
+    rmSync(join(dir, 'events.jsonl'))
+    assert.ok(Number.isFinite(lastActivity(dir)), 'timings.jsonl alone is activity')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('a tick that came much later than due records the stretch the machine slept', () => {

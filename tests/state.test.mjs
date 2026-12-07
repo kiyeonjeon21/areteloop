@@ -1362,3 +1362,55 @@ test('roadmap resume hands the next milestone the last passed milestone\'s final
     assert.deepEqual(res.priorTest.checks, [{ name: 'test', command: 'npm run test', exitCode: 0, status: 'passed', failures: [], durationSeconds: 12 }])
   } finally { r.cleanup() }
 })
+
+test('status shows the command an agent is running now, and the last activity after the last finished step', () => {
+  // Issue #87: a tester 9 minutes into one command looked like a run stopped at the builder.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    const ago = m => new Date(Date.now() - m * 60000).toISOString()
+    const run = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'))
+    run.history[0].startedAt = ago(60)
+    writeFileSync(join(dir, 'run.json'), JSON.stringify(run))
+    const t = l => appendFileSync(join(dir, 'timings.jsonl'), JSON.stringify(l) + '\n')
+    // Before the attempt: ignored. A finished builder's call the hook never saw end: not running.
+    t({ at: ago(90), edge: 'start', role: 'tester', agentId: 'old', toolUseId: 'u0', command: 'make old' })
+    t({ at: ago(20), edge: 'start', role: 'builder', agentId: 'b1', toolUseId: 'u1', command: 'npm test' })
+    addEvent(r.dir, a.runId, { role: 'builder', phase: 'build', iteration: 2, agentId: 'b1', output: { status: 'done' } })
+    const events = join(dir, 'events.jsonl')
+    const evs = readFileSync(events, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    evs[evs.length - 1].at = ago(13)
+    writeFileSync(events, evs.map(e => JSON.stringify(e)).join('\n') + '\n')
+    t({ at: ago(9), edge: 'start', role: 'tester', agentId: 't2', toolUseId: 'u2', command: 'make   ios-screenshots' })
+    const text = () => execFileSync('node', [STATE, 'status', a.runId], { cwd: r.dir, encoding: 'utf8', env })
+    let s = text()
+    assert.match(s, /Last finished step: builder in build, iteration 2/)
+    assert.match(s, /Running now: tester, `make ios-screenshots` for 9 min/)
+    assert.doesNotMatch(s, /make old|`npm test`/)
+    assert.equal(JSON.parse(execFileSync('node', [STATE, 'status', a.runId, '--json'], { cwd: r.dir, encoding: 'utf8', env })).activity.running[0].role, 'tester')
+    // Once it ended: the last activity, and no stale warning while commands keep coming.
+    t({ at: ago(1), edge: 'end', role: 'tester', agentId: 't2', toolUseId: 'u2' })
+    s = text()
+    assert.doesNotMatch(s, /Running now/)
+    assert.match(s, /Last activity: tester ran a command 1 min ago/)
+    // Under a minute in seconds, not "0 min".
+    t({ at: new Date(Date.now() - 20000).toISOString(), edge: 'start', role: 'tester', agentId: 't3', toolUseId: 'u5', command: 'npm run test:integration' })
+    assert.match(text(), /Running now: tester, `npm run test:integration` for 2\d s\n/)
+    t({ at: new Date().toISOString(), edge: 'end', role: 'tester', agentId: 't3', toolUseId: 'u5' })
+    // A quiet run is still reported as quiet, but a long-running command is not "nothing recorded".
+    const quiet = readFileSync(join(dir, 'timings.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(l => l.toolUseId === 'u2').map(l => ({ ...l, at: ago(l.edge === 'end' ? 40 : 50) }))
+    writeFileSync(join(dir, 'timings.jsonl'), quiet.map(l => JSON.stringify(l)).join('\n') + '\n')
+    evs[evs.length - 1].at = ago(35)
+    writeFileSync(events, evs.map(e => JSON.stringify(e)).join('\n') + '\n')
+    assert.match(text(), /Nothing has been recorded for 35 min/)
+    // A command that ran recently counts as activity, even after an old step.
+    t({ at: ago(3), edge: 'start', role: 'reviewer', agentId: 'r1', toolUseId: 'u4', command: 'git diff' })
+    t({ at: ago(2), edge: 'end', role: 'reviewer', agentId: 'r1', toolUseId: 'u4' })
+    assert.doesNotMatch(text(), /Nothing has been recorded/)
+    assert.match(text(), /Last activity: reviewer ran a command 2 min ago/)
+    t({ at: ago(45), edge: 'start', role: 'judge', agentId: 'j1', toolUseId: 'u3', command: 'make e2e' })
+    assert.doesNotMatch(text(), /Nothing has been recorded/)
+    assert.match(text(), /Running now: judge, `make e2e` for 45 min/)
+  } finally { r.cleanup() }
+})

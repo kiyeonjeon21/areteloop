@@ -504,7 +504,25 @@ async function loop() {
       continue
     }
     tasks = remediationTasks(ev, blocking, judge, it)
+    // The run goes back to Build: say so where the user watches progress (#87), since the next
+    // iteration's agents appear under phases that already finished once.
+    log(`iteration ${it}: the quality gate failed (${gateFailure(ev, blocking, judge, it)}); iteration ${it + 1} fixes ${tasks.length} item(s)`)
   }
+}
+
+function gateFailure(ev, blocking, judge, it) {
+  const parts = []
+  if (ev.failing.length) parts.push(`${ev.failing.length} failing check(s)`)
+  if (ev.dirty) parts.push('uncommitted changes')
+  if (blocking.length) parts.push(`${blocking.length} blocking finding(s)`)
+  if (judge && judge.verdict !== 'PASS') parts.push(`judge #${it} ${judge.verdict}`)
+  else if (judge) parts.push(`judge #${it} found unmet criteria`)
+  return parts.join(', ') || 'no verification evidence'
+}
+
+// Builders of a later iteration carry its number in their label, like test #2 and judge #2 (#87).
+function nth(it) {
+  return it > 1 ? ` #${it}` : ''
 }
 
 async function shipOnly() {
@@ -658,7 +676,7 @@ async function build(tasks, it, allowParallel) {
 }
 
 async function buildSequential(tasks, it) {
-  const out = await call('builder', 'Build', it, builderPrompt(tasks, null), BUILD, { label: `build ${ids(tasks)}` })
+  const out = await call('builder', 'Build', it, builderPrompt(tasks, null), BUILD, { label: `build ${ids(tasks)}${nth(it)}` })
   acceptBuild(out, tasks)
 }
 
@@ -668,7 +686,7 @@ async function buildParallel(lanes, it) {
     const base = S.head
     log(`building ${group.length} independent lane(s) in parallel worktrees from ${short(base)}`)
     const results = await parallel(group.map(lane => () =>
-      call('builder', 'Build', it, builderPrompt(lane, base, true), BUILD, { label: `build ${ids(lane)} (worktree)`, isolation: 'worktree' })
+      call('builder', 'Build', it, builderPrompt(lane, base, true), BUILD, { label: `build ${ids(lane)} (worktree)${nth(it)}`, isolation: 'worktree' })
         .catch(e => ({ __error: e })),
     ))
     // Integrate every usable lane in one call, in order; a lane that failed, conflicted or was not
@@ -686,7 +704,7 @@ async function buildParallel(lanes, it) {
       }
     }
     if (usable.length) {
-      const merge = await call('builder', 'Build', it, integratePrompt(usable, base), integrateSchema(usable.map(u => u.lane.map(t => t.id))), { label: `integrate ${usable.map(u => ids(u.lane)).join(' ')}` })
+      const merge = await call('builder', 'Build', it, integratePrompt(usable, base), integrateSchema(usable.map(u => u.lane.map(t => t.id))), { label: `integrate ${usable.map(u => ids(u.lane)).join(' ')}${nth(it)}` })
       setHead(merge.headSha)
       usable.forEach((u, k) => {
         const out = merge.lanes[`lane${k + 1}`]

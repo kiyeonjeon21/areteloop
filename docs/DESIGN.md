@@ -386,6 +386,14 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Rejected.** Switching automatically at the next milestone: a workflow cannot replace its own script, and stopping is the user's call. The end-of-run report: the main session reports the old workflow's own return value, so the newer version's code is not there to add the line.
 
+## Status shows what is running between recorded steps
+
+**Choice.** The hook records every areteloop agent's shell commands as they start and end, with the agent's role, and status shows a command still running ("Running now: tester, `make ios-screenshots` for 9 min") under the last finished step. When the quality gate fails, the workflow logs why and what the next iteration fixes, and builders after the first iteration carry its number in their label, like `test #2`.
+
+**Why.** After a judge FAIL, a tester spent ten minutes on one command in iteration 2, and status named the builder that had finished 13 minutes earlier, as if the run had stopped; `/workflows` showed nothing new after Judge ([#87](https://github.com/kiyeonjeon21/areteloop/issues/87)). The hook already saw those commands; only the tester's were kept, for its duration check.
+
+**Rejected.** Reading the workflow runtime's journal or the agents' transcripts for the agent in progress: neither format is documented. Changing the workflow's phase list so a second iteration has phases of its own: how `/workflows` draws repeated phases was not observed, so the change could not be checked.
+
 ## Substitute evidence is declared before the judge looks
 
 **Choice.** Each user-visible change in the specification says whether it can be checked live under the user's stated constraints. When it cannot, the definer quotes the constraint and names the evidence the judge must check instead. The judge reports how it checked each change, and the gate accepts `substitute` only for a change declared that way. When the judge could not check an undeclared change, the definer decides once, from the user's constraints only, and only those three fields of the specification may change.

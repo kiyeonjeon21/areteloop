@@ -218,12 +218,15 @@ function shellRejected(c) {
 // derived from these numbers. A live run's tester reported 1 s for a 320 s suite, because it had no
 // way to time it. Only a report well below the measured time is refused; a call that ran several
 // checks at once is not attributed to any of them.
+// Every areteloop agent's Bash calls are recorded, with its role, so status can show what is
+// running now (#87); the tester's duration check reads only the tester's own calls, by agent id.
 export function noteBashTiming(input, edge) {
-  if (input.agent_type !== 'areteloop:tester' || input.tool_name !== 'Bash' || typeof input.tool_use_id !== 'string') return false
+  const agentType = String(input.agent_type || '')
+  if (!agentType.startsWith('areteloop:') || input.tool_name !== 'Bash' || typeof input.tool_use_id !== 'string') return false
   const root = mainRoot(input.cwd || process.cwd())
   const runId = root && readCurrent(root)
   if (!runId || !existsSync(join(runDir(root, runId), 'run.json'))) return false
-  const line = { at: new Date().toISOString(), edge, agentId: input.agent_id || null, toolUseId: input.tool_use_id }
+  const line = { at: new Date().toISOString(), edge, role: agentType.slice('areteloop:'.length), agentId: input.agent_id || null, toolUseId: input.tool_use_id }
   if (edge === 'start') line.command = String((input.tool_input && input.tool_input.command) || '').slice(0, 2000)
   if (edge === 'end') line.background = !!(input.tool_response && input.tool_response.backgroundTaskId)
   appendJSONL(join(runDir(root, runId), 'timings.jsonl'), redact(line))
