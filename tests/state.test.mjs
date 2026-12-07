@@ -1394,6 +1394,10 @@ test('status shows the command an agent is running now, and the last activity af
     s = text()
     assert.doesNotMatch(s, /Running now/)
     assert.match(s, /Last activity: tester ran a command 1 min ago/)
+    // Under a minute in seconds, not "0 min".
+    t({ at: new Date(Date.now() - 20000).toISOString(), edge: 'start', role: 'tester', agentId: 't3', toolUseId: 'u5', command: 'npm run test:integration' })
+    assert.match(text(), /Running now: tester, `npm run test:integration` for 2\d s\n/)
+    t({ at: new Date().toISOString(), edge: 'end', role: 'tester', agentId: 't3', toolUseId: 'u5' })
     // A quiet run is still reported as quiet, but a long-running command is not "nothing recorded".
     const quiet = readFileSync(join(dir, 'timings.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(l => l.toolUseId === 'u2').map(l => ({ ...l, at: ago(l.edge === 'end' ? 40 : 50) }))
     writeFileSync(join(dir, 'timings.jsonl'), quiet.map(l => JSON.stringify(l)).join('\n') + '\n')

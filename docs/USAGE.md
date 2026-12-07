@@ -373,7 +373,7 @@ What is different from the plugin:
 The report separates the current attempt from earlier ones.
 It shows when the current attempt started and when each step was recorded.
 A result from an earlier attempt is shown as one line, not as the current detail, and a milestone being retried shows `retrying (last attempt: <reason>)`.
-While a run works, the report names the last finished step and, below it, any command an agent is running now and for how long (`Running now: tester, \`make e2e\` for 9 min`), or the last command an agent ran after that step.
+While a run works, the report names the last finished step and, below it, any command an agent is running now and for how long (`Running now: tester, \`make e2e\` for 9 min`, or seconds under a minute), or the last command an agent ran after that step.
 These come from the agents' shell commands as the plugin's hook saw them start and end, so an agent that is only reading files or thinking shows no command until its next one.
 When a running run has recorded nothing for 30 minutes, neither a step nor a command, the report says so; a command still running is not "nothing".
 A long step can take that long, but if the workflow is gone (the session ended, the computer slept, or you stopped it), run `/areteloop:stop`; `/areteloop:resume` also closes an interrupted attempt before it starts the next one.

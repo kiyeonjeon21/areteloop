@@ -1389,9 +1389,13 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.lastEvent) lines.push(`Last finished step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
   const act = d.activity
   if (act) {
-    const mins = at => Math.max(0, Math.round((now - Date.parse(at)) / 60000))
-    for (const r of act.running) lines.push(`Running now: ${r.role}, \`${r.command}\` for ${mins(r.startedAt)} min`)
-    if (!act.running.length && act.last) lines.push(`Last activity: ${act.last.role} ran a command ${mins(act.last.at)} min ago`)
+    // Under a minute in seconds, so a command that just started does not read "0 min".
+    const span = at => {
+      const s = Math.max(0, Math.round((now - Date.parse(at)) / 1000))
+      return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`
+    }
+    for (const r of act.running) lines.push(`Running now: ${r.role}, \`${r.command}\` for ${span(r.startedAt)}`)
+    if (!act.running.length && act.last) lines.push(`Last activity: ${act.last.role} ran a command ${span(act.last.at)} ago`)
   }
   if (run.status === 'running' && !(act && act.running.length)) {
     const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt, act && act.last && act.last.at].filter(Boolean).sort().pop()
