@@ -222,6 +222,22 @@ test('judge FAIL leads to targeted remediation from its required fixes', async (
   assert.match(calls.filter(c => c.role === 'builder')[1].prompt, /fix sum/)
 })
 
+test('a failed gate says that the run goes back to Build, and later builders carry the iteration number', async () => {
+  // Issue #87: after a judge FAIL, iteration 2 looked stopped in /workflows.
+  const { calls, logs } = await runLoop(baseArgs(), happy({
+    // The baseline, iteration 1 (a failing check), then green.
+    tester: [green(), red(['sum adds']), green()],
+    judge: [verdict('FAIL'), verdict('PASS')],
+    builder: [built(['T1']), built([]), built([])],
+  }))
+  assert.ok(logs.includes('iteration 1: the quality gate failed (1 failing check(s)); iteration 2 fixes 1 item(s)'), logs.join('\n'))
+  assert.ok(logs.includes('iteration 2: the quality gate failed (judge #2 FAIL); iteration 3 fixes 1 item(s)'), logs.join('\n'))
+  const labels = calls.filter(c => c.role === 'builder').map(c => c.label)
+  assert.equal(labels[0], 'build T1')
+  assert.match(labels[1], / #2$/)
+  assert.match(labels[2], / #3$/)
+})
+
 test('unresolved issues name the judge\'s required fixes', async () => {
   const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ judge: verdict('FAIL'), shipper: never('shipper') }))
   assert.ok(result.unresolved.includes('judge requires: fix sum'))

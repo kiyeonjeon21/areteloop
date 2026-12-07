@@ -1190,6 +1190,7 @@ export function statusData(runId, cwd) {
   const byRole = {}
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
   const lastEvent = ev[ev.length - 1] || null
+  const activity = run.status === 'running' ? activityOf(dir, run.history[run.history.length - 1], ev, lastEvent) : null
   const lastTestEvent = [...ev].reverse().find(e => e.role === 'tester')
   const lastTest = lastTestEvent ? { output: latestVerification(ev, lastTestEvent) } : null
   const verdicts = ev.filter(e => e.role === 'judge').map(e => ({ iteration: e.iteration, milestone: e.milestone, verdict: e.output.verdict, rootCause: e.output.rootCause }))
@@ -1228,7 +1229,7 @@ export function statusData(runId, cwd) {
   const slept = sleeps(root, id)
   const budgetUse = { elapsedMs: elapsedMs(run, Date.now(), slept), sleptMs: sleptWithin(slept, -Infinity, Infinity), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
-  return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -1293,6 +1294,28 @@ function byRoleUsage(list) {
 }
 
 const STALE_MS = 30 * 60 * 1000
+
+// What the run is doing between recorded steps (#87): the commands agents started in this attempt
+// that have not ended, from the hook's Bash timings, and the last command seen after the last
+// recorded step. Agents whose output is already recorded have finished, so their open calls (a
+// hook that never saw the end) are not shown as running.
+function activityOf(dir, attempt, ev, lastEvent) {
+  const since = attempt && attempt.startedAt
+  const lines = readJSONL(join(dir, 'timings.jsonl')).filter(l => l && typeof l.at === 'string' && (!since || l.at >= since))
+  const done = new Set(ev.map(e => e.agentId).filter(Boolean))
+  const ended = new Set(lines.filter(l => l.edge === 'end').map(l => l.toolUseId))
+  const running = lines
+    .filter(l => l.edge === 'start' && !ended.has(l.toolUseId) && !(l.agentId && done.has(l.agentId)))
+    .map(l => ({ role: l.role || 'tester', command: oneLine(l.command), startedAt: l.at }))
+  const after = lines.filter(l => !lastEvent || !lastEvent.at || l.at > lastEvent.at)
+  const last = after[after.length - 1]
+  return { running, last: last ? { role: last.role || 'tester', at: last.at } : null }
+}
+
+function oneLine(command) {
+  const c = String(command || '').replace(/\s+/g, ' ').trim()
+  return c.length > 80 ? `${c.slice(0, 77)}...` : c
+}
 
 // Test files by the common conventions: test directories, *.test.* and *.spec.*, Go and Python test files.
 const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|e2e)\/|\.(test|spec)\.[A-Za-z0-9]+$|_test\.go$|(^|\/)test_[^/]+\.py$/
@@ -1363,9 +1386,15 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
   if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
-  if (d.lastEvent) lines.push(`Last recorded step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
-  if (run.status === 'running') {
-    const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt].filter(Boolean).sort().pop()
+  if (d.lastEvent) lines.push(`Last finished step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
+  const act = d.activity
+  if (act) {
+    const mins = at => Math.max(0, Math.round((now - Date.parse(at)) / 60000))
+    for (const r of act.running) lines.push(`Running now: ${r.role}, \`${r.command}\` for ${mins(r.startedAt)} min`)
+    if (!act.running.length && act.last) lines.push(`Last activity: ${act.last.role} ran a command ${mins(act.last.at)} min ago`)
+  }
+  if (run.status === 'running' && !(act && act.running.length)) {
+    const lastAt = [d.lastEvent && d.lastEvent.at, att.startedAt, act && act.last && act.last.at].filter(Boolean).sort().pop()
     if (lastAt && now - Date.parse(lastAt) > STALE_MS) {
       lines.push(`Nothing has been recorded for ${Math.round((now - Date.parse(lastAt)) / 60000)} min. A long step can take this long; if the workflow is no longer running (see /workflows), run /areteloop:stop to mark the run stopped, or /areteloop:resume to continue it.`)
     }

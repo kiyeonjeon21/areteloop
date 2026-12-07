@@ -658,17 +658,21 @@ test('a tester\'s durations are checked against the Bash calls the hook timed', 
   } finally { r.cleanup() }
 })
 
-test('the hook times only the tester\'s Bash calls, in the active run', () => {
+test('the hook times every areteloop agent\'s Bash calls, with its role, in the active run', () => {
   const r = repoWithRun({ verdict: null })
   const timings = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'timings.jsonl')
   try {
     const input = (role, edge) => ({ hook_event_name: edge === 'start' ? 'PreToolUse' : 'PostToolUse', agent_type: `areteloop:${role}`, agent_id: 'a1', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'npm test TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123' }, tool_response: edge === 'end' ? { stdout: '', backgroundTaskId: 'b1' } : undefined, cwd: r.dir })
-    assert.equal(noteBashTiming(input('builder', 'start'), 'start'), false)
+    // Issue #87: status shows what any agent is running, so every areteloop role is recorded.
+    assert.equal(noteBashTiming({ ...input('builder', 'start'), agent_id: 'b1', tool_use_id: 'toolu_b' }, 'start'), true)
+    assert.equal(noteBashTiming({ ...input('builder', 'start'), agent_type: 'general-purpose' }, 'start'), false, 'not an areteloop agent')
+    assert.equal(JSON.parse(readFileSync(timings, 'utf8').trim()).role, 'builder')
+    rmSync(timings)
     // Through the hook process: PreToolUse records the start, PostToolUse the end.
     execFileSync('node', [HOOK], { input: JSON.stringify(input('tester', 'start')), encoding: 'utf8' })
     execFileSync('node', [HOOK], { input: JSON.stringify(input('tester', 'end')), encoding: 'utf8' })
     const lines = readFileSync(timings, 'utf8').trim().split('\n').map(l => JSON.parse(l))
-    assert.deepEqual(lines.map(l => [l.edge, l.agentId, l.toolUseId]), [['start', 'a1', 'toolu_1'], ['end', 'a1', 'toolu_1']])
+    assert.deepEqual(lines.map(l => [l.edge, l.role, l.agentId, l.toolUseId]), [['start', 'tester', 'a1', 'toolu_1'], ['end', 'tester', 'a1', 'toolu_1']])
     assert.equal(lines[1].background, true)
     assert.doesNotMatch(lines[0].command, /ghp_abcdefghijklmnopqrstuvwxyz0123/)
     const hooks = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin/hooks/hooks.json', import.meta.url)), 'utf8'))
