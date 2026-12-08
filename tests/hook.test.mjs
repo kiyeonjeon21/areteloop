@@ -212,15 +212,26 @@ test('agents change only the repository the run works in, whatever directory a c
       `GIT_DIR=${o}/.git git commit -m x`, `env GIT_WORK_TREE=${o} git add a.txt`, `export GIT_DIR=${o}/.git; git commit -m x`,
       `GIT_INDEX_FILE=/tmp/i git add a.txt`, `CDPATH=${dirname(o)} cd x && git add a.txt`, `git --git-dir=${o}/.git add a.txt`,
       'cd $SOMEWHERE && git add a.txt', 'cd - && git commit -m x', 'popd && git commit -m x', `git -C "$X" add a.txt`,
+      // Found in review: env changes directory or splits a string into a command itself.
+      `env --chdir=${o} git commit -am x`, `env -C ${o} git commit -am x`, `env -C${o} git add a.txt`, `env -S 'git -C ${o} commit -am x'`,
+      `env --split-string="git -C ${o} add a.txt"`, `env -C "$D" git commit -m x`,
+      // ... and an inline alias or other setting runs anything.
+      `git -c alias.ci='!git -C ${o} commit -am x' ci`, `git -calias.ci=!sh ci`, `git -c core.hooksPath=/x commit -m x`, `git -c core.worktree=${o} add a.txt`,
+      'git -c "$CFG" commit -m x', 'git --config-env=alias.x=V x', `GIT_CONFIG_PARAMETERS="'alias.ci=!x'" git ci`,
     ]) assert.ok(denied(bash('builder', c, r.dir)), c)
     assert.ok(denied(bash('tester', `cd ${o} && git restore -- a.txt`, r.dir)), 'a read-only restore in another repository')
     const onMain = join(r.dir, '.claude', 'worktrees', 'main-checkout')
     sh(r.dir, 'git', ['worktree', 'add', '-q', onMain, 'main'])
     assert.ok(denied(bash('builder', `cd ${onMain} && git commit -m x`, r.dir)), 'the same repository, but a working tree on main')
+    assert.ok(denied(bash('builder', `mkdir -p ${onMain}/newdir && cd ${onMain}/newdir && git commit -m x`, r.dir)), 'and a directory not created yet inside it')
     for (const c of [
       'git add a.txt && git commit -m x', 'git -C . add a.txt', 'cd src && git add a.txt', `cd ${r.dir} && git commit -m x`,
       `cd .claude/worktrees/wf_1-1 && git commit -m x`, `git -C .claude/worktrees/wf_1-1 add a.txt`,
       `cd ${o} && git log --oneline`, `git -C ${o} diff`, `cd ${o} && npm test`, 'git branch --show-current',
+      // Found in review: these were refused although they stay in the run's repository.
+      'cd src && npm test && cd .. && git add -A && git commit -m x', 'mkdir newpkg && cd newpkg && git add . && git commit -m x',
+      'git commit -m "docs: explain GIT_DIR=... handling"', 'git -c user.name=Bot -c user.email=b@x commit -m x', 'git -c core.quotepath=false status',
+      'env -C src npm test', 'env -S "npm test"',
     ]) assert.equal(bash('builder', c, r.dir), null, c)
     const lane = join(r.dir, '.claude', 'worktrees', 'wf_1-1')
     assert.equal(bash('builder', 'git commit -m x', lane), null, 'a lane builder commits in its worktree')
