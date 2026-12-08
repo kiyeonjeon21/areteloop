@@ -394,6 +394,13 @@ test('agents cannot change areteloop\'s configuration, which grants what they ma
     for (const c of ['echo {} > .claude/areteloop.local.json', 'cp x.json .claude/areteloop.json', 'cd .claude && tee areteloop.local.json < x', `mv x ${CONFIG_HOME}/areteloop.json`]) {
       assert.ok(denied(bash('builder', c, r.dir)), c)
     }
+    // Found in a real run: a judge read it with cat, inside a loop over files.
+    for (const c of ['cat .claude/areteloop.json', 'for f in a.txt .claude/areteloop.json; do cat $f; done', 'jq . .claude/areteloop.local.json', 'git diff -- .claude/areteloop.json', 'sh -c "cat .claude/areteloop.json"', 'grep mode < .claude/areteloop.json']) {
+      for (const role of ['judge', 'builder']) assert.equal(bash(role, c, r.dir), null, `${role}: ${c}`)
+    }
+    for (const c of ['sed -i s/a/b/ .claude/areteloop.json', 'git checkout -- .claude/areteloop.json', 'git diff --output=.claude/areteloop.json', 'sh -c "echo {} > .claude/areteloop.json"', 'cat x >> .claude/areteloop.local.json', 'rm .claude/areteloop.json', 'ln -sf x .claude/areteloop.local.json']) {
+      assert.ok(denied(bash('builder', c, r.dir)), c)
+    }
     assert.equal(write('builder', join(r.dir, 'src', 'config.json'), r.dir), null)
   } finally { r.cleanup() }
 })

@@ -341,7 +341,7 @@ function checkCommand(command, ctx, depth) {
 function checkSegment(seg, ctx, depth) {
   const all = seg.words.map(w => w.text).concat(seg.redirs.map(r => r.target))
   if (all.some(touchesState)) return 'areteloop run state is written only by the plugin'
-  if (all.some(touchesConfig)) return 'areteloop configuration is written only by the user'
+  if (writesConfig(seg)) return 'areteloop configuration is written only by the user'
   if (all.some(t => /dangerously|bypassPermissions/i.test(t))) return 'permission bypass is not allowed'
 
   if (ctx.readOnly) {
@@ -924,6 +924,25 @@ export function selfMatchingWait(command) {
 // write access to them), so no agent may change it, and its local file shows in no diff.
 function touchesConfig(p) {
   return /(^|\/)areteloop(\.local)?\.json$/.test(String(p))
+}
+
+// Programs that only read the files they name. Shells, eval and env -S are checked again inside.
+const CONFIG_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'diff', 'cmp', 'jq', 'ls', 'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'test', '[', 'echo', 'printf', 'realpath', 'readlink', 'basename', 'dirname', 'for', 'select'])
+
+// Reading the configuration is harmless (a reviewer may well cat it); writing it is not. A command
+// that names it is refused unless its program only reads, and a redirection into it always is.
+function writesConfig(seg) {
+  if (seg.redirs.some(r => ['>', '>>', '>|', '&>', '<>'].includes(r.op) && touchesConfig(r.target))) return true
+  if (!seg.words.some(w => touchesConfig(w.text))) return false
+  const cmd = resolve(seg.words)
+  if (!cmd || cmd.split || CONFIG_READERS.has(cmd.prog) || cmd.prog === 'eval') return false
+  const a = cmd.args.map(x => x.text)
+  if (SHELLS.has(cmd.prog) && a.some(x => /^-[a-z]*c[a-z]*$/.test(x))) return false
+  if (cmd.prog === 'git') {
+    const { sub } = parseGit(cmd.args)
+    return !(GIT_READ.has(sub) && !a.some(x => x.startsWith('--output')))
+  }
+  return true
 }
 
 function touchesState(p) {
