@@ -455,6 +455,8 @@ function checkGit(args, ctx) {
   const redirected = globals.some(g => ['-C', '--git-dir', '--work-tree'].includes(g))
 
   // Destructive or out-of-scope for every role.
+  // Listing tags reads; every other form of git tag creates, moves or deletes one.
+  if (sub === 'tag' && listsTags(rest)) return ''
   if (['send-pack', 'receive-pack', 'filter-branch', 'filter-repo', 'replace', 'rebase', 'update-ref', 'fast-import', 'stash', 'tag', 'switch', 'request-pull', 'archive'].includes(sub)) {
     return `git ${sub} is not allowed`
   }
@@ -627,6 +629,22 @@ function outsideRepository(path, cwd) {
   let realRoot
   try { realRoot = realpathSync(root) } catch { return true }
   return !(real === realRoot || real.startsWith(realRoot + '/'))
+}
+
+// A pattern counts only after -l or --list; anything else may name a tag to create.
+function listsTags(rest) {
+  let list = false
+  for (let i = 0; i < rest.length; i++) {
+    const x = rest[i]
+    if (x === '-l' || x === '--list') { list = true; continue }
+    if ([ '--merged', '--no-merged', '--column', '--no-column', '-i', '--ignore-case'].includes(x) || /^(-n\d*|--sort=.+|--format=.+|--contains|--no-contains|--points-at|--merged=.+|--no-merged=.+|--contains=.+|--points-at=.+|--color(=.+)?)$/.test(x)) {
+      if (['--contains', '--no-contains', '--points-at'].includes(x)) i++
+      continue
+    }
+    if (!x.startsWith('-') && list) continue // a pattern, with --list
+    return false
+  }
+  return true
 }
 
 function pickedWorktreeBranches(rest, ctx) {
