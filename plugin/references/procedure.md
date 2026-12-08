@@ -34,6 +34,7 @@ Look at the preflight JSON shown above.
   - Otherwise show `bootstrap.fileCount` and the first `bootstrap.files`, and ask with AskUserQuestion whether to create the initial commit with them (and `git init` first when `bootstrap.needsInit` is true). This step needs the user's yes.
   - On yes, run `node <STATE> bootstrap`, show its output, and continue with step 3. On no, stop.
   - For every other phase, tell the user areteloop needs a git repository with at least one commit, and stop.
+- `registry` present with `errors` not empty: the repositories registered in `multiRepo` cannot be used. List the errors and stop; the user fixes their configuration.
 - `clean` false and the phase changes code (run without `--mode plan`, build, simplify, ship): list `dirtyFiles` and ask the user to commit or stash those changes themselves. Stop. Never stash, reset or commit for them.
 
 ## 3. Prepare the run

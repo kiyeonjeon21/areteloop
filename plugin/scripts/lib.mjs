@@ -15,7 +15,9 @@ export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAg
 // Paths areteloop itself creates in the working tree; they never count as user changes.
 // areteloop's own directories inside a project: agent worktrees, and each run's scratch directory.
 // Both are listed in .git/info/exclude, so they never show up as changes.
-export const OWN_PATHS = ['.claude/worktrees/', '.claude/scratch/']
+export const OWN_PATHS = ['.claude/worktrees/', '.claude/scratch/', '.claude/areteloop.local.json']
+// This machine's own configuration: paths to other repositories and the access granted to them.
+export const LOCAL_CONFIG = '.claude/areteloop.local.json'
 
 // Whether a module is the script node was started with. Both paths are resolved first: when the
 // plugin is reached through a symbolic link (for example /var -> /private/var on macOS, or a
@@ -189,18 +191,51 @@ export function redact(value) {
 }
 
 // ---------------------------------------------------------------------------
-// Configuration: user file < project file < command-line flags
+// Configuration: user file < project file < local file < command-line flags
 // ---------------------------------------------------------------------------
 
 export function configPaths(root) {
   const base = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
-  return [join(base, 'areteloop.json'), join(root, '.claude', 'areteloop.json')]
+  return [join(base, 'areteloop.json'), join(root, '.claude', 'areteloop.json'), join(root, LOCAL_CONFIG)]
+}
+
+export const ACCESS = ['read-only', 'read-write']
+export const VISIBILITY = ['public', 'private', 'internal', 'unknown']
+export const REPO_ID = /^[a-z][a-z0-9-]{0,39}$/
+
+function validateMultiRepo(m, source) {
+  const errors = []
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return [`${source}: multiRepo must be an object`]
+  for (const k of Object.keys(m)) if (!['primary', 'repositories', 'dependencies'].includes(k)) errors.push(`${source}: unknown key "multiRepo.${k}"`)
+  if (m.primary !== undefined && (typeof m.primary !== 'string' || !REPO_ID.test(m.primary))) errors.push(`${source}: multiRepo.primary must be a repository id`)
+  if (m.repositories !== undefined && !Array.isArray(m.repositories)) errors.push(`${source}: multiRepo.repositories must be a list`)
+  const ids = new Set()
+  for (const [i, r] of (Array.isArray(m.repositories) ? m.repositories : []).entries()) {
+    const at = `${source}: multiRepo.repositories[${i}]`
+    if (!r || typeof r !== 'object' || Array.isArray(r)) { errors.push(`${at} must be an object`); continue }
+    for (const k of Object.keys(r)) if (!['id', 'path', 'access', 'visibility'].includes(k)) errors.push(`${at}: unknown key "${k}"`)
+    if (typeof r.id !== 'string' || !REPO_ID.test(r.id)) errors.push(`${at}: id must be lowercase letters, digits and hyphens, starting with a letter`)
+    else if (ids.has(r.id)) errors.push(`${at}: the id "${r.id}" is listed twice`)
+    else ids.add(r.id)
+    if (r.path !== undefined && (typeof r.path !== 'string' || !r.path.trim() || r.path.length > 4096 || r.path.includes('\0'))) errors.push(`${at}: path must be a non-empty path`)
+    if (r.access !== undefined && !ACCESS.includes(r.access)) errors.push(`${at}: access must be one of ${ACCESS.join(', ')}`)
+    if (r.visibility !== undefined && !VISIBILITY.includes(r.visibility)) errors.push(`${at}: visibility must be one of ${VISIBILITY.join(', ')}`)
+  }
+  if (m.dependencies !== undefined && !Array.isArray(m.dependencies)) errors.push(`${source}: multiRepo.dependencies must be a list`)
+  for (const [i, d] of (Array.isArray(m.dependencies) ? m.dependencies : []).entries()) {
+    const at = `${source}: multiRepo.dependencies[${i}]`
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { errors.push(`${at} must be an object`); continue }
+    for (const k of Object.keys(d)) if (!['consumer', 'provider'].includes(k)) errors.push(`${at}: unknown key "${k}"`)
+    if (typeof d.consumer !== 'string' || !REPO_ID.test(d.consumer) || typeof d.provider !== 'string' || !REPO_ID.test(d.provider)) errors.push(`${at}: consumer and provider must be repository ids`)
+  }
+  return errors
 }
 
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake', 'multiRepo'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  if (c.multiRepo !== undefined) errors.push(...validateMultiRepo(c.multiRepo, source))
   if (c.notifyCommand !== undefined && (typeof c.notifyCommand !== 'string' || !c.notifyCommand.trim() || c.notifyCommand.length > 1000)) errors.push(`${source}: notifyCommand must be a non-empty command of at most 1000 characters`)
   if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
   if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
@@ -227,13 +262,18 @@ export function loadConfig(root, flags = {}) {
   const errors = []
   const warnings = []
   const sources = []
-  const [userPath] = configPaths(root)
+  const [userPath, projectPath, localPath] = configPaths(root)
   for (const path of configPaths(root)) {
     if (!existsSync(path)) continue
     const c = readJSON(path)
     const errs = c === null ? [`${path}: not valid JSON`] : validateConfig(c, path)
+    // The local file holds what only this machine may decide (paths, write access to other
+    // repositories); a copy that came with the repository would let it decide that instead.
+    if (path === localPath && git(['ls-files', '--error-unmatch', '--', LOCAL_CONFIG], root, { allowFail: true }) !== null) errs.push(`${path}: is tracked by git; it must stay on this machine (git rm --cached ${LOCAL_CONFIG})`)
+    if (path === userPath && c && c.multiRepo !== undefined) errs.push(`${path}: multiRepo belongs in the primary repository's .claude/areteloop.json or ${LOCAL_CONFIG}`)
     if (errs.length) { errors.push(...errs); continue }
     sources.push(path)
+    if (c.multiRepo !== undefined) merged.multiRepo = mergeMultiRepo(merged.multiRepo, c.multiRepo, path === localPath ? 'local' : 'project')
     // A command to run is taken only from the user's own configuration: a repository could
     // otherwise make anyone who runs areteloop in it execute its command.
     if (c.notifyCommand !== undefined) {
@@ -256,6 +296,117 @@ export function loadConfig(root, flags = {}) {
     Object.assign(merged.models, flags.models || {})
   }
   return { config: merged, errors, warnings, sources }
+}
+
+// The project file and the local file merge by repository id; the local file wins field by field.
+// Each repository remembers which file granted its access, because write access to a repository
+// other than the primary counts only from the local file (see resolveRegistry).
+function mergeMultiRepo(prev, next, from) {
+  const out = prev ? { primary: prev.primary, repositories: prev.repositories.map(r => ({ ...r })), dependencies: prev.dependencies.slice() } : { repositories: [], dependencies: [] }
+  if (next.primary) out.primary = next.primary
+  for (const r of next.repositories || []) {
+    let cur = out.repositories.find(x => x.id === r.id)
+    if (!cur) { cur = { id: r.id }; out.repositories.push(cur) }
+    if (r.path !== undefined) { cur.path = r.path; cur.pathFrom = from }
+    if (r.access !== undefined) { cur.access = r.access; cur.accessFrom = from }
+    if (r.visibility !== undefined) cur.visibility = r.visibility
+  }
+  for (const d of next.dependencies || []) {
+    if (!out.dependencies.some(x => x.consumer === d.consumer && x.provider === d.provider)) out.dependencies.push({ consumer: d.consumer, provider: d.provider })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Repository registry: the repositories a run may read or change, by explicit registration only.
+// ---------------------------------------------------------------------------
+
+function realDir(p) {
+  try { return realpathSync(p) } catch { return null }
+}
+
+// Resolves a multiRepo configuration against the repository the run starts in (`root`).
+// Every repository is identified by its real path and its real git common directory, so a
+// symbolic link, a second path or a linked worktree cannot register one repository twice.
+// Returns { repos, dependencies, primary, errors, warnings }; with errors, nothing is usable.
+export function resolveRegistry(root, multiRepo) {
+  const errors = []
+  const warnings = []
+  const repos = []
+  const realRoot = realDir(root)
+  for (const r of multiRepo.repositories) {
+    const at = `repository "${r.id}"`
+    if (!r.path) { errors.push(`${at}: no path; set it in ${LOCAL_CONFIG}`); continue }
+    const dir = realDir(resolvePath(root, r.path.replace(/^~(?=\/|$)/, homedir())))
+    if (!dir) { errors.push(`${at}: ${r.path} does not exist`); continue }
+    const top = git(['rev-parse', '--show-toplevel'], dir, { allowFail: true })
+    const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir, { allowFail: true })
+    const gitDir = git(['rev-parse', '--path-format=absolute', '--git-dir'], dir, { allowFail: true })
+    if (!top || !common) { errors.push(`${at}: ${dir} is not a git working tree`); continue }
+    if (realDir(top) !== dir) { errors.push(`${at}: ${dir} is inside the repository at ${realDir(top)}; register that repository's top directory`); continue }
+    if (realDir(gitDir) !== realDir(common)) { errors.push(`${at}: ${dir} is a linked worktree; register the repository's main working tree`); continue }
+    repos.push({ id: r.id, root: dir, commonDir: realDir(common), access: r.access || 'read-only', accessFrom: r.accessFrom, visibility: r.visibility || 'unknown' })
+  }
+  for (let i = 0; i < repos.length; i++) {
+    for (let j = i + 1; j < repos.length; j++) {
+      const a = repos[i], b = repos[j]
+      if (a.commonDir === b.commonDir) errors.push(`repositories "${a.id}" and "${b.id}" are the same repository (${a.commonDir})`)
+      else if (b.root.startsWith(a.root + '/') || a.root.startsWith(b.root + '/')) errors.push(`repositories "${a.id}" and "${b.id}" are nested; areteloop does not coordinate a repository inside another`)
+    }
+  }
+  const here = repos.filter(r => r.root === realRoot)
+  let primary = null
+  if (!here.length) errors.push(`the repository areteloop runs in (${realRoot}) is not registered; add it with "path": "."`)
+  else {
+    primary = here[0]
+    if (multiRepo.primary && multiRepo.primary !== primary.id) errors.push(`multiRepo.primary is "${multiRepo.primary}", but areteloop runs in "${primary.id}"; start it in the primary repository`)
+  }
+  for (const r of repos) {
+    r.primary = r === primary
+    if (r.primary) { r.access = 'read-write'; continue }
+    if (r.access === 'read-write' && r.accessFrom !== 'local') {
+      warnings.push(`repository "${r.id}": read-write access counts only from ${LOCAL_CONFIG}, not from a file the repository shares; it stays read-only`)
+      r.access = 'read-only'
+    }
+    if (r.access === 'read-write') errors.push(`repository "${r.id}": changing repositories other than the primary is not supported yet; register it as read-only`)
+  }
+  const ids = new Set(repos.map(r => r.id))
+  const dependencies = []
+  for (const d of multiRepo.dependencies) {
+    const known = ids.has(d.consumer) && ids.has(d.provider)
+    if (!known) { if (multiRepo.repositories.some(r => r.id === d.consumer) && multiRepo.repositories.some(r => r.id === d.provider)) continue; errors.push(`dependency ${d.consumer} -> ${d.provider}: both must be registered repositories`); continue }
+    if (d.consumer === d.provider) { errors.push(`dependency ${d.consumer} -> ${d.provider}: a repository cannot depend on itself`); continue }
+    dependencies.push(d)
+  }
+  const cycle = dependencyCycle(dependencies)
+  if (cycle) errors.push(`dependencies form a cycle: ${cycle.join(' -> ')}`)
+  for (const r of repos) {
+    const remote = git(['remote', 'get-url', 'origin'], r.root, { allowFail: true })
+    r.remote = remote ? redact(remote) : null
+    delete r.accessFrom
+  }
+  return { repos, dependencies, primary: primary ? primary.id : null, errors, warnings }
+}
+
+// The first cycle in a consumer -> provider graph, as a list of ids, or null.
+export function dependencyCycle(dependencies) {
+  const next = new Map()
+  for (const d of dependencies) next.set(d.consumer, [...(next.get(d.consumer) || []), d.provider])
+  const state = new Map()
+  const path = []
+  const visit = id => {
+    state.set(id, 'open')
+    path.push(id)
+    for (const n of next.get(id) || []) {
+      if (state.get(n) === 'open') return [...path.slice(path.indexOf(n)), n]
+      if (!state.has(n)) { const c = visit(n); if (c) return c }
+    }
+    path.pop()
+    state.set(id, 'done')
+    return null
+  }
+  for (const id of next.keys()) if (!state.has(id)) { const c = visit(id); if (c) return c }
+  return null
 }
 
 // ---------------------------------------------------------------------------

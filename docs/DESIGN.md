@@ -445,6 +445,16 @@ A review of the change found three more ways to the same place, all closed the s
 
 **Rejected.** Tracking `cd` in order, with subshell scopes: the lexer flattens subshells, and a wrong guess there allows a commit. Collecting every directory in any order can only refuse more, so a rare `cd a; cd -` sequence is denied instead. Limiting builders' shell redirections and file utilities to the repository too: builders legitimately write build output and caches elsewhere, and a command's own code is outside what a pattern guard can see anyway.
 
+## Other repositories are registered, and read-only first
+
+**Choice.** A run reads repositories other than its own only when they are listed in `multiRepo`, with an id, a path, an access mode and a visibility. Each one is identified by its real path and real git common directory. Write access to another repository counts only from `.claude/areteloop.local.json`, a file git must not track, and is refused in this version. A run records its repositories, and a resume keeps them.
+
+**Why.** A library and the application that uses it are often separate repositories, and agents planning the application need to read the library. Reading is safe to offer first; changing several repositories needs per-repository branches, checks and a gate (`docs/MULTIREPO.md`). A file committed in a repository must not be able to give a run write access to its neighbors, so that grant comes only from this machine's own file. The same repository reached twice (a symbolic link, a linked worktree) would make every later rule ambiguous, so it is refused instead of merged.
+
+A plan that changes a read-only repository stops the run before anything is built. In a real run asking for a new function in a read-only library, the definer asked the user instead; either way the user decides, and no agent reimplements the library's part inside the application.
+
+**Rejected.** Discovering sibling repositories, or treating Claude Code's additional directories as the list: access to a directory is not permission to change it. Treating a monorepo's packages as repositories: identity is the git boundary, and monorepos keep working exactly as before. Re-reading the configuration on resume: a run would silently change meaning under the user.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

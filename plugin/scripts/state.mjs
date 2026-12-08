@@ -20,7 +20,7 @@ import { spawnSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
-  ensureExcluded, redact, loadConfig, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
+  ensureExcluded, redact, loadConfig, resolveRegistry, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -292,15 +292,59 @@ export function prepare(input, cwd) {
     if (ATTACH_PHASES.includes(phase)) run = attachableRun(root, facts, phase, input.runId)
     if (phase === 'build' && !run) throw new UserError('Nothing to build: run /areteloop:plan first, or use /areteloop:run.')
     if (run) return attach(run, phase, input, facts, config)
+    // Only a new run reads the registry: an existing run keeps the repositories it recorded.
+    if (config.multiRepo) {
+      const registry = resolveRegistry(root, config.multiRepo)
+      if (registry.errors.length) throw new UserError(`The repositories in multiRepo cannot be used:\n${registry.errors.join('\n')}`)
+      warnings.push(...registry.warnings)
+      config.registry = registry
+    }
     return createRun(phase, input, facts, config)
   })()
   if (warnings.length) out.warnings = warnings
   return out
 }
 
+// The run state version this plugin writes for runs with several repositories. A run without
+// stateVersion is a single-repository run and keeps the meaning it always had.
+export const STATE_VERSION = 2
+
+// The repository part of a run with registered repositories: who may change what, and where each
+// repository stood when the run started.
+function coordinated(registry) {
+  return {
+    stateVersion: STATE_VERSION,
+    repos: registry.repos.map(r => ({
+      id: r.id, root: r.root, commonDir: r.commonDir, primary: r.primary, access: r.access, visibility: r.visibility, remote: r.remote,
+      headSha: git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }),
+    })),
+    dependencies: registry.dependencies,
+  }
+}
+
+// Refuses a run this plugin cannot read correctly, and a registered repository that is gone or is
+// no longer the same repository. Nothing is changed to make it fit.
+function refusePr(run, mode) {
+  if (run.repos && mode === 'pr') throw new UserError('Runs with several repositories end with local commits; pr mode is not supported for them. Use --mode local.')
+}
+
+function checkRunState(run) {
+  if (run.stateVersion !== undefined && !(Number.isInteger(run.stateVersion) && run.stateVersion <= STATE_VERSION)) {
+    throw new UserError(`Run ${run.runId} was written by a newer areteloop (state version ${run.stateVersion}); update the plugin to continue it.`)
+  }
+  for (const r of run.repos || []) {
+    const common = existsSync(r.root) ? git(['rev-parse', '--path-format=absolute', '--git-common-dir'], r.root, { allowFail: true }) : null
+    let real = null
+    try { real = common && realpathSync(common) } catch {}
+    if (real !== r.commonDir) throw new UserError(`Repository "${r.id}" is no longer at ${r.root}. Put it back, or start a new run; areteloop does not move a run to another repository.`)
+  }
+}
+
 function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
+  // Checked before anything changes in the repository.
+  if (config.registry) refusePr({ repos: true }, mode)
   let requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
   let spec = null
   if (phase === 'roadmap') {
@@ -344,6 +388,7 @@ function createRun(phase, input, facts, config) {
     status: 'running',
     history: [{ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION }],
   }
+  if (config.registry) Object.assign(run, coordinated(config.registry))
   // A file outside the repository (for example a Claude Code plan) is copied into the run's
   // evidence, so agents can read it and a resume does not depend on it staying where it was.
   const copied = spec && !spec.inRepo ? join(runDir(root, runId), 'spec.md') : undefined
@@ -391,6 +436,9 @@ function attachableRun(root, facts, phase, wanted) {
 
 function attach(run, phase, input, facts, config) {
   const root = facts.root
+  checkRunState(run)
+  // The mode this attempt will run in, known before anything changes in the repository.
+  refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode))
   if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
   if (phase === 'build' && !run.repo.runBranch) {
     run.repo.runBranch = `areteloop/${run.runId}`
@@ -424,6 +472,8 @@ function resumeRun(input, facts, config) {
   const run = readJSON(join(runDir(root, id), 'run.json'))
   if (!run) throw new UserError(`Run ${id} was not found.`)
   if (['ready', 'shipped'].includes(run.status)) throw new UserError(`Run ${id} already finished with status ${run.status}.`)
+  checkRunState(run)
+  refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? (config.mode === 'plan' ? 'local' : config.mode) : run.mode))
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
@@ -621,6 +671,7 @@ function workflowArgs(run, phase, facts, extra) {
       shell: userShell(),
       scratch,
     },
+    ...(run.repos ? { repos: run.repos.map(r => ({ id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility })), dependencies: run.dependencies || [] } : {}),
     ...budgetFacts,
     ...extra,
   }
@@ -1229,7 +1280,13 @@ export function statusData(runId, cwd) {
   const slept = sleeps(root, id)
   const budgetUse = { elapsedMs: elapsedMs(run, Date.now(), slept), sleptMs: sleptWithin(slept, -Infinity, Infinity), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
-  return { change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  // Where each registered repository stands now. A read-only repository that moved was read at
+  // the commit recorded when the run started; status says so instead of hiding it.
+  const repos = run.repos ? run.repos.map(r => {
+    const now = existsSync(r.root) ? git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }) : null
+    return { id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility, startHead: r.headSha, head: now, present: !!now }
+  }) : undefined
+  return { repos, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -1385,6 +1442,14 @@ export function status(runId, cwd, { asJson = false } = {}) {
   lines.push(`Mode: ${run.mode}`)
   if (run.requirement) lines.push(`Requirement: ${run.requirement.split('\n')[0].slice(0, 200)}`)
   lines.push(`Branch: ${run.repo.runBranch || '(none, plan only)'}; base ${String(run.repo.baseSha).slice(0, 10)} on ${run.repo.baseBranch}`)
+  if (d.repos) {
+    lines.push(`Repositories: ${d.repos.map(r => `${r.id} (${r.primary ? 'primary' : r.access}, ${r.visibility})`).join('; ')}`)
+    for (const r of d.repos.filter(x => !x.primary)) {
+      if (!r.present) lines.push(`  ${r.id} is missing at ${r.root}.`)
+      else if (r.startHead && r.head !== r.startHead) lines.push(`  ${r.id} has moved since the run started (${r.startHead.slice(0, 10)} -> ${r.head.slice(0, 10)}); agents read it as it is now.`)
+      else lines.push(`  ${r.id} at ${r.root}, unchanged since the run started`)
+    }
+  }
   if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
   if (d.lastEvent) lines.push(`Last finished step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
   const act = d.activity
@@ -1509,12 +1574,29 @@ function parseJSON(text, what) {
   }
 }
 
+// What each way of running areteloop supports. The runner refuses what it does not support.
+export const CAPABILITIES = {
+  plugin: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: false, integrationChecks: false, publish: false } },
+  runner: { multiRepo: false },
+}
+
+// preflight shows the registered repositories, so a mistake is visible before a run starts.
+function withRegistry(facts) {
+  if (!facts.inGitRepo) return facts
+  const { config, errors } = loadConfig(facts.root)
+  if (errors.length || !config.multiRepo) return facts
+  const r = resolveRegistry(facts.root, config.multiRepo)
+  return { ...facts, registry: { primary: r.primary, repos: r.repos.map(x => ({ id: x.id, root: x.root, access: x.access, visibility: x.visibility })), dependencies: r.dependencies, errors: r.errors, warnings: r.warnings } }
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv
   const cwd = process.cwd()
   switch (cmd) {
     case 'preflight':
-      return JSON.stringify(inspect(cwd), null, 2)
+      return JSON.stringify(withRegistry(inspect(cwd)), null, 2)
+    case 'capabilities':
+      return JSON.stringify(CAPABILITIES, null, 2)
     case 'bootstrap':
       return bootstrap(cwd)
     case 'procedure':
@@ -1548,7 +1630,7 @@ function main(argv) {
       return status(id, cwd, { asJson })
     }
     default:
-      throw new UserError('usage: state.mjs preflight | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId] [--after-milestone]')
+      throw new UserError('usage: state.mjs preflight | capabilities | procedure | bootstrap | prepare <phase> | note <runId> <k=v> | finish <runId> | status [runId] [--json] | stop [runId] [--after-milestone]')
   }
 }
 
