@@ -118,6 +118,10 @@ Evidence never depends on an agent writing a file: the `PostToolUse` hook on `St
 The workflow cannot write files, so its final report reaches disk the same way: a `recorder` agent returns it through a schema whose only valid value is the report itself, and the hook records that output and finalizes the run.
 The main session therefore needs no command after the workflow ends. That matters because a skill's `allowed-tools` no longer apply in the later turn, so in the default permission mode such a command would ask for approval.
 
+A run with repositories registered in `multiRepo` also records `stateVersion: 2`, `repos` (each repository's id, real path, real git common directory, access, visibility, remote and HEAD at the start) and `dependencies`, all in the primary repository's state directory.
+Nothing is written into the other repositories.
+A run without `stateVersion` is a single-repository run, read as before; a newer state version is refused.
+
 ## Git model
 
 - `prepare` refuses to start a code-changing run on a dirty working tree, and never stashes, resets or overwrites.

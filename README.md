@@ -123,6 +123,7 @@ This combination has not been tested.
 
 Optional.
 `~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits`, `models`, `path` and `allowCoAuthorTrailer`; flags override both.
+`<repo>/.claude/areteloop.json` and the untracked `<repo>/.claude/areteloop.local.json` also accept `multiRepo`, which registers other repositories a run may read ([Other repositories](docs/USAGE.md#other-repositories)).
 `notifyCommand`, a command run when a run ends or stops, is read only from `~/.claude/areteloop.json`.
 
 | Setting | Default |
@@ -211,6 +212,7 @@ See [Other coding tools](docs/USAGE.md#other-coding-tools).
 - Shell command filtering in the guard is pattern-based and best-effort, and it cannot see what a test script or `node -e` snippet does inside. Agent tool allowlists and your own permission rules are the primary controls.
 - `--max-minutes` and `--max-tokens` are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. Tokens are read from the agents' transcripts, whose format Claude Code does not document; if they cannot be read, a token limit stops the run.
 - Progress is not posted into the conversation while a workflow runs (Claude Code shows the result when it ends). Watch `/workflows`, or ask for `/areteloop:status`, which shows each milestone's time, agent outputs and tokens.
+- Other registered repositories are read-only: a run changes only the repository it starts in. Work that changes several repositories is planned in [docs/MULTIREPO.md](docs/MULTIREPO.md).
 - End-to-end runs were on macOS; on Linux only the deterministic tests were run.
 
 ## Distribution
