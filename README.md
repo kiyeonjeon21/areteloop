@@ -148,10 +148,10 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-07:
+With Claude Code 2.1.332 to 2.1.339 on macOS, between 2026-11-29 and 2026-12-08:
 
-- Deterministic tests (`npm test`, 291 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The same tests pass on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js.
+- Deterministic tests (`npm test`, 315 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -193,11 +193,15 @@ With Claude Code 2.1.332 to 2.1.337 on macOS, between 2026-11-29 and 2026-12-07:
 | 32 | 0.7.1 dev | A two-milestone roadmap on a small Node CLI (`--shout`, then an ASCII `--banner` whose look a person must judge) | The roadmapper put a checkpoint on the last milestone, M2. Both milestones passed, and the run stopped with `needs_review` before shipping (#71; $4.39, 11 minutes). `/areteloop:resume` without an answer ran the tester, reviewer and judge again on the same HEAD, then shipped: `ready`, `quality_gate_passed` ($1.20, 3 minutes). None of the three commits carried an attribution line (#76), and the working tree was clean after the judge (#72). |
 | 33 | 0.8.0 dev | A two-milestone roadmap on a small Node CLI: two independent commands (`wc`, `freq`), then `help` | Both milestones passed ($4.83, 12 minutes). M1's planner made one small task and two medium ones; the two ran in parallel worktrees and were cherry-picked onto the run branch, which had 4 commits and no merge commit (#68), and status showed `tasks 3, lanes 2` (#74). M2 started on the commit M1 last tested and ran no baseline (#73). A watcher kept `caffeinate -i -w` running during the run and ended with it (#67). No commit carried an attribution line. |
 | 34 | 0.8.1 dev | A full-path run on a small Node CLI with a 35-second integration test, with `/areteloop:status` sampled every 10 seconds (#87) | Passed in one iteration ($1.82, 5 minutes). Status named each agent's latest command as it worked, and showed `Running now: tester, npm run test:integration` while the slow test ran, at the baseline and again in the test pass. The judge passed on its first verdict, so the log line and the iteration numbers of a failed gate were not exercised. |
+| 35 | 0.9.0 dev | An npm workspaces monorepo (`packages/strutil`, `packages/cli`): add `maxLength` to the library's `slugify` and `--max` to the CLI | Passed in one iteration ($2.46, about 6 minutes): one run, one branch, commits touching both packages. The new rule that keeps git changes in the run's repository refused nothing. |
+| 36 | 0.9.0 dev | Two sibling repositories: `app` (private) registered with `textkit` (public, read-only), `--add-dir ../textkit`; the requirement needed textkit's `truncate` | Passed in one iteration ($2.42, 5 minutes). The app used `truncate` from textkit; textkit's HEAD, branches, status and file hashes were unchanged, and no state was written in it. Status listed both repositories. |
+| 37 | 0.9.0 dev | The same pair, with a requirement that needs a change in textkit | The definer asked the user ($0.91), but one option it offered, making textkit writable in the shared configuration, was impossible. Prompts now say no setting makes another repository writable. Rerun: the plan put the task in textkit, and the run stopped with `read_only_repository` before any build, offering only possible next steps ($1.25). textkit was unchanged both times. |
+| 38 | 0.9.0 dev | The pair again after review fixes: `title --max N` matching textkit's shortening | Passed in one iteration ($2.41, 5 minutes); textkit unchanged. The guard refused a judge's `git -C textkit tag` and its `cat` of `.claude/areteloop.json`, both only reads; both are fixed and covered by tests, not by another real run. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32 and 33, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
-Headless runs cost about $0.6 to $2.1 each, as reported by `claude -p`.
+Headless runs cost about $0.6 to $2.5 each, as reported by `claude -p`.
 
 ## Other coding tools
 
