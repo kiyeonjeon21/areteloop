@@ -272,6 +272,10 @@ const RUN = A.runId
 const MODE = A.mode
 const ONLY = A.phase || 'all'
 const REPO = A.repo
+// With registered repositories, every task names the repository it changes (its files are paths
+// in that repository). Without them the schemas stay exactly as they were.
+const PLAN_SCHEMA = A.repos ? withTaskRepos(PLAN) : PLAN
+const SCOPE_SCHEMA = A.repos ? Object.assign({}, SCOPE, { properties: Object.assign({}, SCOPE.properties, { plan: PLAN_SCHEMA }) }) : SCOPE
 const L = Object.assign({}, DEFAULT_LIMITS, A.limits || {})
 // With a time or token limit, every agent reports in its stamp whether the run is still within
 // it, and the plugin hook accepts only the true answer, computed from run.json and the measured
@@ -558,12 +562,14 @@ async function scope() {
     measuredTimes(),
     shellNote(),
   ].join('\n')
-  const sc = await call('scoper', 'Define', S.iteration, prompt, SCOPE, { label: 'scope' })
+  const sc = await call('scoper', 'Define', S.iteration, prompt, SCOPE_SCHEMA, { label: 'scope' })
   const why = lightIssue(sc)
   if (sc.spec.blockingQuestions.length || !why || PATH === 'light') {
     if (why && PATH === 'light' && !sc.spec.blockingQuestions.length) log(`--light: taking the light path although ${why}`)
     const issue = planIssue(sc.plan)
     if (issue) throw halt('invalid_plan', issue)
+    const readOnly = readOnlyTasks(sc.plan)
+    if (readOnly) throw halt('read_only_repository', readOnly)
     S.spec = sc.spec
     S.plan = sc.plan
     S.light = true
@@ -607,9 +613,11 @@ async function makePlan(feedback) {
     shellNote(),
     measuredTimes(),
   ].join('\n')
-  let plan = await call('planner', 'Plan', S.iteration, prompt, PLAN)
+  let plan = await call('planner', 'Plan', S.iteration, prompt, PLAN_SCHEMA)
   const issue = planIssue(plan)
   if (issue) throw halt('invalid_plan', issue)
+  const readOnly = readOnlyTasks(plan)
+  if (readOnly) throw halt('read_only_repository', readOnly)
   // Tasks chained only by shared documentation build one after another (#74): the
   // planner is asked once to reconsider, and its answer stands. Dependencies are never cut in code.
   const links = docChain(plan)
@@ -620,9 +628,11 @@ async function makePlan(feedback) {
       section('Your plan', json(plan)),
       section('These dependencies link tasks that share no file except documentation', json(links)),
       'A dependency only because two tasks edit the same document makes them build one after another. Move the shared documentation edits into one last task that depends on the others, and remove dependencies that are not real. Where a dependency is real (one task uses code, types or data another creates), keep it and say why in that task\'s description. Return the complete plan.',
-    ].join('\n'), PLAN, { label: 'revise plan' })
+    ].join('\n'), PLAN_SCHEMA, { label: 'revise plan' })
     const issue2 = planIssue(again)
     if (issue2) throw halt('invalid_plan', issue2)
+    const readOnly2 = readOnlyTasks(again)
+    if (readOnly2) throw halt('read_only_repository', readOnly2)
     S.trace.push({ iteration: S.iteration, event: 'plan_chain_revised', before: planShape(plan), after: planShape(again) })
     plan = again
   }
@@ -1202,6 +1212,7 @@ function reposContext() {
   if (others.length) {
     lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them; checks run in the repository root above.')
     for (const r of others) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
+    lines.push(`This version of areteloop changes only the repository a run starts in; no setting makes another one writable. When planning, give every task the repository it changes. If the requirement needs a change in a read-only repository, plan that task in that repository anyway: areteloop stops and tells the user, instead of building around it in "${primary.id}". When asking the user instead, offer only what is possible: they change that repository themselves (or in a run started there) first, or narrow the requirement.`)
   }
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
   if (open(primary.visibility) && others.some(r => !open(r.visibility))) lines.push(`Repository "${primary.id}" is ${primary.visibility}: never copy the code, names, paths, plans or other content of the private repositories into its files or commit messages.`)
@@ -1298,6 +1309,23 @@ function revertPrompt(s, before) {
 // ---------------------------------------------------------------------------
 // Plan helpers
 // ---------------------------------------------------------------------------
+
+function withTaskRepos(plan) {
+  const task = plan.properties.tasks.items
+  const repo = { type: 'string', enum: A.repos.map(r => r.id), description: 'id of the repository this task changes; files are paths in that repository' }
+  const items = Object.assign({}, task, { properties: Object.assign({}, task.properties, { repo }), required: task.required.concat('repo') })
+  return Object.assign({}, plan, { properties: Object.assign({}, plan.properties, { tasks: Object.assign({}, plan.properties.tasks, { items }) }) })
+}
+
+// A plan that changes a repository this run may only read stops before anything is built: the
+// user decides, instead of an agent building around it or being refused one command at a time.
+function readOnlyTasks(plan) {
+  if (!A.repos) return null
+  const writable = new Set(A.repos.filter(r => r.access === 'read-write').map(r => r.id))
+  const tasks = plan.tasks.filter(t => !writable.has(t.repo))
+  if (!tasks.length) return null
+  return `The plan changes ${[...new Set(tasks.map(t => `"${t.repo}"`))].join(', ')}, which this run may only read: ${tasks.map(t => `${t.id} (${t.title})`).join('; ')}.`
+}
 
 function planIssue(plan) {
   if (!plan.tasks.length) return 'The plan has no tasks.'
@@ -1717,6 +1745,7 @@ function nextSteps(status, reason) {
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
+    read_only_repository: ['The requirement needs a change in a repository this run may only read. Make that change yourself, or in a run started in that repository, then rerun here; or narrow the requirement to this repository.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     missing_github_auth: ['Run `gh auth login`, or use --mode local.'],

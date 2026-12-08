@@ -449,6 +449,8 @@ Parallel worktree lanes and `pr` mode in the first version: both need the runner
 
 **Why.** A library and the application that uses it are often separate repositories, and agents planning the application need to read the library. Reading is safe to offer first; changing several repositories needs per-repository branches, checks and a gate (`docs/MULTIREPO.md`). A file committed in a repository must not be able to give a run write access to its neighbors, so that grant comes only from this machine's own file. The same repository reached twice (a symbolic link, a linked worktree) would make every later rule ambiguous, so it is refused instead of merged.
 
+A plan that changes a read-only repository stops the run before anything is built. In a real run asking for a new function in a read-only library, the definer asked the user instead; either way the user decides, and no agent reimplements the library's part inside the application.
+
 **Rejected.** Discovering sibling repositories, or treating Claude Code's additional directories as the list: access to a directory is not permission to change it. Treating a monorepo's packages as repositories: identity is the git boundary, and monorepos keep working exactly as before. Re-reading the configuration on resume: a run would silently change meaning under the user.
 
 ## Untrusted content

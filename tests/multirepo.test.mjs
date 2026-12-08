@@ -12,7 +12,7 @@ import { prepare, parseUserArgs, stop, status, statusData, CAPABILITIES } from '
 import { decide } from '../plugin/scripts/hook.mjs'
 import { resolveRegistry, loadConfig, dependencyCycle } from '../plugin/scripts/lib.mjs'
 import { main as runnerMain } from '../runner/cli.mjs'
-import { runLoop, runRoadmap, baseArgs, happy } from './harness.mjs'
+import { runLoop, runRoadmap, baseArgs, happy, plan, task, spec } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 const CONFIG_HOME = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
@@ -231,7 +231,9 @@ test('prompts name the run\'s repository and the read-only ones, and nothing cha
     { id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'public' },
     { id: 'core', root: '/work/core', primary: false, access: 'read-only', visibility: 'private' },
   ]
-  const { calls } = await runLoop(baseArgs({ repos, dependencies: [{ consumer: 'app', provider: 'core' }] }), happy())
+  const { calls, result } = await runLoop(baseArgs({ repos, dependencies: [{ consumer: 'app', provider: 'core' }] }), happy({ planner: plan({ tasks: [{ ...task('T1', ['src/sum.js']), repo: 'app' }] }) }))
+  assert.equal(result.status, 'ready', 'a plan that changes only the primary is built as usual')
+  assert.deepEqual(calls.map(c => c.role), ['definer', 'planner', 'tester', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper'])
   for (const c of calls) {
     assert.match(c.prompt, /This run changes only repository "app" \(public\), at the root above\./, c.role)
     assert.match(c.prompt, /- core: \/work\/core \(private\)/)
@@ -309,4 +311,31 @@ test('status lists the repositories and says when a read-only one moved or is mi
       assert.equal(statusData(a.runId, single.dir).repos, undefined)
     } finally { single.cleanup() }
   } finally { p.cleanup() }
+})
+
+test('a plan that changes a read-only repository stops before anything is built, on either path', async () => {
+  const repos = [
+    { id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'private' },
+    { id: 'textkit', root: '/work/textkit', primary: false, access: 'read-only', visibility: 'public' },
+  ]
+  const never = role => () => { throw new Error(`${role} must not be called`) }
+  const upstream = [{ ...task('T1', ['src/index.js']), title: 'add slugify', repo: 'textkit' }, { ...task('T2', ['src/main.js'], ['T1']), repo: 'app' }]
+  const full = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: upstream }), builder: never('builder'), tester: never('tester') }))
+  assert.equal(full.result.terminationReason, 'read_only_repository')
+  assert.match(full.result.detail, /The plan changes "textkit", which this run may only read: T1 \(add slugify\)\./)
+  assert.match(full.result.nextSteps.join(' '), /Make that change yourself, or in a run started in that repository/)
+  assert.deepEqual(full.roles, ['definer', 'planner'])
+  assert.match(full.calls[1].prompt, /plan that task in that repository anyway/)
+
+  const light = await runLoop(baseArgs({ repos, path: 'auto' }), happy({
+    scoper: { spec: spec(), plan: plan({ tasks: [{ ...task('T1', ['src/index.js'], [], 'small'), repo: 'textkit' }] }), size: 'small', sizeReason: 'one function' },
+    builder: never('builder'), tester: never('tester'),
+  }))
+  assert.equal(light.result.terminationReason, 'read_only_repository')
+  assert.deepEqual(light.roles, ['scoper'])
+
+  const bad = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: [{ ...task('T1', ['x.js']), repo: 'elsewhere' }] }), builder: never('builder') }))
+  assert.equal(bad.result.terminationReason, 'invalid_agent_output', 'a repository that is not registered is refused by the schema')
+  const none = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: [task('T1', ['x.js'])] }), builder: never('builder') }))
+  assert.equal(none.result.terminationReason, 'invalid_agent_output', 'so is a task that names no repository')
 })

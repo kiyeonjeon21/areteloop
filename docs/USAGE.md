@@ -344,6 +344,9 @@ The repository the run starts in must be in the list, with `"path": "."`.
 - `/areteloop:run` and the other commands stay the same. Each run records the repositories and where each one stood when it started. A resumed run keeps the repositories it recorded and refuses to continue if one of them is gone or is no longer the same repository.
 
 areteloop refuses a registry it cannot use before it changes anything: a path that does not exist or is not a repository's top directory, the same repository twice (through a symbolic link or a second path), a linked worktree, one repository inside another, a dependency on an unknown repository, and a repository areteloop does not run in as `primary`.
+In a run with registered repositories, every planned task names the repository it changes.
+A plan that changes a read-only repository stops before anything is built, with the reason `read_only_repository` and the tasks concerned; make that change yourself, or in a run started in that repository, then run again.
+The definer may also ask first, when the requirement itself asks for such a change.
 `/areteloop:status` lists the repositories and says when a read-only one has new commits since the run started.
 `node <plugin>/scripts/state.mjs capabilities` prints what each way of running areteloop supports. Runs with several repositories do not support `--mode pr`, and the standalone runner refuses `multiRepo` for now.
 
