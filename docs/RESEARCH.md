@@ -215,6 +215,17 @@ areteloop's differentiators:
 
 - **verified** With builders allowed to run a slow build (#64), the same iOS M1 (Expo, Xcode 27.2, iPhone 17 Pro simulator) passed in 1 iteration instead of 2, in 18 minutes instead of 24, for $4.40 instead of $5.64. The planner labelled the Release build `kind: build` and kept the Maestro flow as a separate `e2e` check; the builder ran the Release build (83 seconds, then 12 seconds incrementally), installed it and checked its screen with a throwaway Maestro flow in the scratch directory, and reported `done` where it had reported `partial`. The judge did not build. Not verified in a real run: the refusal in a parallel worktree lane.
 
+## Learned while auditing for several repositories
+
+Claude Code 2.1.339, headless (`claude -p --model haiku --permission-mode acceptEdits`), two throwaway repositories `a` (the session's directory) and `b` (its sibling), with a PreToolUse hook that logged its input.
+
+- **verified** A subagent's `cd` does not carry over to its next Bash call, with or without `--add-dir ../b`. This holds for a subagent started with the Agent tool and for a plugin workflow agent (`agent_type: "workflow-subagent"`). `pwd` in the next call printed `a`.
+- **verified** The hook's `cwd` for every subagent tool call was the session's directory `a`, including calls in a command that starts with `cd ../b`, and with `--add-dir ../b`. So a hook can tell where a command runs only by reading the command itself: a `cd` inside it, `git -C`, or an absolute path.
+- **verified** Without `--add-dir`, `cd ../b` alone was refused by Claude Code ("only allows changing directories into" the session's directory); with it, it ran.
+- **verified** Claude Code's own permission check asked for approval of `cd ../b && pwd && git rev-parse --show-toplevel` even with `--add-dir ../b` and `Bash(cd:*)` allowed, because changing directory before a version-control command can pick up the target's hooks or configuration. In headless manual mode the call was refused. `git -C <b> status` also needed approval when only `Bash(git status:*)` was allowed.
+- **verified** Read and Write of absolute paths in `b` succeeded when `Read` and `Write` were in `--allowedTools`, with or without `--add-dir`. Edit tools are not limited to the working directories by themselves; areteloop's guard now limits builders' Edit and Write to the run's repository.
+- **docs** The workflow `agent()` options list no working directory; a workflow agent starts in the session's directory (or its worktree with `isolation: 'worktree'`).
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
