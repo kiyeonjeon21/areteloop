@@ -1,0 +1,75 @@
+# Work across several repositories
+
+This is the design and roadmap for coordinating one requirement across several independent git repositories.
+None of it is released yet: today areteloop works in one repository per run.
+Each milestone below moves into the user documentation only when it is implemented and verified.
+
+## Three topologies
+
+areteloop must keep supporting three kinds of project:
+
+1. One repository with one application or library.
+2. A monorepo: many applications, packages or services under one git root.
+3. Several independent git repositories taking part in one coordinated run.
+
+Repository identity is the git boundary.
+A monorepo is one repository, however many packages or workspace members it has, and it is never treated as several.
+Only the third topology is new, and it is opt-in: repositories take part only when the user registers them.
+`tests/topology.test.mjs` fixes the behavior of the first two, including every agent prompt of a single-repository run.
+
+## What assumes one repository today
+
+Everything derives from one value, `mainRoot(cwd)` in `plugin/scripts/lib.mjs`.
+
+| Area | Assumption |
+|---|---|
+| Identity | The state directory, the `current` pointer, the project configuration, the scratch directory and the worktrees directory all derive from `mainRoot(cwd)`. |
+| State | `run.json` holds one `repo` (`root`, `baseSha`, `baseBranch`, `runBranch`). There is no state schema version and no lock; `prepare` repoints `current` without checking for another run. |
+| Preparation | `git switch -c` runs before `run.json` is written, and nothing is rolled back on a later failure. |
+| Workflows | `loop.js` and `milestones.js` take one `repo`. Every prompt starts with one "Repository root" line. Schemas carry one `headSha`, one `workingTreeClean`, one `branch`, one `prUrl`; task `files`, review `file` and judge `files` have no repository. |
+| Checks | A check is identified by its name or command text, and runs "from the repository root". Script expansion reads one `package.json`. |
+| Evidence | `events.jsonl` and `timings.jsonl` record no repository. `screenTree` checks the main working tree; the last tester's `headSha` is one commit for the whole run. |
+| Guard | It judged every command by the hook's `cwd`. Fixed in M0 for git commands and Edit tools: see "The guard follows the directory a git command runs in" in `DESIGN.md`. |
+| Publishing | One remote named `origin`, one run branch; `gh -R` is refused. |
+| Runner | No repository option; every adapter call runs in the root; `runner/invariants.mjs` snapshots one repository. |
+
+## What Claude Code allows
+
+Recorded in `RESEARCH.md` under "Learned while auditing for several repositories".
+
+- A workflow agent starts in the session's directory, and `agent()` has no working-directory option.
+- A subagent's `cd` does not carry over between Bash calls, and the hook's `cwd` is always the session's directory. Work in another repository happens inside one command: `cd <repo> && ...`, `git -C <repo> ...`, or absolute paths.
+- Claude Code asks for approval before `cd <dir> && git ...`, because the target's git hooks or configuration could run. A headless run refuses it. Multi-repository runs therefore use `git -C <repo>`, and users allow it in their permission rules.
+- Read and Write by absolute path are not limited to the working directories when the tools are allowed; the guard limits builders to the run's repositories.
+
+So each agent call has one target repository, named in its prompt, and the guard and the recorder decide where a command runs from the command text.
+Prompt separation is not an isolation boundary: an agent can read any repository the session can.
+
+## Decisions
+
+1. **One coordinated scope.** A single-repository run keeps today's state, arguments and prompts exactly. A multi-repository run adds `stateVersion: 2`, `repos` and `dependencies` to `run.json`, with the primary repository still in `repo`. A run without `stateVersion` is read with today's meaning; a newer version than the plugin knows is refused.
+2. **Configuration.** A `multiRepo` key in `areteloop.json`, and machine-specific paths in a new `.claude/areteloop.local.json` that is excluded from git. Precedence: user file, project file, local file, flags. Access defaults to `read-only` and visibility to `unknown`, which is treated as public. Write access to a repository other than the primary counts only from the user file, the local file or a flag: a committed project file cannot grant itself write access to its neighbors. There is no discovery of sibling repositories.
+3. **State ownership.** Coordinated state and all evidence live in the primary repository's `<git common dir>/areteloop/`. A participating repository gets only a lock and a marker naming the coordinating run, inside its own `.git`, never the requirement or evidence. Locks are taken in the order of canonical git common directories and released in reverse on failure.
+4. **Execution.** Each writable repository gets its own `areteloop/<run id>` branch; read-only repositories get no branch. Repositories are worked on one at a time, in dependency order. Parallel worktree lanes are off in multi-repository runs until milestone M7.
+5. **Guard and after-the-fact checks.** The guard resolves each git command's target from the command (done in M0) and, in a multi-repository run, allows changes only in registered read-write repositories. Because scripts can still write anywhere, the hook also compares every registered repository's HEAD, branches and status with the recorded state at each agent's answer, and refuses the answer when a repository other than the agent's target changed. The runner's `invariants.mjs` does the same for other coding tools.
+6. **Evidence and gate.** A check carries a `repo` or `scope: integration`, and its identity includes that scope: `npm test` in two repositories is two checks. Test evidence records each repository's HEAD and cleanliness; integration evidence is bound to the HEADs of every repository it covers and is invalid when any of them moves. The global gate adds to today's gate: every repository's required checks pass, the integration checks pass, current HEADs equal the verified ones, no unauthorized change, and the disclosure check passes. A plan with several repositories and no integration check cannot pass.
+7. **Public and private.** A deterministic check refuses commit messages and added lines bound for a public or unknown repository that contain a private repository's id, name, path, remote URL or configured confidential terms. The planner writes generic requirements for public repositories, and the reviewer reports disclosure findings as blocking. Secret patterns alone are not enough, and none of this is a guarantee.
+8. **Publishing.** Multi-repository runs refuse `--mode pr` and end with local commits and verification. Coordinated publishing is milestone M7, if ever.
+9. **Backends.** `state.mjs capabilities` reports what each execution path supports. The standalone runner refuses a `multiRepo` configuration until it supports it, instead of ignoring it.
+
+## Roadmap
+
+Each milestone is its own issue and pull requests, with mutation checks, a real run on throwaway repositories, and a release after approval.
+
+- **M0. Baseline, experiments, guard boundary.** The topology tests and prompt snapshot, the experiments above, this document, and the guard fix.
+- **M1. Registry and read-only dependencies.** Configuration, canonical identity (real paths, shared git directories, symbolic links, nested repositories, linked worktrees), conflict refusal, `preflight` and `status` output, `capabilities`. Read-only repositories can be read by agents and are never changed or branched. The primary stays the only writable repository.
+- **M2. Coordinated state and planning.** `run.json` version 2, markers, locks, preflight of every repository with rollback, plan schema with task and check repositories and contracts, deterministic validation (unregistered repositories, writes to read-only ones, dependency cycles). `--mode plan` works across repositories.
+- **M3. Controlled changes.** A branch per writable repository, builders one repository at a time, the guard's repository rules, the after-the-fact comparison, per-repository screens for HEAD, tree, simplification and attribution.
+- **M4. Integration checks and the global gate.** Scoped checks and evidence, scoped check identity everywhere checks are matched, the extended gate, and a scenario where every repository's tests pass while integration fails. Local dependency overrides must not be committed; unpublished upstream changes are reported as local integration only.
+- **M5. Resume, roadmaps, stop and status.** Revalidation before resume (missing repositories, moved HEADs, missing branches, stale locks), invalidating only affected evidence, roadmap milestones naming their repositories, one budget for the whole run, status per repository.
+- **M6. Hardening, runner and real runs.** Disclosure checks and adversarial guard tests, runner support, and three recorded real runs on synthetic repositories: library and application both writable, a read-only upstream where a needed upstream change is reported as blocked, and a failure followed by resume. User documentation.
+- **M7. Optional.** Parallel work across repositories and coordinated publishing, only after M6 has held up in real use.
+
+## Not planned
+
+A required parent repository, monorepo conversion, required submodules, a server or database, a separate agent framework, unrestricted cross-repository shell access, discovery of local repositories, implicit write access, automatic publishing across repositories, and any claim that commits across repositories are atomic.
