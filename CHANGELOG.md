@@ -4,6 +4,24 @@
 
 All notable changes to this project are listed here.
 
+## [0.9.0] - 2026-12-08
+
+### Features
+
+- Register other repositories a run may read (M1) (#91)
+
+### Bug fixes
+
+- **guard:** Keep git changes and edits inside the run's repository (#89)
+
+### Documentation
+
+- Record the 0.9.0 runs, and set version 0.9.0
+
+### Tests
+
+- Fix single-repository and monorepo behavior, and plan work across repositories (#90)
+
 ## [0.8.1] - 2026-12-07
 
 ### Bug fixes
