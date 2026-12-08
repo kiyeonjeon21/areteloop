@@ -145,10 +145,11 @@ A program or git subcommand that comes from a variable is denied.
 - Builders, the simplifier, the judge, the definer, the planner and the scoper: no command that runs a slow check (planned `slow`, kind `e2e`, or measured at a minute or more) as written, even inside `time`, `env`, `sh -c`, a pipe or a list such as `...; echo $?`. A narrower run with other arguments is allowed. The tester runs those. A builder or the simplifier may run a slow check that any plan in the run labelled `build`, unless it works in a parallel worktree lane; a command that also runs a slow test suite is still refused.
 - Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `-C`, `--git-dir` or `--work-tree`.
 - Every git command that changes something stays in the run's repository.
-  The guard collects every directory the command may `cd` or `pushd` into, in any order and inside subshells or `sh -c` too, then applies each `git -C`.
-  Every such place must belong to the run's repository, and a commit must be on an allowed branch in each.
-  A `cd` it cannot resolve (from a variable, `cd -`, `popd`), `--git-dir`, `--work-tree`, or `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `CDPATH` set anywhere in the command is denied.
+  The guard collects every directory the command may `cd`, `pushd` or `env -C` into, in any order and inside subshells, `sh -c` and `env -S` too, then applies each `git -C`.
+  No such place may be in another repository (a place in no repository is harmless: git refuses to run there), and a commit must be on an allowed branch in each place in the run's repository.
+  A `cd` it cannot resolve (from a variable, `cd -`, `popd`), `--git-dir`, `--work-tree`, or an assignment to `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` or `CDPATH` anywhere in the command is denied.
   Because it over-approximates, `cd ../other; cd -` style sequences can be refused even when they end in the right place.
+- Every role: no `git -c` with a setting that runs a program or points git elsewhere (`alias.*`, `core.hooksPath`, `core.worktree`, `include.*`, `credential.*` and similar), no `--config-env`, and no `-c` setting from a variable.
   Reading another repository (`git -C ../other log`) is allowed.
 - Builders and the simplifier edit with Edit or Write only inside the repository they work in, after resolving symbolic links.
 - Publishing only by the shipper, in `pr` mode, when the latest recorded judge verdict is PASS and no builder or simplifier output was recorded after it. The push must be exactly `git push [-u] origin <run branch>`, and `gh pr create` must include `--draft`, may not target another repository, and must use the run branch as head.
