@@ -197,6 +197,56 @@ test('agents never commit on the base or default branch', () => {
   } finally { r.cleanup() }
 })
 
+test('agents change only the repository the run works in, whatever directory a command moves to', () => {
+  // A builder on the run branch could commit to a sibling repository's main with `cd ../b && git commit`,
+  // because the guard judged every command by the hook's cwd.
+  const r = repoWithRun({ verdict: null })
+  const other = tempRepo()
+  const edit = (role, file_path, cwd = r.dir) => decide({ agent_type: `areteloop:${role}`, tool_name: 'Write', tool_input: { file_path }, cwd })
+  try {
+    sh(r.dir, 'git', ['worktree', 'add', '-qb', 'worktree-wf_1-1', join(r.dir, '.claude', 'worktrees', 'wf_1-1')])
+    const o = other.dir
+    for (const c of [
+      `cd ${o} && git commit -m x`, `(cd ${o}; git commit -m x)`, `bash -c 'cd ${o} && git add a.txt'`, `pushd ${o} && git add a.txt`,
+      `git -C ${o} add a.txt`, `git -C ${o} branch -D worktree-x`, `git -C ${o} restore -- a.txt`, `cd ${o}; cd ${r.dir}; git commit -m x`,
+      `GIT_DIR=${o}/.git git commit -m x`, `env GIT_WORK_TREE=${o} git add a.txt`, `export GIT_DIR=${o}/.git; git commit -m x`,
+      `GIT_INDEX_FILE=/tmp/i git add a.txt`, `CDPATH=${dirname(o)} cd x && git add a.txt`, `git --git-dir=${o}/.git add a.txt`,
+      'cd $SOMEWHERE && git add a.txt', 'cd - && git commit -m x', 'popd && git commit -m x', `git -C "$X" add a.txt`,
+      // Found in review: env changes directory or splits a string into a command itself.
+      `env --chdir=${o} git commit -am x`, `env -C ${o} git commit -am x`, `env -C${o} git add a.txt`, `env -S 'git -C ${o} commit -am x'`,
+      `env --split-string="git -C ${o} add a.txt"`, `env -C "$D" git commit -m x`,
+      // ... and an inline alias or other setting runs anything.
+      `git -c alias.ci='!git -C ${o} commit -am x' ci`, `git -calias.ci=!sh ci`, `git -c core.hooksPath=/x commit -m x`, `git -c core.worktree=${o} add a.txt`,
+      'git -c "$CFG" commit -m x', 'git --config-env=alias.x=V x', `GIT_CONFIG_PARAMETERS="'alias.ci=!x'" git ci`,
+    ]) assert.ok(denied(bash('builder', c, r.dir)), c)
+    assert.ok(denied(bash('tester', `cd ${o} && git restore -- a.txt`, r.dir)), 'a read-only restore in another repository')
+    const onMain = join(r.dir, '.claude', 'worktrees', 'main-checkout')
+    sh(r.dir, 'git', ['worktree', 'add', '-q', onMain, 'main'])
+    assert.ok(denied(bash('builder', `cd ${onMain} && git commit -m x`, r.dir)), 'the same repository, but a working tree on main')
+    assert.ok(denied(bash('builder', `mkdir -p ${onMain}/newdir && cd ${onMain}/newdir && git commit -m x`, r.dir)), 'and a directory not created yet inside it')
+    for (const c of [
+      'git add a.txt && git commit -m x', 'git -C . add a.txt', 'cd src && git add a.txt', `cd ${r.dir} && git commit -m x`,
+      `cd .claude/worktrees/wf_1-1 && git commit -m x`, `git -C .claude/worktrees/wf_1-1 add a.txt`,
+      `cd ${o} && git log --oneline`, `git -C ${o} diff`, `cd ${o} && npm test`, 'git branch --show-current',
+      // Found in review: these were refused although they stay in the run's repository.
+      'cd src && npm test && cd .. && git add -A && git commit -m x', 'mkdir newpkg && cd newpkg && git add . && git commit -m x',
+      'git commit -m "docs: explain GIT_DIR=... handling"', 'git -c user.name=Bot -c user.email=b@x commit -m x', 'git -c core.quotepath=false status',
+      'env -C src npm test', 'env -S "npm test"',
+    ]) assert.equal(bash('builder', c, r.dir), null, c)
+    const lane = join(r.dir, '.claude', 'worktrees', 'wf_1-1')
+    assert.equal(bash('builder', 'git commit -m x', lane), null, 'a lane builder commits in its worktree')
+    assert.equal(bash('builder', `cd ${r.dir} && git cherry-pick a..b`, lane), null, 'and may reach the main working tree of the same repository')
+
+    assert.ok(denied(edit('builder', join(o, 'a.txt'))), 'Write into another repository')
+    assert.ok(denied(edit('simplifier', '../outside.txt')), 'a relative path out of the repository')
+    symlinkSync(o, join(r.dir, 'link'))
+    assert.ok(denied(edit('builder', join(r.dir, 'link', 'a.txt'))), 'a symbolic link out of the repository')
+    assert.equal(edit('builder', join(r.dir, 'src', 'new.txt')), null)
+    assert.equal(edit('builder', join(r.dir, '.claude', 'worktrees', 'wf_1-1', 'a.txt')), null)
+    assert.equal(edit('builder', join(r.dir, '.claude', 'worktrees', 'wf_1-1', 'a.txt'), join(r.dir, '.claude', 'worktrees', 'wf_1-1')), null)
+  } finally { r.cleanup(); other.cleanup() }
+})
+
 test('the recorder appends stamped outputs, redacted, and ignores everything else', () => {
   const r = repoWithRun({ verdict: null })
   try {
@@ -270,6 +320,14 @@ test('review bypasses: read-only roles cannot write through shell tricks', () =>
     'git stash', 'git checkout main', 'git merge x', 'bash -c "echo x > a.txt"',
   ]
   for (const role of ['tester', 'judge', 'reviewer', 'shipper']) for (const c of cases) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+})
+
+test('every role may list tags, and no role may create, move or delete one', () => {
+  // Found in a real run: a judge's `git -C textkit tag` was refused, although it only lists tags.
+  for (const role of ['judge', 'builder']) {
+    for (const c of ['git tag', 'git tag -l', "git tag --list 'v*'", 'git tag -n --sort=-creatordate', 'git tag --contains HEAD', 'git -C ../lib tag']) assert.equal(bash(role, c), null, `${role}: ${c}`)
+    for (const c of ['git tag v1', 'git tag -a v1 -m x', 'git tag -d v1', 'git tag -f v1 HEAD', 'git tag v1 --list', 'git tag -l -d v1']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+  }
 })
 
 test('read-only roles may still run real verification commands', () => {

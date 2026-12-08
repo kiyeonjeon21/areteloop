@@ -144,8 +144,17 @@ A program or git subcommand that comes from a variable is denied.
 - Every role: no `until`/`while` wait loop on `pgrep -f`, `pkill -f` or `ps | grep` with a plain pattern, which matches the waiting shell's own command line and never ends (`pgrep -x` and a `[p]attern` pass).
 - Builders, the simplifier, the judge, the definer, the planner and the scoper: no command that runs a slow check (planned `slow`, kind `e2e`, or measured at a minute or more) as written, even inside `time`, `env`, `sh -c`, a pipe or a list such as `...; echo $?`. A narrower run with other arguments is allowed. The tester runs those. A builder or the simplifier may run a slow check that any plan in the run labelled `build`, unless it works in a parallel worktree lane; a command that also runs a slow test suite is still refused.
 - Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `-C`, `--git-dir` or `--work-tree`.
+- Every git command that changes something stays in the run's repository.
+  The guard collects every directory the command may `cd`, `pushd` or `env -C` into, in any order and inside subshells, `sh -c` and `env -S` too, then applies each `git -C`.
+  No such place may be in another repository (a place in no repository is harmless: git refuses to run there), and a commit must be on an allowed branch in each place in the run's repository.
+  A `cd` it cannot resolve (from a variable, `cd -`, `popd`), `--git-dir`, `--work-tree`, or an assignment to `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` or `CDPATH` anywhere in the command is denied.
+  Because it over-approximates, `cd ../other; cd -` style sequences can be refused even when they end in the right place.
+- Every role: no `git -c` with a setting that runs a program or points git elsewhere (`alias.*`, `core.hooksPath`, `core.worktree`, `include.*`, `credential.*` and similar), no `--config-env`, and no `-c` setting from a variable.
+  Reading another repository (`git -C ../other log`) is allowed.
+- Builders and the simplifier edit with Edit or Write only inside the repository they work in, after resolving symbolic links.
 - Publishing only by the shipper, in `pr` mode, when the latest recorded judge verdict is PASS and no builder or simplifier output was recorded after it. The push must be exactly `git push [-u] origin <run branch>`, and `gh pr create` must include `--draft`, may not target another repository, and must use the run branch as head.
 - If a command cannot be parsed, or the guard itself fails, it denies.
 
-The guard does not analyze code that a command runs: a test script or `node -e` snippet can still write files.
+The guard does not analyze code that a command runs: a test script or `node -e` snippet can still write files, in this repository or another.
+Shell redirections and file utilities used by builders are not limited to the repository either.
 Tool allowlists in the agent files are the primary control, the guard is the second, and the user's own permission rules stay in force.

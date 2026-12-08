@@ -5,8 +5,9 @@
 // for read-only roles and a denylist of destructive operations for every role.
 // It only ever denies; the user's permission rules decide everything else.
 
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join, basename, resolve as resolvePath } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, basename, dirname, resolve as resolvePath } from 'node:path'
 import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
@@ -250,9 +251,13 @@ function matchParen(s, open) {
 const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', 'xargs', 'ionice', 'caffeinate'])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
 
-// Returns the effective program and its arguments, following wrappers.
+// Returns the effective program and its arguments, following wrappers. `env -C DIR` (GNU) runs the
+// program in another directory: those directories are returned in `chdirs`, as cd would set them.
+// `env -S STRING` splits STRING into a command: it is returned in `split` to be checked as one.
 export function resolve(words) {
   let w = words.slice()
+  const chdirs = []
+  let split = null
   for (let guard = 0; guard < 10 && w.length; guard++) {
     while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text)) w.shift()
     if (!w.length) break
@@ -261,12 +266,23 @@ export function resolve(words) {
     w.shift()
     // Skip the wrapper's own options and their values (timeout 10, nice -n 5, xargs -n 1).
     while (w.length && (w[0].text.startsWith('-') || /^\d+[smhd]?$/.test(w[0].text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text))) {
-      const opt = w.shift().text
+      const word = w.shift()
+      const opt = word.text
+      if (prog === 'env') {
+        if ((opt === '-C' || opt === '--chdir') && w.length) { chdirs.push(w.shift()); continue }
+        if (opt.startsWith('--chdir=')) { chdirs.push({ text: opt.slice('--chdir='.length), dynamic: word.dynamic }); continue }
+        if (/^-C./.test(opt)) { chdirs.push({ text: opt.slice(2), dynamic: word.dynamic }); continue }
+        if ((opt === '-S' || opt === '--split-string') && w.length) { split = w.shift(); break }
+        if (opt.startsWith('--split-string=')) { split = { text: opt.slice('--split-string='.length), dynamic: word.dynamic }; break }
+        if (/^-[a-zA-Z]*S./.test(opt)) { split = { text: opt.slice(opt.indexOf('S') + 1), dynamic: word.dynamic }; break }
+      }
       if (['-n', '-u', '-I', '-P', '-L', '-s', '-k', '--signal', '-E', '-d'].includes(opt) && w.length) w.shift()
     }
+    if (split) break
   }
+  if (split) return { prog: 'env', progWord: split, args: w, chdirs, split }
   if (!w.length) return null
-  return { prog: basename(w[0].text), progWord: w[0], args: w.slice(1) }
+  return { prog: basename(w[0].text), progWord: w[0], args: w.slice(1), chdirs }
 }
 
 // ---------------------------------------------------------------------------
@@ -286,10 +302,11 @@ export function decide(input) {
     const path = String(ti.file_path || ti.notebook_path || '')
     if (touchesState(path)) return deny('areteloop run state is written only by the plugin')
     if (/(^|\/)\.git(\/|$)/.test(path)) return deny('areteloop agents do not edit files inside .git')
+    if (path && outsideRepository(path, cwd)) return deny(`areteloop ${role} edits only files inside the repository it works in; put anything else in the run's scratch directory`)
     return null
   }
   if (tool !== 'Bash') return null
-  const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || '') }
+  const ctx = { role, cwd, readOnly: READ_ONLY_ROLES.includes(role), run: undefined, command: String(ti.command || ''), dirs: [cwd], unknownDir: false }
   const waits = selfMatchingWait(ctx.command)
   if (waits) return deny(`areteloop blocked this command: this wait loop would never end. \`${waits}\` matches the full command line of the shell running this loop, and that line contains the same text. Wait for the background task's completion notice, or keep its PID (\`$!\`) and use \`wait <pid>\` or \`kill -0 <pid>\`; a bracketed pattern (\`[p]laywright test\`) or \`pgrep -x\` also works.`)
   if (LEAVE_SLOW_TO_TESTER.includes(role)) {
@@ -310,7 +327,10 @@ export function decide(input) {
 
 function checkCommand(command, ctx, depth) {
   if (depth > MAX_DEPTH) return 'commands nested this deeply are not allowed'
-  for (const seg of lex(command)) {
+  const segs = lex(command)
+  noteDirectories(segs, ctx)
+  if (segs.some(s => s.words.some(w => GIT_ENV.test(w.text)))) ctx.gitEnv = true
+  for (const seg of segs) {
     const why = checkSegment(seg, ctx, depth)
     if (why) return why
   }
@@ -333,6 +353,7 @@ function checkSegment(seg, ctx, depth) {
   if (!cmd) return ''
   const { prog, progWord, args } = cmd
   if (progWord.dynamic) return 'commands whose program comes from a variable are not allowed'
+  if (cmd.split) return checkCommand([cmd.split.text, ...args.map(x => x.text)].join(' '), ctx, depth + 1)
   const a = args.map(x => x.text)
 
   if (SHELLS.has(prog)) {
@@ -393,32 +414,49 @@ const GIT_READ = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-file
 
 export function parseGit(args) {
   const globals = []
+  const dirs = []
+  // Each -c setting (null when it comes from a variable); see dangerousConfig.
+  const configs = []
   let k = 0
   while (k < args.length) {
     const t = args[k].text
     if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(t)) {
       globals.push(t)
+      if (t === '-C') dirs.push(args[k + 1] && !args[k + 1].dynamic ? args[k + 1].text : null)
+      if (t === '-c') configs.push(args[k + 1] && !args[k + 1].dynamic ? args[k + 1].text : null)
       k += 2
       continue
     }
-    if (/^--(git-dir|work-tree|namespace|exec-path|config-env)=/.test(t) || /^-c.+/.test(t) || /^-C.+/.test(t)) { globals.push(t.split('=')[0]); k++; continue }
+    if (/^-c.+/.test(t)) { globals.push('-c'); configs.push(args[k].dynamic ? null : t.slice(2)); k++; continue }
+    if (/^--(git-dir|work-tree|namespace|exec-path|config-env)=/.test(t) || /^-C.+/.test(t)) { globals.push(t.split('=')[0]); k++; continue }
     if (['--no-pager', '-p', '--paginate', '--bare', '--no-replace-objects', '--literal-pathspecs', '--no-optional-locks', '-P', '--no-lazy-fetch'].includes(t)) { k++; continue }
-    if (t === '--version' || t === '--help' || t === '-h') return { globals, sub: 'version', subWord: args[k], rest: [] }
+    if (t === '--version' || t === '--help' || t === '-h') return { globals, dirs, configs, sub: 'version', subWord: args[k], rest: [] }
     break
   }
   const subWord = args[k]
-  return { globals, sub: subWord ? subWord.text : '', subWord, rest: args.slice(k + 1).map(w => w.text) }
+  return { globals, dirs, configs, sub: subWord ? subWord.text : '', subWord, rest: args.slice(k + 1).map(w => w.text) }
 }
 
+// Settings that run a program, add a command, or point git at other files: with `git -c` they
+// would let one command do what the guard refuses, for example an alias that commits elsewhere.
+const DANGEROUS_CONFIG = /^(alias\.|include\.|includeif\.|core\.(worktree|hookspath|fsmonitor|sshcommand|gitproxy|askpass|editor|pager|alternaterefscommand|attributesfile|excludesfile)$|credential\.|url\.|http\.|remote\.|protocol\.|uploadpack\.|receivepack\.|filter\.|diff\..*\.(textconv|command)$|merge\..*\.driver$|sequence\.editor$|gpg\.|ssh\.|safe\.)/i
+
 function checkGit(args, ctx) {
-  const { globals, sub, subWord, rest } = parseGit(args)
+  const { globals, dirs, configs, sub, subWord, rest } = parseGit(args)
   if (!sub) return ''
   if (subWord.dynamic) return 'git subcommands from variables are not allowed'
+  if (globals.includes('--config-env')) return 'git --config-env is not allowed'
+  for (const c of configs) {
+    if (c === null) return 'git -c with a setting from a variable is not allowed'
+    if (DANGEROUS_CONFIG.test(c.split('=')[0])) return `git -c ${c.split('=')[0]} is not allowed`
+  }
   const has = (...flags) => rest.some(x => flags.includes(x))
   const shortFlag = letter => rest.some(x => new RegExp(`^-[a-zA-Z]*${letter}[a-zA-Z]*$`).test(x))
   const redirected = globals.some(g => ['-C', '--git-dir', '--work-tree'].includes(g))
 
   // Destructive or out-of-scope for every role.
+  // Listing tags reads; every other form of git tag creates, moves or deletes one.
+  if (sub === 'tag' && listsTags(rest)) return ''
   if (['send-pack', 'receive-pack', 'filter-branch', 'filter-repo', 'replace', 'rebase', 'update-ref', 'fast-import', 'stash', 'tag', 'switch', 'request-pull', 'archive'].includes(sub)) {
     return `git ${sub} is not allowed`
   }
@@ -460,6 +498,11 @@ function checkGit(args, ctx) {
 
   if (sub === 'push') return publishBlocker(ctx, ['git', 'push', ...rest], globals)
 
+  if (changesRepository(sub, rest)) {
+    const why = targetBlocker(globals, dirs, ctx)
+    if (why) return why
+  }
+
   if (ctx.readOnly) {
     if (GIT_READ.has(sub)) return ''
     if (sub === 'clone' && cloneIntoScratch(rest, ctx)) return ''
@@ -476,9 +519,132 @@ function checkGit(args, ctx) {
       const why = coAuthorBlocker(rest, ctx)
       if (why) return why
     }
-    return commitBlocker(ctx.cwd, ctx)
+    for (const dir of repoTargets(dirs, ctx)) {
+      const why = commitBlocker(dir, ctx)
+      if (why) return why
+    }
+    return ''
   }
   return ''
+}
+
+// ---------------------------------------------------------------------------
+// Which repository a command changes
+// ---------------------------------------------------------------------------
+//
+// The hook's cwd is where the agent's shell starts, not necessarily where a git command runs:
+// `cd ../other && git commit` or `GIT_DIR=../other/.git git commit` change another repository.
+// The guard collects every directory a command may cd into (in any order, inside subshells or
+// not, so it over-approximates) and requires every git command that changes something to stay in
+// the run's repository. When it cannot tell where a command runs, it denies.
+
+// An assignment word (`GIT_DIR=x git ...`, `export GIT_DIR=x`, `env GIT_DIR=x ...`), not text that mentions one.
+const GIT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_NAMESPACE|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|CDPATH)=/
+const MAX_DIRS = 16
+
+function noteDirectories(segs, ctx) {
+  for (const seg of segs) {
+    const cmd = resolve(seg.words)
+    for (const c of (cmd && cmd.chdirs) || []) {
+      if (c.dynamic) ctx.unknownDir = true
+      else addDirectories(ctx, c.text)
+    }
+    if (!cmd || !['cd', 'pushd', 'popd'].includes(cmd.prog)) continue
+    const args = cmd.args.filter(w => !['-P', '-L', '-e', '-@', '--'].includes(w.text))
+    if (cmd.prog === 'popd' || args.length > 1 || (args[0] && (args[0].dynamic || args[0].text === '-' || /^[+-]\d+$/.test(args[0].text)))) {
+      ctx.unknownDir = true
+      continue
+    }
+    addDirectories(ctx, args.length ? args[0].text : '~')
+  }
+}
+
+function addDirectories(ctx, t) {
+  const next = t === '~' || t.startsWith('~/') ? [join(homedir(), t.slice(2))] : ctx.dirs.map(d => resolvePath(d, t))
+  for (const d of next) if (!ctx.dirs.includes(d)) ctx.dirs.push(d)
+  if (ctx.dirs.length > MAX_DIRS) ctx.unknownDir = true
+}
+
+// Every directory a git command may run in: each place the shell may be, then each -C in turn.
+function gitTargets(cdirs, ctx) {
+  let out = ctx.dirs.slice()
+  for (const c of cdirs) out = out.map(d => (c === null ? null : resolvePath(d, c)))
+  return out
+}
+
+function changesRepository(sub, rest) {
+  if (GIT_READ.has(sub) || ['init', 'clone', 'version', 'help', 'config', 'remote'].includes(sub)) return false
+  if (sub === 'worktree' && rest[0] === 'list') return false
+  if (sub === 'branch' && rest.every(x => x.startsWith('-') && !/^-[a-zA-Z]*[dDmMcCfu]/.test(x) && !['--delete', '--force', '--move', '--copy', '--set-upstream-to', '--unset-upstream', '--edit-description'].includes(x))) return false
+  return true
+}
+
+function targetBlocker(globals, cdirs, ctx) {
+  if (globals.some(g => ['--git-dir', '--work-tree'].includes(g))) return 'git commands that change something may not use --git-dir or --work-tree'
+  if (ctx.gitEnv) return 'git commands that change something may not run with GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or CDPATH set'
+  if (ctx.unknownDir) return 'the guard cannot tell which directory this git command runs in; run it without cd, or cd to a literal path'
+  const targets = gitTargets(cdirs, ctx)
+  if (targets.length === 1 && targets[0] === ctx.cwd) return ''
+  const own = mainRoot(ctx.cwd)
+  if (!own) return ''
+  for (const t of targets) {
+    if (t === null) return 'git -C with a path from a variable is not allowed for commands that change something'
+    // A place in no repository at all is harmless: git refuses to run there. Collecting every
+    // directory in any order produces such places (`cd web && ... && cd ..` also yields the
+    // directory above the repository), and refusing them would refuse ordinary commands.
+    const there = mainRoot(existingAncestor(t))
+    if (there && there !== own) return `this git command would change a repository other than the one this run works in (${own})`
+  }
+  return ''
+}
+
+// The places in the run's repository where a git command may run, for the branch check: the
+// nearest existing directory of each (a directory the same command creates does not exist yet).
+function repoTargets(cdirs, ctx) {
+  const own = mainRoot(ctx.cwd)
+  const out = []
+  for (const t of gitTargets(cdirs, ctx)) {
+    if (t === null) continue
+    const d = existingAncestor(t)
+    if (own && mainRoot(d) !== own) continue
+    if (!out.includes(d)) out.push(d)
+  }
+  return out.length ? out : [ctx.cwd]
+}
+
+function existingAncestor(p) {
+  let d = p
+  while (!existsSync(d) && dirname(d) !== d) d = dirname(d)
+  return d
+}
+
+// True when a file path resolves, after symbolic links, outside the repository the agent works in.
+function outsideRepository(path, cwd) {
+  const root = mainRoot(cwd)
+  if (!root) return false
+  const full = resolvePath(cwd, path)
+  const base = existingAncestor(full)
+  let real
+  try { real = join(realpathSync(base), full.slice(base.length)) } catch { return true }
+  let realRoot
+  try { realRoot = realpathSync(root) } catch { return true }
+  return !(real === realRoot || real.startsWith(realRoot + '/'))
+}
+
+// A pattern counts only after -l or --list; anything else may name a tag to create.
+function listsTags(rest) {
+  let list = false
+  for (let i = 0; i < rest.length; i++) {
+    const x = rest[i]
+    if (x === '-l' || x === '--list') { list = true; continue }
+    if ([ '--merged', '--no-merged', '--column', '--no-column', '-i', '--ignore-case'].includes(x) || /^(-n\d*|--sort=.+|--format=.+|--contains|--no-contains|--points-at|--merged=.+|--no-merged=.+|--contains=.+|--points-at=.+|--color(=.+)?)$/.test(x)) {
+      if (['--contains', '--no-contains', '--points-at'].includes(x)) i++
+      continue
+    }
+    if (!x.startsWith('-') && list) continue // a pattern, with --list
+    return false
+  }
+  return true
 }
 
 function pickedWorktreeBranches(rest, ctx) {
