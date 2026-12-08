@@ -197,6 +197,45 @@ test('agents never commit on the base or default branch', () => {
   } finally { r.cleanup() }
 })
 
+test('agents change only the repository the run works in, whatever directory a command moves to', () => {
+  // A builder on the run branch could commit to a sibling repository's main with `cd ../b && git commit`,
+  // because the guard judged every command by the hook's cwd.
+  const r = repoWithRun({ verdict: null })
+  const other = tempRepo()
+  const edit = (role, file_path, cwd = r.dir) => decide({ agent_type: `areteloop:${role}`, tool_name: 'Write', tool_input: { file_path }, cwd })
+  try {
+    sh(r.dir, 'git', ['worktree', 'add', '-qb', 'worktree-wf_1-1', join(r.dir, '.claude', 'worktrees', 'wf_1-1')])
+    const o = other.dir
+    for (const c of [
+      `cd ${o} && git commit -m x`, `(cd ${o}; git commit -m x)`, `bash -c 'cd ${o} && git add a.txt'`, `pushd ${o} && git add a.txt`,
+      `git -C ${o} add a.txt`, `git -C ${o} branch -D worktree-x`, `git -C ${o} restore -- a.txt`, `cd ${o}; cd ${r.dir}; git commit -m x`,
+      `GIT_DIR=${o}/.git git commit -m x`, `env GIT_WORK_TREE=${o} git add a.txt`, `export GIT_DIR=${o}/.git; git commit -m x`,
+      `GIT_INDEX_FILE=/tmp/i git add a.txt`, `CDPATH=${dirname(o)} cd x && git add a.txt`, `git --git-dir=${o}/.git add a.txt`,
+      'cd $SOMEWHERE && git add a.txt', 'cd - && git commit -m x', 'popd && git commit -m x', `git -C "$X" add a.txt`,
+    ]) assert.ok(denied(bash('builder', c, r.dir)), c)
+    assert.ok(denied(bash('tester', `cd ${o} && git restore -- a.txt`, r.dir)), 'a read-only restore in another repository')
+    const onMain = join(r.dir, '.claude', 'worktrees', 'main-checkout')
+    sh(r.dir, 'git', ['worktree', 'add', '-q', onMain, 'main'])
+    assert.ok(denied(bash('builder', `cd ${onMain} && git commit -m x`, r.dir)), 'the same repository, but a working tree on main')
+    for (const c of [
+      'git add a.txt && git commit -m x', 'git -C . add a.txt', 'cd src && git add a.txt', `cd ${r.dir} && git commit -m x`,
+      `cd .claude/worktrees/wf_1-1 && git commit -m x`, `git -C .claude/worktrees/wf_1-1 add a.txt`,
+      `cd ${o} && git log --oneline`, `git -C ${o} diff`, `cd ${o} && npm test`, 'git branch --show-current',
+    ]) assert.equal(bash('builder', c, r.dir), null, c)
+    const lane = join(r.dir, '.claude', 'worktrees', 'wf_1-1')
+    assert.equal(bash('builder', 'git commit -m x', lane), null, 'a lane builder commits in its worktree')
+    assert.equal(bash('builder', `cd ${r.dir} && git cherry-pick a..b`, lane), null, 'and may reach the main working tree of the same repository')
+
+    assert.ok(denied(edit('builder', join(o, 'a.txt'))), 'Write into another repository')
+    assert.ok(denied(edit('simplifier', '../outside.txt')), 'a relative path out of the repository')
+    symlinkSync(o, join(r.dir, 'link'))
+    assert.ok(denied(edit('builder', join(r.dir, 'link', 'a.txt'))), 'a symbolic link out of the repository')
+    assert.equal(edit('builder', join(r.dir, 'src', 'new.txt')), null)
+    assert.equal(edit('builder', join(r.dir, '.claude', 'worktrees', 'wf_1-1', 'a.txt')), null)
+    assert.equal(edit('builder', join(r.dir, '.claude', 'worktrees', 'wf_1-1', 'a.txt'), join(r.dir, '.claude', 'worktrees', 'wf_1-1')), null)
+  } finally { r.cleanup(); other.cleanup() }
+})
+
 test('the recorder appends stamped outputs, redacted, and ignores everything else', () => {
   const r = repoWithRun({ verdict: null })
   try {

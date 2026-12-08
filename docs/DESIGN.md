@@ -435,6 +435,14 @@ Parallel worktree lanes and `pr` mode in the first version: both need the runner
 
 **Rejected.** Letting the judge use Claude in Chrome when the user turns it on: it found the same defects as Playwright but could not reach a phone-sized viewport, and it acts in the user's own browser profile. It may be worth adding later for apps that need the user's signed-in browser.
 
+## The guard follows the directory a git command runs in
+
+**Choice.** Before judging a git command that changes something, the guard collects every directory the command may `cd` into and every `git -C`, and requires each to belong to the run's repository. It denies when it cannot tell (a `cd` from a variable, `GIT_DIR` and similar variables, `--git-dir`). Edit and Write by builders and the simplifier must resolve, after symbolic links, inside the repository.
+
+**Why.** The guard judged every command by the directory the agent's shell started in. A builder on the run branch could run `cd ../other && git commit` or `GIT_DIR=../other/.git git commit` and commit to a sibling repository's `main`, and Edit could write anywhere. This was found while auditing areteloop for work across several repositories, where sibling repositories are the normal case.
+
+**Rejected.** Tracking `cd` in order, with subshell scopes: the lexer flattens subshells, and a wrong guess there allows a commit. Collecting every directory in any order can only refuse more, so a rare `cd a; cd -` sequence is denied instead. Limiting builders' shell redirections and file utilities to the repository too: builders legitimately write build output and caches elsewhere, and a command's own code is outside what a pattern guard can see anyway.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.
