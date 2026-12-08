@@ -568,7 +568,8 @@ async function scope() {
     if (why && PATH === 'light' && !sc.spec.blockingQuestions.length) log(`--light: taking the light path although ${why}`)
     const issue = planIssue(sc.plan)
     if (issue) throw halt('invalid_plan', issue)
-    const readOnly = readOnlyTasks(sc.plan)
+    // Questions for the user come first: they may be about that very change.
+    const readOnly = sc.spec.blockingQuestions.length ? null : readOnlyTasks(sc.plan)
     if (readOnly) throw halt('read_only_repository', readOnly)
     S.spec = sc.spec
     S.plan = sc.plan

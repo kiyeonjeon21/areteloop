@@ -324,6 +324,10 @@ function coordinated(registry) {
 
 // Refuses a run this plugin cannot read correctly, and a registered repository that is gone or is
 // no longer the same repository. Nothing is changed to make it fit.
+function refusePr(run, mode) {
+  if (run.repos && mode === 'pr') throw new UserError('Runs with several repositories end with local commits; pr mode is not supported for them. Use --mode local.')
+}
+
 function checkRunState(run) {
   if (run.stateVersion !== undefined && !(Number.isInteger(run.stateVersion) && run.stateVersion <= STATE_VERSION)) {
     throw new UserError(`Run ${run.runId} was written by a newer areteloop (state version ${run.stateVersion}); update the plugin to continue it.`)
@@ -340,7 +344,7 @@ function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
   // Checked before anything changes in the repository.
-  if (config.registry && mode === 'pr') throw new UserError('Runs with several repositories end with local commits; --mode pr is not supported for them.')
+  if (config.registry) refusePr({ repos: true }, mode)
   let requirement = typeof input.requirement === 'string' ? input.requirement.trim() : ''
   let spec = null
   if (phase === 'roadmap') {
@@ -433,7 +437,8 @@ function attachableRun(root, facts, phase, wanted) {
 function attach(run, phase, input, facts, config) {
   const root = facts.root
   checkRunState(run)
-  if (run.repos && input.flags && input.flags.mode === 'pr') throw new UserError('Runs with several repositories end with local commits; --mode pr is not supported for them.')
+  // The mode this attempt will run in, known before anything changes in the repository.
+  refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode))
   if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
   if (phase === 'build' && !run.repo.runBranch) {
     run.repo.runBranch = `areteloop/${run.runId}`
@@ -468,7 +473,7 @@ function resumeRun(input, facts, config) {
   if (!run) throw new UserError(`Run ${id} was not found.`)
   if (['ready', 'shipped'].includes(run.status)) throw new UserError(`Run ${id} already finished with status ${run.status}.`)
   checkRunState(run)
-  if (run.repos && input.flags && input.flags.mode === 'pr') throw new UserError('Runs with several repositories end with local commits; --mode pr is not supported for them.')
+  refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? (config.mode === 'plan' ? 'local' : config.mode) : run.mode))
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 

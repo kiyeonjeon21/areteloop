@@ -15,7 +15,8 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseUserArgs, prepare, status, stop } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from './run.mjs'
-import { mainRoot, loadConfig } from '../plugin/scripts/lib.mjs'
+import { join } from 'node:path'
+import { mainRoot, loadConfig, readJSON, runDir, readCurrent, listRuns } from '../plugin/scripts/lib.mjs'
 
 const HARNESSES = ['codex', 'opencode', 'claude']
 const PHASES = { run: 'all', define: 'define', plan: 'plan', roadmap: 'roadmap', resume: 'resume' }
@@ -53,9 +54,11 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   if (!HARNESSES.includes(harness)) { err(`--harness must be one of ${HARNESSES.join(', ')}\n${USAGE}\n`); return 2 }
 
   const input = parseUserArgs(PHASES[command], words.map(w => (/\s/.test(w) ? JSON.stringify(w) : w)).join(' '))
-  // Checked before prepare, which creates the run branch. state.mjs capabilities lists what each path supports.
+  // Checked before prepare, which creates the run branch. state.mjs capabilities lists what each path
+  // supports. A resume follows the run: it keeps the repositories it recorded, whatever the configuration says now.
   const root = mainRoot(cwd)
-  if (root && loadConfig(root).config.multiRepo) {
+  const resumed = root && command === 'resume' ? readJSON(join(runDir(root, input.runId || readCurrent(root) || listRuns(root)[0] || 'none'), 'run.json')) : null
+  if (root && (command === 'resume' ? resumed && resumed.repos : loadConfig(root).config.multiRepo)) {
     err('The runner does not support multiRepo yet: it checks one repository before and after each agent. Use the Claude Code plugin for runs with several repositories.\n')
     return 2
   }

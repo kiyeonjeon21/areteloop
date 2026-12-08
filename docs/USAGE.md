@@ -352,6 +352,7 @@ The definer may also ask first, when the requirement itself asks for such a chan
 
 Agents read the other repositories by absolute path and with read-only git commands such as `git -C ../runtime log`.
 Claude Code itself may limit reading outside the session's directory: add the repositories with `/add-dir`, `--add-dir`, or `permissions.additionalDirectories` in your settings, or allow `Read` for them.
+No agent may write `areteloop.json` or `areteloop.local.json`: the configuration that grants access is yours alone.
 Adding a directory there gives Claude Code access, not areteloop permission to change it: the guard refuses any git command that changes a repository other than the run's, and builders' Edit or Write outside it.
 That covers the commands the guard can read. A script or a test run by an agent can still write anywhere you can, as described in Permissions.
 

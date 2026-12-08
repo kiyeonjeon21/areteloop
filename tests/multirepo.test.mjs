@@ -141,7 +141,7 @@ test('a registry that cannot be used stops before anything changes, in any repos
     assert.equal(existsSync(join(p.app, '.git', 'areteloop', 'current')), false, 'no active run')
 
     local(p.app, registered(p))
-    assert.throws(() => prepare({ phase: 'all', requirement: 'x', flags: { mode: 'pr' } }, p.app), /--mode pr is not supported/)
+    assert.throws(() => prepare({ phase: 'all', requirement: 'x', flags: { mode: 'pr' } }, p.app), /pr mode is not supported/)
     assert.equal(sh(p.app, 'git', ['branch', '--show-current']), 'main', 'refused before the run branch')
   } finally { p.cleanup() }
 })
@@ -338,4 +338,62 @@ test('a plan that changes a read-only repository stops before anything is built,
   assert.equal(bad.result.terminationReason, 'invalid_agent_output', 'a repository that is not registered is refused by the schema')
   const none = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: [task('T1', ['x.js'])] }), builder: never('builder') }))
   assert.equal(none.result.terminationReason, 'invalid_agent_output', 'so is a task that names no repository')
+})
+
+test('found in review: a revised plan, the scoper\'s questions, pr mode from the configuration, and the runner on resume', async () => {
+  const repos = [
+    { id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'private' },
+    { id: 'textkit', root: '/work/textkit', primary: false, access: 'read-only', visibility: 'public' },
+  ]
+  const never = role => () => { throw new Error(`${role} must not be called`) }
+  const inApp = (t, repo = 'app') => ({ ...t, repo })
+  // The plan revised for documentation-only links moves a task into the read-only repository.
+  const chain = plan({ tasks: [inApp(task('T1', ['src/a.js', 'CLAUDE.md'])), inApp(task('T2', ['src/b.js', 'CLAUDE.md'], ['T1'])), inApp(task('T3', ['src/c.js', 'docs/s.md'], ['T2'])), inApp(task('T4', ['src/d.js', 'docs/s.md'], ['T3']))] })
+  const revised = plan({ tasks: [inApp(task('T1', ['src/a.js']), 'textkit'), inApp(task('T2', ['src/b.js']))] })
+  const r = await runLoop(baseArgs({ repos }), happy({ planner: [chain, revised], builder: never('builder'), tester: never('tester') }))
+  assert.equal(r.result.terminationReason, 'read_only_repository')
+  assert.equal(r.calls[2].label, 'revise plan')
+
+  // The scoper's questions reach the user even when its draft plan has such a task.
+  const asked = await runLoop(baseArgs({ repos, path: 'auto' }), happy({
+    scoper: { spec: spec({ blockingQuestions: ['Should textkit get slugify first?'] }), plan: plan({ tasks: [inApp(task('T1', ['src/index.js'], [], 'small'), 'textkit')] }), size: 'small', sizeReason: 'one function' },
+    builder: never('builder'), tester: never('tester'),
+  }))
+  assert.equal(asked.result.terminationReason, 'needs_clarification')
+
+  const ms = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', mode: 'pr', repos: [repos[0]], dependencies: [] }), requirement: undefined }, happy())
+  assert.match(ms.result.detail, /pr mode is not supported/)
+
+  const p = pair()
+  try {
+    // pr mode from the configuration, reached by building or resuming a plan-only run.
+    mkdirSync(join(p.app, '.claude'), { recursive: true })
+    writeFileSync(join(p.app, '.claude', 'areteloop.local.json'), JSON.stringify({ mode: 'pr', multiRepo: registered(p) }))
+    const planned = prepare({ phase: 'plan', requirement: 'Use the library' }, p.app)
+    assert.equal(planned.mode, 'plan')
+    writeFileSync(join(p.app, '.git', 'areteloop', 'runs', planned.runId, 'events.jsonl'), JSON.stringify({ role: 'planner', phase: 'plan', iteration: 1, output: { tasks: [] } }) + '\n')
+    assert.throws(() => prepare({ phase: 'build' }, p.app), /pr mode is not supported/)
+    assert.throws(() => prepare(parseUserArgs('resume', ''), p.app), /pr mode is not supported/)
+    assert.equal(sh(p.app, 'git', ['branch', '--show-current']), 'main', 'refused before any branch')
+
+    // The runner follows the run on resume, not the configuration of the moment.
+    writeFileSync(join(p.app, '.claude', 'areteloop.local.json'), JSON.stringify({}))
+    let err = ''
+    const code = await runnerMain(['resume', '--harness', 'codex'], { cwd: p.app, out: () => {}, err: s => { err += s }, adapters: { codex: {} } })
+    assert.equal(code, 2)
+    assert.match(err, /does not support multiRepo yet/)
+  } finally { p.cleanup() }
+})
+
+test('agents cannot change areteloop\'s configuration, which grants what they may do', () => {
+  const r = tempRepo()
+  try {
+    for (const path of [join(r.dir, '.claude', 'areteloop.local.json'), join(r.dir, '.claude', 'areteloop.json'), join(CONFIG_HOME, 'areteloop.json')]) {
+      assert.ok(denied(write('builder', path, r.dir)), path)
+    }
+    for (const c of ['echo {} > .claude/areteloop.local.json', 'cp x.json .claude/areteloop.json', 'cd .claude && tee areteloop.local.json < x', `mv x ${CONFIG_HOME}/areteloop.json`]) {
+      assert.ok(denied(bash('builder', c, r.dir)), c)
+    }
+    assert.equal(write('builder', join(r.dir, 'src', 'config.json'), r.dir), null)
+  } finally { r.cleanup() }
 })

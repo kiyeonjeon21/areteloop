@@ -610,5 +610,6 @@ function validateArgs(a) {
   const max = a.limits && a.limits.maxMilestones
   if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 20)) p.push('limit maxMilestones must be an integer from 1 to 20')
   p.push(...reposProblems(a))
+  if (a.repos && a.mode === 'pr') p.push('runs with several repositories end with local commits; pr mode is not supported for them')
   return p
 }
