@@ -441,6 +441,8 @@ Parallel worktree lanes and `pr` mode in the first version: both need the runner
 
 **Why.** The guard judged every command by the directory the agent's shell started in. A builder on the run branch could run `cd ../other && git commit` or `GIT_DIR=../other/.git git commit` and commit to a sibling repository's `main`, and Edit could write anywhere. This was found while auditing areteloop for work across several repositories, where sibling repositories are the normal case.
 
+A review of the change found three more ways to the same place, all closed the same way: `env -C <dir>` (and `env -S` with a whole command), and `git -c alias.x='!git -C <dir> commit'`. It also found a false refusal: `cd web && npm test && cd .. && git commit` produced the directory above the repository as a possible place. Such a place in no repository is now ignored, since git refuses to run there.
+
 **Rejected.** Tracking `cd` in order, with subshell scopes: the lexer flattens subshells, and a wrong guess there allows a commit. Collecting every directory in any order can only refuse more, so a rare `cd a; cd -` sequence is denied instead. Limiting builders' shell redirections and file utilities to the repository too: builders legitimately write build output and caches elsewhere, and a command's own code is outside what a pattern guard can see anyway.
 
 ## Other repositories are registered, and read-only first
