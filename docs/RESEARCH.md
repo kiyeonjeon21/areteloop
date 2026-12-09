@@ -248,6 +248,14 @@ Codex CLI 0.169.0 on macOS, `codex exec`, two throwaway repositories `a` and `b`
   - Run 50, with that fix, passed its gate (`quality_gate_passed`, one iteration, about 1.1 million input tokens). It made one commit on each writable repository's run branch, builders first in `textkit`, then in `app`. The code was correct when read by hand, neither commit had a co-author trailer, and `notes` was unchanged. Its integration check had its `cd ../textkit` inside a quoted `$(...)`, which the workflow correctly did not follow.
   - In run 50 the first definer call ran 39 minutes and returned no answer; the retry answered in 90 seconds. Codex ran ephemeral sessions, so no log kept the cause, and the runner did not print the reason it retried. It now prints the reason each time an answer is sent back.
 
+## The recorded runs across repositories (M6)
+
+Claude Code on macOS, headless (`claude -p --plugin-dir --add-dir ../textkit --add-dir ../notes --permission-mode acceptEdits --allowedTools Bash`), on development code after runs 48 to 50, with fresh copies of the same throwaway repositories: `app` (primary, private), `textkit` (used by `app`, public) and `notes` (read-only, internal, with `confidentialTerms`).
+
+- **verified** Run 51, `textkit` writable: `/areteloop:run` adding a helper to `textkit` and a flag in `app` passed its gate in one iteration ($2.81, 6.5 minutes). It made one commit on each writable repository's run branch, `textkit` first, neither with a co-author trailer, and `notes` was unchanged. The planner's checks ran `npm install` and were sent back once by the existing rule. A judge's `git stash list` was refused, a read-only command the guard refused for every role; `git stash list` and `git stash show` are now allowed.
+- **verified** Run 52, `textkit` registered read-only, same requirement: the run stopped with `read_only_repository` after the definer, before any build ($1.15, 149 seconds). `textkit` stayed on `main` with no branch and no change, and the report named the read-only repository and the three ways on: make it writable, change it by hand, or narrow the requirement.
+- **verified** Run 53, `textkit` writable: a watcher killed the `claude -p` process five seconds after `textkit`'s builder recorded its commit, leaving the run `running` with `app` unbuilt. `/areteloop:resume` in a new session did not rebuild `textkit`, built `app`, and passed its gate ($1.28, 149 seconds); status reported two attempts. The keep-awake watcher of the killed session was still alive when the resume started, as designed (it ends after three idle hours or when the run ends), and no watcher was left after the resumed run ended.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
