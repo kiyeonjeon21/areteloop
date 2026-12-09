@@ -420,11 +420,22 @@ async function recordMilestone(m, res, stat) {
 }
 
 async function recordReport(result) {
-  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'nextSteps', 'summary', 'milestones', 'tokensSpent', 'milestoneStats']
+  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'localIntegration', 'nextSteps', 'summary', 'milestones', 'tokensSpent', 'milestoneStats']
   const compact = {}
   for (const k of keys) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
-  return recordConst({ report: compact }, 'report', 'record report')
+  return recordConst({ report: lastNested(compact) }, 'report', 'record report')
+}
+
+// Objects and lists last, the summary at the very end: in real runs the recorder's model often closed
+// the nested summary too late, moving the keys after it inside, and a larger model had to record it.
+function lastNested(o) {
+  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
+    const v = o[k]
+    delete o[k]
+    o[k] = v
+  }
+  return o
 }
 
 // The schema makes the value a constant, so the recorder can only return it unchanged,
@@ -436,7 +447,7 @@ async function recordConst(value, phaseName, label, askStop = false) {
   const runStamp = askStop
     ? `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0, "stopAfterMilestone": false}, unless the plugin tells you stopAfterMilestone must be true`
     : `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0}`
-  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the value given here unchanged.\n` + json(value)
+  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the fields of the value given here unchanged, as top-level fields beside "run". "run" never goes inside them.\n` + json(value)
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label, phase: 'Report', schema, model, effort: 'low' })
@@ -480,6 +491,8 @@ function report(status, reason, detail) {
     shipped: status === 'shipped',
     gatePassed: !!(last && last.gatePassed === true && S.roadmap && S.roadmap.milestones.every(m => S.passed.has(m.id))),
     head: S.head,
+    // The last milestone's loop compares every repository with the run's base, so its list covers the roadmap.
+    localIntegration: last ? last.localIntegration : undefined,
     milestones,
     summary: {
       roadmap: S.roadmap ? S.roadmap.summary : '',
@@ -517,7 +530,7 @@ function nextSteps(status, reason) {
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],
     stopped_after_milestone: [`Review the commits on ${REPO.runBranch} so far. Run /areteloop:resume to build the remaining milestones, optionally with --until <milestone> to stop again.`],
     unknown_milestone: ['Run /areteloop:status to see the milestone ids, then run /areteloop:resume --until <one of them>.'],
-    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
+    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : A.repos ? `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
@@ -589,10 +602,12 @@ function mergeChecks(carried, checks) {
       const next = { name: c.name, command: c.command, kind: c.kind, required: true }
       for (const k of ['timeoutSeconds', 'durationSeconds']) if (Number.isInteger(c[k])) next[k] = c[k]
       if (c.slow === true) next.slow = true
+      if (Array.isArray(c.covers) && c.covers.length) next.covers = c.covers.slice()
       out.push(next)
       continue
     }
     if (Number.isInteger(c.durationSeconds) && !(prev.durationSeconds >= c.durationSeconds)) prev.durationSeconds = c.durationSeconds
+    if (Array.isArray(c.covers) && c.covers.length) prev.covers = [...new Set((prev.covers || []).concat(c.covers))]
   }
   return out
 }

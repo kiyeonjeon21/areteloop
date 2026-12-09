@@ -12,8 +12,8 @@
 // SubagentStop: appends what the agent used (tokens, turns, commands and their time), read from
 //              its transcript, to the run's usage.jsonl. It never blocks the agent.
 
-import { readFileSync, existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
+import { join, dirname, resolve } from 'node:path'
 import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles } from './lib.mjs'
 
 export { summarizeTranscript }
@@ -142,6 +142,46 @@ export function screenOtherRepositories(target, cwd) {
   return deny(`you were to change only repository "${target.repo.id}", but other repositories of the run changed:\n${changed.join('\n')}\nUndo exactly what you did there (\`git -C <path> restore -- <file>\` for each modified file, move new files to the scratch directory, \`git -C <path> reset --keep <sha>\` only for a commit you made), then submit again.`)
 }
 
+// A path to another repository of the run works only on this machine: a \`file:../lib\` dependency,
+// a Cargo \`path\`, a go.mod \`replace\`, or an absolute path committed for a local integration
+// would break every other checkout. What the run's commits add in the builder's repository (from
+// its base to HEAD, so a line removed again no longer counts) must name no other registered
+// repository: by absolute path anywhere, or by a relative path outside documentation.
+const DOCS = /\.(md|mdx|markdown|rst|txt|adoc)$/i
+export function screenLocalPaths(out, cwd, target = {}) {
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  const run = target.run || (root && typeof runId === 'string' && SAFE_ID.test(runId) ? readJSON(join(runDir(root, runId), 'run.json')) : null)
+  if (!run || !Array.isArray(run.repos) || run.repos.length < 2) return null
+  const mine = target.repo || run.repos.find(r => r.primary)
+  const dir = target.dir || cwd
+  const base = mine.primary ? run.repo && run.repo.baseSha : mine.baseSha
+  if (typeof base !== 'string' || !/^[0-9a-f]{7,40}$/.test(base)) return null
+  const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', base, 'HEAD'], dir, { allowFail: true })
+  if (!diff) return null
+  const real = p => { try { return realpathSync(p) } catch { return p } }
+  const here = real(dir)
+  const others = run.repos.filter(r => r.id !== mine.id).map(r => ({ id: r.id, roots: [...new Set([r.root, real(r.root)])] }))
+  const inside = (p, roots) => roots.some(x => p === x || p.startsWith(`${x}/`))
+  const hits = []
+  let file = ''
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) { file = line.slice(4).replace(/^b\//, ''); continue }
+    if (!line.startsWith('+') || line.startsWith('+++')) continue
+    const text = line.slice(1)
+    for (const o of others) {
+      const absolute = o.roots.some(x => new RegExp(`(^|[^\\w./-])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text))
+      const relative = !DOCS.test(file) && [...text.matchAll(/(?:^|[^\w.\/~-])((?:\.\.?\/)+[\w.@+\/-]*)/g)].some(m => {
+        const p = m[1].replace(/\/+$/, '')
+        return [join(here, dirname(file)), here].some(from => { const at = resolve(from, p); return inside(at, o.roots) || inside(real(at), o.roots) })
+      })
+      if (absolute || relative) hits.push(`- ${file}: \`${text.trim().slice(0, 160)}\` points to repository ${o.id}`)
+    }
+  }
+  if (!hits.length) return null
+  return deny(`this run's commits in repository "${mine.id}" add a path to another repository of the run, which works only on this machine:\n${[...new Set(hits)].slice(0, 10).join('\n')}\nRemove it in a new commit (history is never rewritten). To use another repository's local code, link it only in files git ignores (for example \`npm link\` or a symbolic link in node_modules), or keep the dependency as the repository already declares it. Then submit again.`)
+}
+
 // The tester reports the HEAD of every writable repository other than the primary (\`heads\`), and
 // the gate holds each repository's changes untested unless the report matches its current HEAD.
 // Its word is checked against git, as is its claim of a clean tree in each.
@@ -234,6 +274,10 @@ export function screenOutput(input) {
   if (role === 'areteloop:builder' && typeof out.headSha === 'string' && target.run) {
     const others = screenOtherRepositories(target, cwd)
     if (others) return others
+  }
+  if (role === 'areteloop:builder' && typeof out.headSha === 'string') {
+    const paths = screenLocalPaths(out, cwd, target)
+    if (paths) return paths
   }
   if (role === 'areteloop:tester' && target.run) {
     const heads = screenTestedHeads(out, target.run)

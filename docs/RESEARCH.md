@@ -226,6 +226,16 @@ Claude Code 2.1.339, headless (`claude -p --model haiku --permission-mode accept
 - **verified** Read and Write of absolute paths in `b` succeeded when `Read` and `Write` were in `--allowedTools`, with or without `--add-dir`. Edit tools are not limited to the working directories by themselves; areteloop's guard now limits builders' Edit and Write to the run's repository.
 - **docs** The workflow `agent()` options list no working directory; a workflow agent starts in the session's directory (or its worktree with `isolation: 'worktree'`).
 
+## Learned while building changes across repositories (0.10, 0.11)
+
+Claude Code 2.1.340 on macOS, headless (`claude -p --plugin-dir --add-dir ../textkit --permission-mode acceptEdits --allowedTools Bash`), throwaway repositories `app` and `textkit`.
+
+- **verified** With Bash allowed, a builder's `git -C <textkit> add`/`commit`, `cd <textkit> && npm test`, and Edit and Write by absolute path in `textkit` ran with no permission prompt. Whether the default permission mode asks for each `git -C` was not tested.
+- **verified** Builders sometimes put the other repository's path in a shell variable (`T=<path>; git -C $T commit`). The guard refuses a changing git command whose `-C` comes from a variable, and the builder retried with the path written out; the prompt now asks for it written out from the start.
+- **verified** Asked for a check that runs two repositories together, the planner wrote one that also asserted the application resolves the library to the local checkout (`realpathSync` of the resolved module), without a revision.
+- **verified** Asked to use a library from a sibling repository that the application did not depend on yet, the builder declared it by version and linked the local checkout only in the ignored `node_modules`; nothing with a local path was committed.
+- **verified** The recorder, on haiku, returned a report that did not equal the constant it was given in 6 of 12 runs found in local transcripts; the larger fallback model then recorded it. In the four mismatches examined, the keys after the nested `summary` object were placed inside it. The report now puts nested values last and the summary at the very end. In the one run since, haiku recorded the report itself, after two answers that put the `run` stamp inside the report; the prompt now says it goes beside it. Neither change has been checked over enough runs to call the mismatches gone.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

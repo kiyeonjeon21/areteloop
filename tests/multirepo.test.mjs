@@ -235,6 +235,7 @@ test('prompts name the run\'s repository and the read-only ones, and nothing cha
   ]
   const { calls, result } = await runLoop(baseArgs({ repos, dependencies: [{ consumer: 'app', provider: 'core' }] }), happy({ planner: plan({ tasks: [{ ...task('T1', ['src/sum.js']), repo: 'app' }] }) }))
   assert.equal(result.status, 'ready', 'a plan that changes only the primary is built as usual')
+  assert.deepEqual(result.nextSteps, ['Review the commits on areteloop/20261129-120000-ab12, then merge it yourself. Runs with registered repositories do not open pull requests.'], 'never a --mode pr it would refuse')
   assert.deepEqual(calls.map(c => c.role), ['definer', 'planner', 'tester', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper'])
   for (const c of calls) {
     assert.match(c.prompt, /This run changes only repository "app" \(public\), at the root above\./, c.role)
@@ -244,6 +245,11 @@ test('prompts name the run\'s repository and the read-only ones, and nothing cha
   }
   const plain = await runLoop(baseArgs(), happy())
   assert.ok(plain.calls.every(c => !/registered for this run|This run changes only repository/.test(c.prompt)))
+  const noCheckpoint = { needed: false, showUser: '', question: '' }
+  const oneStep = { summary: 's', milestones: [{ id: 'M1', title: 'M1', goal: 'M1', scope: ['M1'], acceptanceOutline: ['M1'], userOutcome: '', dependsOn: [], checksRiskiestAssumption: false, checkpoint: noCheckpoint }], questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] }
+  const rm = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', repos, dependencies: [] }), requirement: undefined, auto: true }, happy({ roadmapper: oneStep, planner: plan({ tasks: [{ ...task('T1', ['src/sum.js']), repo: 'app' }] }) }))
+  assert.equal(rm.result.terminationReason, 'quality_gate_passed', rm.result.detail)
+  assert.deepEqual(rm.result.nextSteps, ['Every milestone passed. Review the commits on areteloop/20261129-120000-ab12, then merge it yourself. Runs with registered repositories do not open pull requests.'])
 
   const roadmap = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', repos, dependencies: [] }), requirement: undefined }, happy({ roadmapper: { summary: 's', milestones: [], questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] } }))
   assert.match(roadmap.calls[0].prompt, /- core: \/work\/core \(private\)/)

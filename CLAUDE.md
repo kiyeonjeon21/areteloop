@@ -44,7 +44,7 @@ It syntax-checks the scripts, runs all tests, and validates the plugin (`--stric
 - `tests/loop.test.mjs`: workflow scenarios with mocked agents. Every new branch in `loop.js` gets a scenario.
 - `tests/hook.test.mjs`, `tests/state.test.mjs`: guard, recorder, redaction and state, against throwaway git repositories.
 - `tests/topology.test.mjs`: single-repository and monorepo behavior (Cargo, JavaScript workspaces, several services) that multi-repository work must not change, and a stored copy of every agent prompt of a single-repository run in `tests/fixtures/single-repo-calls.json`. A prompt change shows up as a diff there; review it, then regenerate with `UPDATE_GOLDEN=1 node --test tests/topology.test.mjs`.
-- `tests/multirepo.test.mjs` (registry and read-only repositories) and `tests/writable.test.mjs` (writable repositories: branches, guard, hook, gate) against throwaway repositories and mocked workflows. Any change near the repository rules in `guard.mjs`, `hook.mjs`, `startBranches` or `repositoryReasons` needs a mutation that one of them catches.
+- `tests/multirepo.test.mjs` (registry and read-only repositories) and `tests/writable.test.mjs` (writable repositories: branches, guard, hook, gate, integration checks) against throwaway repositories and mocked workflows. Any change near the repository rules in `guard.mjs`, `hook.mjs`, `startBranches` or `repositoryReasons` needs a mutation that one of them catches.
 - Before a mutation in gate or guard logic is considered covered, break it on purpose and confirm a test fails.
 - Real Claude Code runs (installation, end-to-end) are manual; record what was run and its outcome in the release notes. Never mark something verified that was not run.
 

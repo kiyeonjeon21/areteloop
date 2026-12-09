@@ -167,3 +167,4 @@ Tool allowlists in the agent files are the primary control, the guard is the sec
 With writable repositories besides the primary, `hook.mjs` also checks answers against git after the fact.
 A builder names the repository it worked in (a schema constant); its HEAD and attribution are checked there, and its answer is refused when any other writable repository has a HEAD other than the one its last builder reported (or its base), or uncommitted changes.
 The tester reports each writable repository's HEAD; a value that is not the real HEAD, or a clean tree claimed while one of them has uncommitted changes, is refused.
+In any run with registered repositories, a builder's answer is also refused when the run's commits in its repository (base to HEAD) add a path to another registered repository: an absolute path anywhere, or a relative one outside documentation.

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  runLoop, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
+  runLoop, runRoadmap, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
   noSimplify, verdict, shipped, sha, unrunnableCheck, countingBudget, integrated,
 } from './harness.mjs'
 
@@ -1397,4 +1397,21 @@ test('a check the builder finds broken goes back to the planner once, instead of
   // A name that is not a planned check changes nothing: the build failed.
   const unknown = await runLoop(baseArgs(), happy({ tester: [green(), brokenTest], builder: [built(['T1']), { ...brokenBuild, brokenChecks: [{ name: 'other', why: 'x' }] }] }))
   assert.equal(unknown.result.terminationReason, 'build_failed')
+})
+
+test('the report a recorder copies ends with its nested values, the summary last', async () => {
+  // Real runs: the recorder's model often closed the summary too late, moving later keys inside it.
+  let constant = null
+  const capture = ({ opts }) => { constant = opts.schema.properties.report.const; return { report: constant } }
+  const r = await runLoop(baseArgs(), happy({ recorder: capture }))
+  assert.equal(r.result.terminationReason, 'quality_gate_passed')
+  const keys = Object.keys(constant)
+  const nested = keys.filter(k => constant[k] && typeof constant[k] === 'object')
+  assert.equal(keys.at(-1), 'summary')
+  assert.deepEqual(keys.slice(keys.length - nested.length), nested, `scalars first: ${keys.join(', ')}`)
+  const noCheckpoint = { needed: false, showUser: '', question: '' }
+  const roadmap = { summary: 'one step', milestones: [{ id: 'M1', title: 'M1', goal: 'M1', scope: ['M1'], acceptanceOutline: ['M1'], userOutcome: '', dependsOn: [], checksRiskiestAssumption: false, checkpoint: noCheckpoint }], questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] }
+  const rm = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md' }), requirement: undefined, auto: true }, happy({ roadmapper: roadmap, recorder: capture }))
+  assert.equal(rm.result.terminationReason, 'quality_gate_passed', rm.result.detail)
+  assert.equal(Object.keys(constant).at(-1), 'summary')
 })

@@ -282,10 +282,12 @@ const ONLY = A.phase || 'all'
 const REPO = A.repo
 // With registered repositories, every task names the repository it changes (its files are paths
 // in that repository). Without them the schemas stay exactly as they were.
-const PLAN_SCHEMA = A.repos ? withTaskRepos(PLAN) : PLAN
 // Writable repositories other than the primary, each on its own run branch. Without them nothing
 // below changes: one builder schema, one test schema, the primary's HEAD only.
 const PARTS = A.repos ? A.repos.filter(r => !r.primary && r.access === 'read-write') : []
+// With them, a check may also name the repositories it runs together (\`covers\`, an integration check).
+const PLAN_SCHEMA = A.repos ? withTaskRepos(PARTS.length ? withCheckCovers(PLAN) : PLAN) : PLAN
+const REVISED_SCHEMA = PARTS.length ? withCheckCovers(REVISED_CHECKS) : REVISED_CHECKS
 const TEST_SCHEMA = PARTS.length ? withHeads(TEST) : TEST
 // A finding or a required fix names the repository it is in, so its fix goes to that repository's builder.
 const REVIEW_SCHEMA = PARTS.length ? withItemRepo(REVIEW, 'findings') : REVIEW
@@ -1089,7 +1091,9 @@ function evaluate(test) {
     // A failure is pre-existing only when it is identified and the baseline had the same one.
     // A check that failed at baseline without identified failures (for example a new
     // acceptance check) still blocks: there is no evidence its failure is unrelated.
-    const pre = baseline && baseline.checks.find(b => b.name === c.name && b.status !== 'passed')
+    // An integration check proves the repositories work together after the change, so a failure
+    // it already had at the baseline is no excuse: it must pass.
+    const pre = baseline && !isIntegration(plannedCheck(c.name)) && baseline.checks.find(b => b.name === c.name && b.status !== 'passed')
     const preIds = new Set(pre ? pre.failures.map(f => f.id).filter(id => id && id !== 'not-run') : [])
     const fresh = c.failures.filter(f => !preIds.has(f.id))
     if (c.status === 'failed' && c.failures.length > 0 && fresh.length === 0) {
@@ -1165,7 +1169,67 @@ function repositoryReasons() {
     if (!sameSha(tested, head)) reasons.push(`repository ${r.id} at ${short(head)} was not tested (the last test pass saw ${tested ? short(tested) : 'no HEAD'})`)
     else if (!S.plan || !S.plan.checks.some(c => c.required && runsIn(c, r))) reasons.push(`repository ${r.id} changed, but no required check runs in it`)
   }
+  if (!PARTS.length) return reasons
+  // Repositories that changed together must have been run together, at the HEADs they have now.
+  for (const g of integrationGaps(changedRepos())) reasons.push(g)
+  for (const c of S.plan ? S.plan.checks.filter(x => x.required && isIntegration(x)) : []) {
+    if (!S.lastTest) continue
+    // A changed repository's tested HEAD is checked above, and the primary is tested after every
+    // build; an unchanged repository the check covers must still be where the check ran.
+    for (const r of PARTS.filter(x => coversOf(c).includes(x.id) && sameSha(S.heads[x.id], x.baseSha))) {
+      const tested = (S.lastTest.heads || {})[r.id]
+      if (!sameSha(tested, S.heads[r.id])) reasons.push(`integration check ${c.name} ran with ${r.id} at ${tested ? short(tested) : 'an unknown HEAD'}, but it is at ${short(S.heads[r.id])}`)
+    }
+  }
   return reasons
+}
+
+function writableRepos() {
+  return [A.repos.find(r => r.primary), ...PARTS]
+}
+
+function changedRepos() {
+  return writableRepos().filter(r => (r.primary ? !sameSha(S.head, REPO.baseSha) : !sameSha(S.heads[r.id], r.baseSha))).map(r => r.id)
+}
+
+function plannedCheck(name) {
+  return S.plan ? S.plan.checks.find(x => x.name === name) : undefined
+}
+
+function coversOf(c) {
+  return c && Array.isArray(c.covers) ? [...new Set(c.covers.filter(id => typeof id === 'string'))] : []
+}
+
+function isIntegration(c) {
+  return PARTS.length > 0 && coversOf(c).length >= 2
+}
+
+// The primary's checks are the ones that cd into no other repository of the run.
+function runsInRepo(c, r) {
+  return r.primary ? !A.repos.some(x => !x.primary && runsIn(c, x)) : runsIn(c, r)
+}
+
+// What the required integration checks leave unproven when the repositories \`changed\` change
+// together: each pair where one uses the other needs a check covering both that runs in the one
+// that uses the other; repositories without a declared dependency need one check covering two of
+// them. A check must run in a repository it covers.
+function integrationGaps(changed) {
+  if (!PARTS.length || !S.plan) return []
+  const repo = id => A.repos.find(r => r.id === id)
+  const checks = S.plan.checks.filter(c => c.required && isIntegration(c))
+  const gaps = []
+  for (const c of checks) if (!coversOf(c).some(id => runsInRepo(c, repo(id)))) gaps.push(`check ${c.name} covers ${coversOf(c).join(', ')} but runs in none of them`)
+  const runs = checks.filter(c => coversOf(c).some(id => runsInRepo(c, repo(id))))
+  const pairs = (A.dependencies || []).filter(d => changed.includes(d.consumer) && changed.includes(d.provider))
+  for (const d of pairs) {
+    if (!runs.some(c => coversOf(c).includes(d.consumer) && coversOf(c).includes(d.provider) && runsInRepo(c, repo(d.consumer)))) {
+      gaps.push(`${d.consumer} uses ${d.provider} and both change, but no required check covers both and runs in ${d.consumer}`)
+    }
+  }
+  if (changed.length >= 2 && !pairs.length && !runs.some(c => coversOf(c).filter(id => changed.includes(id)).length >= 2)) {
+    gaps.push(`${changed.join(', ')} change, but no required check covers two of them together`)
+  }
+  return gaps
 }
 
 function sameSha(a, b) {
@@ -1186,12 +1250,29 @@ function uncheckedRepos() {
   return PARTS.filter(r => S.plan.tasks.some(t => t.repo === r.id) && !S.plan.checks.some(c => c.required && runsIn(c, r)))
 }
 
+function plannedRepos() {
+  const planned = new Set(S.plan.tasks.map(t => t.repo))
+  return writableRepos().map(r => r.id).filter(id => planned.has(id))
+}
+
 async function requireRepoChecks(it) {
   const missing = uncheckedRepos()
-  if (!missing.length) return
-  await reviseChecks([], `The plan changes ${missing.map(r => `"${r.id}"`).join(', ')}, but no required check runs there. Add a required check for each that runs in that repository, written as \`cd <its path> && <command>\`: ${missing.map(r => `${r.id} at ${r.root}`).join(', ')}.`, it)
+  const gaps = PARTS.length && S.plan ? integrationGaps(plannedRepos()) : []
+  if (!missing.length && !gaps.length) return
+  const why = []
+  if (missing.length) why.push(`The plan changes ${missing.map(r => `"${r.id}"`).join(', ')}, but no required check runs there. Add a required check for each that runs in that repository, written as \`cd <its path> && <command>\`: ${missing.map(r => `${r.id} at ${r.root}`).join(', ')}.`)
+  if (gaps.length) why.push(`Repositories that change together need a required check that runs them together: ${gaps.join('; ')}. ${integrationHow()}`)
+  await reviseChecks([], why.join(' '), it)
   const still = uncheckedRepos()
   if (still.length) throw halt('no_verification_command', `The plan changes ${still.map(r => r.id).join(', ')}, but no required check runs there, even after a revision, so its changes could not be proven.`)
+  const left = integrationGaps(plannedRepos())
+  if (left.length) throw halt('no_verification_command', `No required check proves the changed repositories work together, even after a revision: ${left.join('; ')}.`)
+}
+
+// Shared by the planning prompt and a revision of the checks (a function: top-level consts below
+// the script body do not exist yet when it runs).
+function integrationHow() {
+  return 'Such a check lists in "covers" every repository whose code it exercises, runs in the repository that uses the others (\`cd <its path> && <command>\`, or plainly for the main repository), and must fail when that repository does not use their current local code, for example by also asserting where the dependency resolves.'
 }
 
 function substituteAllowed(uv) {
@@ -1294,6 +1375,15 @@ function inRepositories(tasks, ev, blocking, judge) {
     }
     // Where a check runs is what its plan says, not the command a tester reported.
     const planned = c && ((S.plan && S.plan.checks.find(x => x.name === c.name)) || c)
+    // An integration check's cause may be in any repository it covers: each one's builder gets the
+    // task, providers first (byRepository), and fixes it only where the cause is.
+    if (c && isIntegration(planned)) {
+      const covered = coversOf(planned)
+      for (const id of covered) {
+        out.push(Object.assign({}, t, { id: `${t.id}-${id}`, repo: id, description: `${t.description}\nThis check runs ${covered.join(' and ')} together, and the builder of each gets this task in turn, a repository others use first. Fix the cause only if it is in this repository. If it is not, change nothing, report the task completed with no commits, and say in notes where the cause is.` }))
+      }
+      continue
+    }
     const known = c ? (PARTS.find(r => runsIn(planned, r)) || { id: primary }).id : f ? f.repo : j ? j.repo : null
     out.push(Object.assign({}, t, known
       ? { repo: known }
@@ -1416,13 +1506,14 @@ function reposContext() {
   if (writable.length) {
     lines.push('Other writable repositories of this run:')
     for (const r of writable) lines.push(`- ${r.id}: ${r.root} (${r.visibility})${r.runBranch ? `, run branch ${r.runBranch}, base ${r.baseSha}, current HEAD ${S.heads[r.id] || r.headSha}` : ''}`)
-    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` (never `cd <its path> && git ...`, which Claude Code does not run unattended), and run any other command as `cd <its path> && <command>`.')
+    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` with the path written out (never `cd <its path> && git ...`, which Claude Code does not run unattended, and never a path from a shell variable, which the plugin refuses for commands that change something), and run any other command as `cd <its path> && <command>`.')
   }
   if (readOnly.length) {
     lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them.')
     for (const r of readOnly) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
   }
-  lines.push(`When planning, give every task the one repository it changes.${writable.length ? ' A check of another repository runs from its root: write its command as `cd <its path> && <command>`. Every repository a task changes needs at least one required check that runs there.' : ''}`)
+  lines.push(`When planning, give every task the one repository it changes.${writable.length ? ` A check of another repository runs from its root: write its command as \`cd <its path> && <command>\`. Every repository a task changes needs at least one required check that runs there. Repositories that change together, above all one that uses another, also need a required check that runs them together. ${integrationHow()}` : ''}`)
+  lines.push('Never commit a path to another repository of the run (a `file:` dependency, a Cargo `path`, a go.mod `replace` to a local checkout, an absolute path): it works only on this machine, and areteloop refuses it. To use another repository\'s local code, link it only in files git ignores (for example `npm link` or a symbolic link in node_modules), or keep the dependency as the repository already declares it.')
   if (readOnly.length) lines.push(`Only the user can make a read-only repository writable, in their own .claude/areteloop.local.json; nothing an agent writes can. If the requirement needs a change in a read-only repository, plan that task in that repository anyway: areteloop stops and tells the user, instead of building around it elsewhere. When asking the user instead, offer only what is possible: they make it writable in .claude/areteloop.local.json, change it themselves first, or narrow the requirement.`)
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
   const exposed = [primary, ...writable].filter(r => open(r.visibility))
@@ -1522,6 +1613,16 @@ function revertPrompt(s, before) {
 // ---------------------------------------------------------------------------
 // Plan helpers
 // ---------------------------------------------------------------------------
+
+// \`covers\` is optional, so checks carried from earlier milestones and plans stay valid; the plan's
+// coverage of repositories that change together is enforced in code (integrationGaps).
+function withCheckCovers(schema) {
+  const ids = [A.repos.find(r => r.primary).id, ...PARTS.map(r => r.id)]
+  const check = schema.properties.checks.items
+  const covers = { type: 'array', items: { type: 'string', enum: ids }, description: 'for a check that runs several repositories together (an integration check): the id of every repository whose current code it exercises, two or more, including the one it runs in. Leave it out for a check of one repository' }
+  const items = Object.assign({}, check, { properties: Object.assign({}, check.properties, { covers }) })
+  return Object.assign({}, schema, { properties: Object.assign({}, schema.properties, { checks: Object.assign({}, schema.properties.checks, { items }) }) })
+}
 
 function withTaskRepos(plan) {
   const task = plan.properties.tasks.items
@@ -1643,6 +1744,8 @@ function withCarriedChecks(checks) {
     if (!prev) { out.push(Object.assign({}, c)); continue }
     if (c.required) prev.required = true
     if (Number.isInteger(c.timeoutSeconds) && !(prev.timeoutSeconds >= c.timeoutSeconds)) prev.timeoutSeconds = c.timeoutSeconds
+    // One command run once covers every repository either check said it covers.
+    if (coversOf(c).length) prev.covers = [...new Set(coversOf(prev).concat(coversOf(c)))]
     const note = `${c.name} -> ${prev.name}`
     if (c.name !== prev.name && !S.mergedChecks.includes(note)) {
       S.mergedChecks.push(note)
@@ -1705,10 +1808,12 @@ function expandComposites(checks) {
       const have = others.find(x => sameCommand(x.command, p))
       if (have) {
         if (c.required) have.required = true
+        if (coversOf(c).length) have.covers = [...new Set(coversOf(have).concat(coversOf(c)))]
         replaced.push(have.name)
       } else {
         const part = { name: `${c.name}: ${scriptOf(p)}`, command: p, kind: c.kind, required: c.required }
         if (c.slow === true) part.slow = true
+        if (coversOf(c).length) part.covers = coversOf(c)
         added.push(part)
         replaced.push(part.name)
       }
@@ -1737,6 +1842,7 @@ function carriedCheck(c) {
   const out = { name: c.name, command: c.command, kind: c.kind, required: true }
   if (Number.isInteger(c.timeoutSeconds)) out.timeoutSeconds = c.timeoutSeconds
   if (c.slow === true) out.slow = true
+  if (coversOf(c).length) out.covers = coversOf(c)
   if (S.finished.has(c.name)) out.durationSeconds = S.finished.get(c.name)
   return out
 }
@@ -1793,7 +1899,7 @@ async function reviseChecks(bad, why, it) {
     shellNote(),
     'Return the complete list of checks. Keep a check\'s name when it still verifies the same thing, and fix its command. Never drop a required check without one that verifies the same thing. Confirm each new command is accepted by its tool before you return it.',
   ].join('\n')
-  const out = await call('planner', 'Plan', it, prompt, REVISED_CHECKS, { label: 'revise checks' })
+  const out = await call('planner', 'Plan', it, prompt, REVISED_SCHEMA, { label: 'revise checks' })
   const before = new Map(S.plan.checks.map(c => [c.name, c.command]))
   S.plan = settleChecks(Object.assign({}, S.plan, { checks: out.checks }))
   requireChecks()
@@ -1855,17 +1961,29 @@ function testSummary(t) {
 // The workflow cannot write files, so the final report reaches disk the same way all evidence
 // does: as a schema-validated agent output that the plugin hook records. The schema makes the
 // report a constant, so the recorder can only return it unchanged. This never blocks the run.
+// Objects and lists last: in real runs the recorder's model often closed the nested summary too late,
+// moving the keys after it inside, and the report had to be recorded again by a larger model.
+function lastNested(o) {
+  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
+    const v = o[k]
+    delete o[k]
+    o[k] = v
+  }
+  return o
+}
+
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
   // The trace and task ids stay in the returned result; the recorded copy keeps what status shows.
-  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'tokensSpent', 'path']
+  const REPORT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'unresolved', 'preexistingFailures', 'localIntegration', 'nextSteps', 'summary', 'tokensSpent', 'path']
   const compact = {}
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
   compact.simplifyOutcome = result.simplify ? result.simplify.outcome : ''
+  lastNested(compact)
   // The recorder carries no budget answer: nothing reads it after the report.
   const schema = stamp({ type: 'object', properties: { report: { type: 'object', const: compact } }, required: ['report'] }, 'Report', S.iteration, false)
-  const prompt = withContext('Return the report given here as "report", unchanged.\n' + json(compact), 'Report', S.iteration, false)
+  const prompt = withContext('Return two top-level fields: "run", as stated above, and "report", the object given here, unchanged. "run" never goes inside "report".\n' + json(compact), 'Report', S.iteration, false)
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'record report', phase: 'Report', schema, model, effort: 'low' })
@@ -1899,6 +2017,7 @@ function report(status, reason, detail, output) {
     modelFallbacks: S.modelFallbacks,
     head: S.head,
     heads: PARTS.length ? S.heads : undefined,
+    localIntegration: localIntegration(),
     completedTaskIds: S.completedTaskIds,
     // Compact on purpose: the main session reads this, and full artifacts are in the evidence log.
     summary: summarize(),
@@ -1919,6 +2038,18 @@ function report(status, reason, detail, output) {
     recorded: false,
     nextSteps: nextSteps(status, reason),
   }
+}
+
+// A repository tested against another's unmerged run branch is proven to work with it only here.
+function localIntegration() {
+  if (!PARTS.length) return undefined
+  const lines = []
+  for (const d of A.dependencies || []) {
+    const p = writableRepos().find(r => r.id === d.provider)
+    if (!p || !changedRepos().includes(p.id)) continue
+    lines.push(`${d.consumer} was verified only against ${d.provider}'s unmerged run branch ${p.primary ? REPO.runBranch : p.runBranch}: merge ${d.provider} first, and publish it before ${d.consumer} if ${d.consumer} gets it as a released package.`)
+  }
+  return lines.length ? lines : undefined
 }
 
 function summarize() {
@@ -1962,7 +2093,7 @@ function mergeEach() {
 
 function nextSteps(status, reason) {
   const steps = {
-    ready: [PARTS.length ? mergeEach() : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
+    ready: [PARTS.length ? mergeEach() : A.repos ? `Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
@@ -2061,7 +2192,7 @@ function validateArgs(a) {
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
   if (a.carriedChecks !== undefined) {
-    if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string')) p.push('carriedChecks must be a list of {name, command}')
+    if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string' && (c.covers === undefined || (Array.isArray(c.covers) && c.covers.every(id => typeof id === 'string'))))) p.push('carriedChecks must be a list of {name, command}')
   }
   if (a.models !== undefined) {
     if (!a.models || typeof a.models !== 'object') p.push('models must be an object')
