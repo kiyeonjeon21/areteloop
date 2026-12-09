@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.12.0] - 2026-12-09
+
+### Features
+
+- Check repositories before a run continues, and drop only lost work (M5) (#95)
+
+### Documentation
+
+- Record the 0.12.0 runs, and set version 0.12.0
+
 ## [0.11.0] - 2026-12-09
 
 ### Features
