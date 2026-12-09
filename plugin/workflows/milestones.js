@@ -447,7 +447,7 @@ async function recordConst(value, phaseName, label, askStop = false) {
   const runStamp = askStop
     ? `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0, "stopAfterMilestone": false}, unless the plugin tells you stopAfterMilestone must be true`
     : `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0}`
-  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the value given here unchanged.\n` + json(value)
+  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the fields of the value given here unchanged, as top-level fields beside "run". "run" never goes inside them.\n` + json(value)
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label, phase: 'Report', schema, model, effort: 'low' })

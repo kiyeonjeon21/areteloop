@@ -1983,7 +1983,7 @@ async function recordReport(result) {
   lastNested(compact)
   // The recorder carries no budget answer: nothing reads it after the report.
   const schema = stamp({ type: 'object', properties: { report: { type: 'object', const: compact } }, required: ['report'] }, 'Report', S.iteration, false)
-  const prompt = withContext('Return the report given here as "report", unchanged.\n' + json(compact), 'Report', S.iteration, false)
+  const prompt = withContext('Return two top-level fields: "run", as stated above, and "report", the object given here, unchanged. "run" never goes inside "report".\n' + json(compact), 'Report', S.iteration, false)
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'record report', phase: 'Report', schema, model, effort: 'low' })
