@@ -1923,13 +1923,19 @@ function clip(text, max) {
   return (end > max / 3 ? cut.slice(0, end + 1) : cut.trimEnd() + '...') + ' (shortened; the full text is in the run evidence)'
 }
 
+// With several writable repositories each keeps its own run branch; pull requests are not opened.
+function mergeEach() {
+  const order = repositoryOrder().map(id => A.repos.find(r => r.id === id)).filter(r => r.primary || PARTS.includes(r))
+  return `Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${order.map(r => `${r.id} (${r.root}) ${r.primary ? REPO.runBranch : r.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.`
+}
+
 function nextSteps(status, reason) {
   const steps = {
-    ready: [`Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
+    ready: [PARTS.length ? mergeEach() : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
-    read_only_repository: ['The requirement needs a change in a repository this run may only read. Make that change yourself, or in a run started in that repository, then rerun here; or narrow the requirement to this repository.'],
+    read_only_repository: ['The requirement needs a change in a repository this run may only read. Give it "access": "read-write" in .claude/areteloop.local.json and rerun, make that change yourself first, or narrow the requirement.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     missing_github_auth: ['Run `gh auth login`, or use --mode local.'],

@@ -292,6 +292,7 @@ test('a run builds each repository with its own builder, providers first, and pa
   assert.ok(result.trace.some(x => x.event === 'simplify_skipped'))
   assert.equal(result.simplify.outcome, 'skipped: several writable repositories')
   assert.ok(!calls.some(c => c.isolation === 'worktree'), 'no worktree lanes across repositories')
+  assert.deepEqual(result.nextSteps, [`Review the commits on each repository's run branch and merge them yourself, a repository others use first: lib (${LIB}) areteloop/20261129-120000-ab12; app (/tmp/repo) areteloop/20261129-120000-ab12. Runs with several repositories do not open pull requests.`])
 })
 
 test('independent tasks in two repositories still build the repository others use first', async () => {
@@ -340,6 +341,7 @@ test('a roadmap passes each writable repository\'s HEAD on to the next milestone
   const m2 = r.workflows.find(w => w.args.milestone.id === 'M2')
   assert.equal(m2.args.repos.find(x => x.id === 'lib').headSha, sha(11))
   assert.equal(m2.args.repo.headSha, sha(21))
+  assert.match(r.result.nextSteps[0], /Every milestone passed\. Review the commits on each repository's run branch and merge them yourself: app \(\/tmp\/repo\) areteloop\/20261129-120000-ab12; lib \(\/work\/lib\) areteloop\/20261129-120000-ab12\. Runs with several repositories do not open pull requests\./)
 })
 
 test('prompts list writable and read-only repositories apart, and say who can make one writable', async () => {

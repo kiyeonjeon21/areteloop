@@ -326,7 +326,7 @@ test('a plan that changes a read-only repository stops before anything is built,
   const full = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: upstream }), builder: never('builder'), tester: never('tester') }))
   assert.equal(full.result.terminationReason, 'read_only_repository')
   assert.match(full.result.detail, /The plan changes "textkit", which this run may only read: T1 \(add slugify\)\./)
-  assert.match(full.result.nextSteps.join(' '), /Make that change yourself, or in a run started in that repository/)
+  assert.match(full.result.nextSteps.join(' '), /Give it "access": "read-write" in \.claude\/areteloop\.local\.json and rerun, make that change yourself first, or narrow the requirement/)
   assert.deepEqual(full.roles, ['definer', 'planner'])
   assert.match(full.calls[1].prompt, /plan that task in that repository anyway/)
 
