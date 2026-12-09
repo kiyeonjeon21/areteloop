@@ -4,6 +4,20 @@
 
 All notable changes to this project are listed here.
 
+## [0.10.0] - 2026-12-09
+
+### Features
+
+- Change other registered repositories on their own run branches (M3) (#92)
+
+### Bug fixes
+
+- Send a check the builder finds broken back to the planner (#93)
+
+### Documentation
+
+- Record the 0.10.0 runs, and set version 0.10.0
+
 ## [0.9.0] - 2026-12-08
 
 ### Features
