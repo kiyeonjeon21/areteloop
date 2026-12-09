@@ -14,11 +14,11 @@
 
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin } from './state.mjs'
+import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants } from './state.mjs'
 
 export { decide }
 
@@ -104,6 +104,61 @@ export function screenSimplified(out, cwd) {
   return deny(`filesChanged must list exactly the files that changed between the tested commit ${tested.slice(0, 10)} and HEAD.${missing.length ? ` Missing: ${missing.join(', ')}.` : ''}${extra.length ? ` Not changed: ${extra.join(', ')}.` : ''} Submit again with the exact list.`)
 }
 
+// The run an output belongs to, when it has writable repositories besides the primary, and the
+// directory the agent worked in: the named repository's root, or cwd for the primary (or without
+// several writable repositories, where nothing changes).
+export function targetOf(out, cwd) {
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  const run = root && typeof runId === 'string' && SAFE_ID.test(runId) ? readJSON(join(runDir(root, runId), 'run.json')) : null
+  if (!run || !participants(run).length) return { dir: cwd, run: null }
+  if (typeof out.repo !== 'string') return { dir: cwd, run, repo: null }
+  const r = run.repos.find(x => x.id === out.repo)
+  if (!r || (!r.primary && r.access !== 'read-write')) return { refuse: deny(`repository "${out.repo}" is not one this run may change`) }
+  return { dir: r.primary ? cwd : r.root, run, repo: r }
+}
+
+// After a builder worked in one repository, every other writable repository must be as it was: at
+// the HEAD the last builder there reported (or its base) and without uncommitted changes. The guard
+// refuses git changes elsewhere, but a script can still write anywhere; this catches it afterwards.
+export function screenOtherRepositories(target, cwd) {
+  const run = target.run
+  if (!target.repo) return deny('in a run with several writable repositories a builder reports the repository it worked in ("repo")')
+  const root = mainRoot(cwd)
+  const builders = events(root, run.runId).filter(e => e.role === 'builder' && e.output && typeof e.output.repo === 'string' && /^[0-9a-f]{7,40}$/.test(String(e.output.headSha || '')))
+  const known = id => { const b = builders.filter(e => e.output.repo === id).pop(); return b ? b.output.headSha : null }
+  const primary = run.repos.find(r => r.primary)
+  const writable = [{ id: primary.id, root, base: run.repo.baseSha }, ...participants(run).map(r => ({ id: r.id, root: r.root, base: r.baseSha }))]
+  const changed = []
+  for (const w of writable) {
+    if (w.id === target.repo.id) continue
+    const head = git(['rev-parse', 'HEAD'], w.root, { allowFail: true }) || ''
+    const expected = known(w.id) || w.base
+    const dirty = (() => { try { return dirtyFiles(w.root) } catch { return [] } })()
+    if (expected && !head.startsWith(expected)) changed.push(`- ${w.id} (${w.root}): HEAD moved from ${expected.slice(0, 10)} to ${head.slice(0, 10)}`)
+    if (dirty.length) changed.push(`- ${w.id} (${w.root}): uncommitted changes in ${dirty.slice(0, 8).join(', ')}`)
+  }
+  if (!changed.length) return null
+  return deny(`you were to change only repository "${target.repo.id}", but other repositories of the run changed:\n${changed.join('\n')}\nUndo exactly what you did there (\`git -C <path> restore -- <file>\` for each modified file, move new files to the scratch directory, \`git -C <path> reset --keep <sha>\` only for a commit you made), then submit again.`)
+}
+
+// The tester reports the HEAD of every writable repository other than the primary (\`heads\`), and
+// the gate holds each repository's changes untested unless the report matches its current HEAD.
+// Its word is checked against git, as is its claim of a clean tree in each.
+export function screenTestedHeads(out, run) {
+  const bad = []
+  for (const r of participants(run)) {
+    const head = git(['rev-parse', 'HEAD'], r.root, { allowFail: true }) || ''
+    const said = out.heads && typeof out.heads[r.id] === 'string' ? out.heads[r.id].trim().toLowerCase() : ''
+    if (said && !(said.length >= 7 && head.startsWith(said))) bad.push(`- heads.${r.id} must be the HEAD of ${r.root}, ${head}`)
+    if (out.workingTreeClean === true) {
+      const dirty = (() => { try { return dirtyFiles(r.root) } catch { return [] } })()
+      if (dirty.length) bad.push(`- workingTreeClean is false: repository ${r.id} has uncommitted changes (${dirty.slice(0, 8).join(', ')})`)
+    }
+  }
+  return bad.length ? deny(`the test report does not match the repositories:\n${bad.join('\n')}\nCorrect it and submit again.`) : null
+}
+
 // The workflow cannot read a clock or a file. With a time or token limit, every areteloop agent
 // reports withinBudget in its stamp, and only the true answer is accepted: working time from
 // run.json over all attempts, and output tokens from the usage measured from the agents'
@@ -168,15 +223,27 @@ export function screenOutput(input) {
   const cwd = input.cwd || process.cwd()
   const budget = screenBudget(out, cwd) || screenStopRequest(out, cwd)
   if (budget) return budget
+  // In a run with several writable repositories a builder works in the one its call names
+  // (\`repo\`, a schema constant), so its HEAD and commits are checked there.
+  const target = targetOf(out, cwd)
+  if (target.refuse) return target.refuse
   if ((role === 'areteloop:builder' || role === 'areteloop:simplifier') && (typeof out.headSha === 'string' || typeof out.commitSha === 'string')) {
-    const attribution = screenAttribution(cwd)
+    const attribution = screenAttribution(target.dir)
     if (attribution) return attribution
+  }
+  if (role === 'areteloop:builder' && typeof out.headSha === 'string' && target.run) {
+    const others = screenOtherRepositories(target, cwd)
+    if (others) return others
+  }
+  if (role === 'areteloop:tester' && target.run) {
+    const heads = screenTestedHeads(out, target.run)
+    if (heads) return heads
   }
   if (role === 'areteloop:reviewer' || role === 'areteloop:judge') {
     const tree = screenTree(cwd, out)
     if (tree) return tree
   }
-  if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, cwd)
+  if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, target.dir)
   if (role === 'areteloop:simplifier' && out.changed === true) return screenSimplified(out, cwd)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks

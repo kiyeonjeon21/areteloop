@@ -340,6 +340,93 @@ function checkRunState(run) {
   }
 }
 
+// Writable repositories other than the primary: the ones a run branches, marks and may change.
+export function participants(run) {
+  return (run.repos || []).filter(r => !r.primary && r.access === 'read-write')
+}
+
+// A writable repository holds a marker naming the run that coordinates it, inside its own git
+// directory. Nothing else of the run (requirement, evidence) is written there.
+function markerPath(r) {
+  return join(r.commonDir, 'areteloop', 'participant.json')
+}
+
+// The running run, other than this one, that a repository belongs to: as a participant of
+// another repository's run, or through a run of its own. A run that ended or was stopped holds
+// nothing, so no release step is needed.
+function heldBy(r, runId) {
+  const m = readJSON(markerPath(r))
+  if (m && typeof m.runId === 'string' && SAFE_ID.test(m.runId) && m.runId !== runId && typeof m.coordinator === 'string') {
+    const coord = existsSync(m.coordinator) ? readJSON(join(runDir(m.coordinator, m.runId), 'run.json')) : null
+    if (coord && coord.status === 'running') return `run ${m.runId} of ${m.coordinator}`
+  }
+  const own = readCurrent(r.root)
+  const ownRun = own && own !== runId ? readJSON(join(runDir(r.root, own), 'run.json')) : null
+  if (ownRun && ownRun.status === 'running') return `its own run ${own}`
+  return null
+}
+
+// Every writable repository must be ready before any branch is made in any repository.
+function checkParticipants(run) {
+  for (const r of participants(run)) {
+    const status = git(['status', '--porcelain', '--untracked-files=all'], r.root, { allowFail: true, trim: false })
+    if (status === null) throw new UserError(`Repository "${r.id}" at ${r.root} cannot be read with git.`)
+    if (status.trim()) throw new UserError(`Repository "${r.id}" has uncommitted changes (${r.root}). areteloop never overwrites them: commit or stash them there first.`)
+    if (!git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true })) throw new UserError(`Repository "${r.id}" is on a detached HEAD (${r.root}); switch it to a branch first.`)
+    const held = heldBy(r, run.runId)
+    if (held) throw new UserError(`Repository "${r.id}" is part of ${held}, which is still running. Stop or finish that run first.`)
+  }
+}
+
+// Creates the run branch in the primary and in every writable repository, or in none of them:
+// whatever was created is undone when a later step fails.
+function startBranches(run, facts) {
+  const root = facts.root
+  const name = `areteloop/${run.runId}`
+  checkParticipants(run)
+  const made = []
+  try {
+    git(['switch', '-c', name], root)
+    made.push({ root, back: facts.branch ? ['switch', facts.branch] : ['switch', '--detach', facts.headSha] })
+    for (const r of participants(run)) {
+      const baseBranch = git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root)
+      const baseSha = git(['rev-parse', 'HEAD'], r.root)
+      git(['switch', '-c', name], r.root)
+      made.push({ root: r.root, back: ['switch', baseBranch], marker: markerPath(r) })
+      writeJSON(markerPath(r), { runId: run.runId, coordinator: root, at: new Date().toISOString() })
+      Object.assign(r, { baseSha, baseBranch, runBranch: name, headSha: baseSha })
+    }
+  } catch (e) {
+    for (const m of made.reverse()) {
+      git(m.back, m.root, { allowFail: true })
+      git(['branch', '-D', name], m.root, { allowFail: true })
+      if (m.marker) rmSync(m.marker, { force: true })
+    }
+    for (const r of participants(run)) delete r.runBranch
+    throw new UserError(`The run branch ${name} could not be created in every repository, so none was kept: ${String(e.message || e).split('\n')[0]}`)
+  }
+  run.repo.runBranch = name
+  run.repo.baseSha = facts.headSha
+  run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
+}
+
+// On resume or a later phase, each writable repository goes back to its run branch, as the primary
+// does, and its marker names this run again.
+function switchParticipants(run) {
+  for (const r of participants(run)) {
+    if (!r.runBranch) continue
+    const held = heldBy(r, run.runId)
+    if (held) throw new UserError(`Repository "${r.id}" is now part of ${held}, which is still running. Stop or finish that run first.`)
+    if (!git(['rev-parse', '--verify', '-q', `refs/heads/${r.runBranch}`], r.root, { allowFail: true })) throw new UserError(`Repository "${r.id}" no longer has the run branch ${r.runBranch} (${r.root}). Restore it, or start a new run.`)
+    if (git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true }) !== r.runBranch) {
+      const status = git(['status', '--porcelain', '--untracked-files=all'], r.root, { allowFail: true, trim: false }) || ''
+      if (status.trim()) throw new UserError(`Repository "${r.id}" has uncommitted changes (${r.root}), so areteloop cannot switch it back to ${r.runBranch}. Commit or stash them there first.`)
+      git(['switch', '--no-overwrite-ignore', r.runBranch], r.root)
+    }
+    writeJSON(markerPath(r), { runId: run.runId, coordinator: run.repo.root, at: new Date().toISOString() })
+  }
+}
+
 function createRun(phase, input, facts, config) {
   const root = facts.root
   const mode = ['define', 'plan'].includes(phase) ? 'plan' : config.mode
@@ -360,10 +447,9 @@ function createRun(phase, input, facts, config) {
   let runBranch = null
   const baseBranch = facts.branch || facts.defaultBranch || 'main'
 
-  if ((phase === 'all' || (phase === 'roadmap' && input.auto)) && mode !== 'plan') {
+  const branchNow = (phase === 'all' || (phase === 'roadmap' && input.auto)) && mode !== 'plan'
+  if (branchNow) {
     if (!facts.clean) throw dirty(facts)
-    runBranch = `areteloop/${runId}`
-    git(['switch', '-c', runBranch], root)
   } else if (ATTACH_PHASES.includes(phase)) {
     // A standalone phase without an earlier run works on the current branch.
     if (['simplify', 'ship'].includes(phase)) {
@@ -389,6 +475,7 @@ function createRun(phase, input, facts, config) {
     history: [{ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION }],
   }
   if (config.registry) Object.assign(run, coordinated(config.registry))
+  if (branchNow) startBranches(run, facts)
   // A file outside the repository (for example a Claude Code plan) is copied into the run's
   // evidence, so agents can read it and a resume does not depend on it staying where it was.
   const copied = spec && !spec.inRepo ? join(runDir(root, runId), 'spec.md') : undefined
@@ -440,12 +527,8 @@ function attach(run, phase, input, facts, config) {
   // The mode this attempt will run in, known before anything changes in the repository.
   refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode))
   if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
-  if (phase === 'build' && !run.repo.runBranch) {
-    run.repo.runBranch = `areteloop/${run.runId}`
-    run.repo.baseSha = facts.headSha
-    run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
-    git(['switch', '-c', run.repo.runBranch], root)
-  }
+  if (phase === 'build' && !run.repo.runBranch) startBranches(run, facts)
+  else if (run.repo.runBranch) switchParticipants(run)
   run.mode = (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode)
   if (run.mode === 'plan') run.mode = 'local'
   Object.assign(run.limits, config.limits)
@@ -493,11 +576,8 @@ function resumeRun(input, facts, config) {
   else if (run.mode === 'plan') run.mode = config.mode === 'plan' ? 'local' : config.mode
   if (run.mode !== 'plan' && !run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
-    run.repo.runBranch = `areteloop/${run.runId}`
-    run.repo.baseSha = facts.headSha
-    run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
-    git(['switch', '-c', run.repo.runBranch], root)
-  }
+    startBranches(run, facts)
+  } else if (run.repo.runBranch) switchParticipants(run)
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   if (input.flags && input.flags.path) run.path = input.flags.path
@@ -671,10 +751,20 @@ function workflowArgs(run, phase, facts, extra) {
       shell: userShell(),
       scratch,
     },
-    ...(run.repos ? { repos: run.repos.map(r => ({ id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility })), dependencies: run.dependencies || [] } : {}),
+    ...(run.repos ? { repos: run.repos.map(repoArg), dependencies: run.dependencies || [] } : {}),
     ...budgetFacts,
     ...extra,
   }
+}
+
+// What the workflow knows of a registered repository. A writable one other than the primary also
+// carries its run branch, base and current HEAD, as the primary does in `repo`.
+function repoArg(r) {
+  const out = { id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility }
+  if (!r.primary && r.access === 'read-write' && r.runBranch) {
+    Object.assign(out, { runBranch: r.runBranch, baseSha: r.baseSha, baseBranch: r.baseBranch, headSha: git(['rev-parse', 'HEAD'], r.root, { allowFail: true }) || r.baseSha })
+  }
+  return out
 }
 
 // The shell Claude Code's Bash tool runs commands in: the user's login shell.
@@ -1284,7 +1374,14 @@ export function statusData(runId, cwd) {
   // the commit recorded when the run started; status says so instead of hiding it.
   const repos = run.repos ? run.repos.map(r => {
     const now = existsSync(r.root) ? git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }) : null
-    return { id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility, startHead: r.headSha, head: now, present: !!now }
+    const out = { id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility, startHead: r.headSha, head: now, present: !!now }
+    if (!r.primary && r.runBranch && now) {
+      out.runBranch = r.runBranch
+      out.baseSha = r.baseSha
+      out.branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true })
+      out.commits = Number(git(['rev-list', '--count', `${r.baseSha}..${r.runBranch}`], r.root, { allowFail: true }) || 0)
+    }
+    return out
   }) : undefined
   return { repos, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
@@ -1446,6 +1543,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     lines.push(`Repositories: ${d.repos.map(r => `${r.id} (${r.primary ? 'primary' : r.access}, ${r.visibility})`).join('; ')}`)
     for (const r of d.repos.filter(x => !x.primary)) {
       if (!r.present) lines.push(`  ${r.id} is missing at ${r.root}.`)
+      else if (r.runBranch) lines.push(`  ${r.id} at ${r.root}: branch ${r.runBranch}, ${r.commits} commit(s) since ${String(r.baseSha).slice(0, 10)}${r.branch !== r.runBranch ? `; checked out now: ${r.branch || 'a detached HEAD'}` : ''}`)
       else if (r.startHead && r.head !== r.startHead) lines.push(`  ${r.id} has moved since the run started (${r.startHead.slice(0, 10)} -> ${r.head.slice(0, 10)}); agents read it as it is now.`)
       else lines.push(`  ${r.id} at ${r.root}, unchanged since the run started`)
     }
@@ -1576,7 +1674,7 @@ function parseJSON(text, what) {
 
 // What each way of running areteloop supports. The runner refuses what it does not support.
 export const CAPABILITIES = {
-  plugin: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: false, integrationChecks: false, publish: false } },
+  plugin: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: true, integrationChecks: false, publish: false } },
   runner: { multiRepo: false },
 }
 
