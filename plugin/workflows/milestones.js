@@ -424,7 +424,18 @@ async function recordReport(result) {
   const compact = {}
   for (const k of keys) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
-  return recordConst({ report: compact }, 'report', 'record report')
+  return recordConst({ report: lastNested(compact) }, 'report', 'record report')
+}
+
+// Objects and lists last, the summary at the very end: in real runs the recorder's model often closed
+// the nested summary too late, moving the keys after it inside, and a larger model had to record it.
+function lastNested(o) {
+  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
+    const v = o[k]
+    delete o[k]
+    o[k] = v
+  }
+  return o
 }
 
 // The schema makes the value a constant, so the recorder can only return it unchanged,
@@ -519,7 +530,7 @@ function nextSteps(status, reason) {
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],
     stopped_after_milestone: [`Review the commits on ${REPO.runBranch} so far. Run /areteloop:resume to build the remaining milestones, optionally with --until <milestone> to stop again.`],
     unknown_milestone: ['Run /areteloop:status to see the milestone ids, then run /areteloop:resume --until <one of them>.'],
-    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
+    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : A.repos ? `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],

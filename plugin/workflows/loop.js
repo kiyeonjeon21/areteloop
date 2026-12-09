@@ -1961,6 +1961,17 @@ function testSummary(t) {
 // The workflow cannot write files, so the final report reaches disk the same way all evidence
 // does: as a schema-validated agent output that the plugin hook records. The schema makes the
 // report a constant, so the recorder can only return it unchanged. This never blocks the run.
+// Objects and lists last: in real runs the recorder's model often closed the nested summary too late,
+// moving the keys after it inside, and the report had to be recorded again by a larger model.
+function lastNested(o) {
+  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
+    const v = o[k]
+    delete o[k]
+    o[k] = v
+  }
+  return o
+}
+
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
   // The trace and task ids stay in the returned result; the recorded copy keeps what status shows.
@@ -1969,6 +1980,7 @@ async function recordReport(result) {
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
   compact.simplifyOutcome = result.simplify ? result.simplify.outcome : ''
+  lastNested(compact)
   // The recorder carries no budget answer: nothing reads it after the report.
   const schema = stamp({ type: 'object', properties: { report: { type: 'object', const: compact } }, required: ['report'] }, 'Report', S.iteration, false)
   const prompt = withContext('Return the report given here as "report", unchanged.\n' + json(compact), 'Report', S.iteration, false)
@@ -2081,7 +2093,7 @@ function mergeEach() {
 
 function nextSteps(status, reason) {
   const steps = {
-    ready: [PARTS.length ? mergeEach() : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
+    ready: [PARTS.length ? mergeEach() : A.repos ? `Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
