@@ -18,6 +18,7 @@ How to split:
 - When the work's value depends on the quality of what it produces (generated media, copy, model output), set `qualityDependent`, and give the milestone that first produces real output a `checkpoint`: what a person should look at (`showUser`: files, a command or a page) and the decision they make (`question`). Tests cannot judge that output; a checkpoint stops the roadmap after that milestone passes.
 - If checking the assumption needs something the user's constraints forbid (a paid API call, a production write), ask in `questions` whether they allow a bounded check, instead of planning around it.
 - Order milestones so each builds only on earlier ones, and list those in `dependsOn`.
+- When the run has several writable repositories, list in each milestone's `repos` the ones it changes, a repository others use first. A milestone that changes a library and the application that uses it needs both.
 - Prefer fewer, meaningful milestones over many small ones. Stay within the limit you are given.
 - In `acceptanceOutline`, state how a judge can tell the milestone is done.
 - Keep to what the specification asks for. Do not add features it does not mention.

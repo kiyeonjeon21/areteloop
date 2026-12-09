@@ -486,6 +486,41 @@ export function scratchOf(run) {
   return p
 }
 
+// ---------------------------------------------------------------------------
+// Where the run left each writable repository
+// ---------------------------------------------------------------------------
+
+const SHA = /^[0-9a-f]{7,40}$/
+
+// The commit an agent's output says it left its repository at: a builder's HEAD (checked against
+// git when it reported it), or the simplifier's commit. A worktree lane's HEAD is not on a run branch.
+export function reportedHead(e) {
+  const o = (e && e.output) || {}
+  const h = e && e.role === 'builder' ? o.headSha : e && e.role === 'simplifier' ? o.commitSha : ''
+  if (!SHA.test(String(h || '')) || String(o.worktreePath || '').includes('/.claude/worktrees/')) return null
+  return String(h)
+}
+
+// The HEAD each writable repository of a run with registered repositories was last known at: its
+// base, then what the run's agents committed there, and from the last resume on, where state.mjs
+// found it then (run.revalidated). Keyed by repository id; the primary's agents may omit "repo".
+export function recordedHeads(run, evs) {
+  const primary = ((run && run.repos) || []).find(r => r.primary)
+  if (!primary) return {}
+  const heads = { [primary.id]: run.repo.baseSha }
+  for (const r of run.repos) if (!r.primary && r.access === 'read-write' && r.baseSha) heads[r.id] = r.baseSha
+  const v = run.revalidated
+  const since = v && typeof v.at === 'string' ? v.at : ''
+  if (since) for (const [id, h] of Object.entries(v.heads || {})) if (id in heads && SHA.test(String(h))) heads[id] = h
+  for (const e of evs) {
+    if (since && !(typeof e.at === 'string' && e.at >= since)) continue
+    const h = reportedHead(e)
+    const id = typeof e.output.repo === 'string' ? e.output.repo : primary.id
+    if (h && id in heads) heads[id] = h
+  }
+  return heads
+}
+
 // Whether a path, resolved from cwd without following links, is inside dir.
 export function isInside(path, dir, cwd) {
   if (!dir || typeof path !== 'string' || !path) return false

@@ -381,14 +381,22 @@ test('an unchanged writable repository needs no check of its own, and a check on
 
 test('a roadmap passes each writable repository\'s HEAD on to the next milestone', async () => {
   const noCheckpoint = { needed: false, showUser: '', question: '' }
-  const ms = id => ({ id, title: id, goal: id, scope: [id], acceptanceOutline: [id], userOutcome: '', dependsOn: id === 'M2' ? ['M1'] : [], checksRiskiestAssumption: false, checkpoint: noCheckpoint })
+  const ms = id => ({ id, title: id, goal: id, scope: [id], acceptanceOutline: [id], userOutcome: '', dependsOn: id === 'M2' ? ['M1'] : [], checksRiskiestAssumption: false, checkpoint: noCheckpoint, repos: ['lib', 'app'] })
   const roadmap = { summary: 'two steps', milestones: [ms('M1'), ms('M2')], questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] }
   let n = 0
+  let rmSchema = null
   const r = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', repos: REPOS, dependencies: [] }), requirement: undefined, auto: true }, happy({
-    roadmapper: roadmap, planner: twoRepoPlan(), builder: ({ opts }) => (opts.schema.properties.repo.const === 'lib' ? libBuilt(sha(10 + ++n)) : appBuilt(sha(20 + n))),
+    roadmapper: ({ opts }) => { rmSchema = opts.schema; return roadmap }, planner: twoRepoPlan(), builder: ({ opts }) => (opts.schema.properties.repo.const === 'lib' ? libBuilt(sha(10 + ++n)) : appBuilt(sha(20 + n))),
     tester: () => tested(sha(10 + n)),
   }))
   assert.equal(r.result.terminationReason, 'quality_gate_passed', r.result.detail)
+  // Each milestone names the repositories it changes, and its loop is told.
+  const item = rmSchema.properties.milestones.items
+  assert.ok(item.required.includes('repos'))
+  assert.deepEqual(item.properties.repos.items.enum, ['app', 'lib'], 'a read-only repository is not one a milestone can change')
+  assert.match(r.workflows[0].args.requirement, /Repositories this milestone changes, as the roadmap planned it: lib, app\./)
+  const none = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', repos: REPOS, dependencies: [] }), requirement: undefined, auto: true }, happy({ roadmapper: { ...roadmap, milestones: [{ ...ms('M1'), repos: [] }] } }))
+  assert.deepEqual([none.result.terminationReason, none.result.detail], ['invalid_roadmap', 'Milestone M1 names no repository it changes.'])
   const m2 = r.workflows.find(w => w.args.milestone.id === 'M2')
   assert.equal(m2.args.repos.find(x => x.id === 'lib').headSha, sha(11))
   assert.equal(m2.args.repo.headSha, sha(21))

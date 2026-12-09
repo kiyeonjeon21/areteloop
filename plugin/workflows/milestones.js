@@ -87,13 +87,15 @@ const LIMITS = A.limits || {}
 // As in loop.js: with a limit, agents report withinBudget, and the plugin hook accepts only the
 // true answer. Each milestone's loop returns its latest answer.
 const BUDGETED = !!(LIMITS.maxMinutes || LIMITS.maxTokens)
+// Writable repositories other than the primary. With any, each milestone names the repositories it changes.
+const PARTS = (A.repos || []).filter(r => !r.primary && r.access === 'read-write')
 
 const S = {
   roadmap: A.roadmap || null,
   results: [],
   head: REPO.headSha || REPO.baseSha,
   // Each writable repository's HEAD other than the primary's, passed on from milestone to milestone.
-  heads: Object.fromEntries((A.repos || []).filter(r => !r.primary && r.access === 'read-write').map(r => [r.id, r.headSha || r.baseSha])),
+  heads: Object.fromEntries(PARTS.map(r => [r.id, r.headSha || r.baseSha])),
   carriedChecks: Array.isArray(A.carriedChecks) ? A.carriedChecks.slice() : [],
   // The last passed milestone's last test pass (#73).
   priorTest: A.priorTest || null,
@@ -284,7 +286,7 @@ async function makeRoadmap(previous) {
     previous && A.afterCheckpoint ? section('The user looked at the checkpoint\'s output and answered: plan the milestones not built yet from this answer', A.guidance) : '',
     previous && !A.afterCheckpoint ? section('The user\'s answer to it: build the roadmap from this choice, and set openEnded to false', A.guidance) : '',
   ].join('\n')
-  const schema = stamp(ROADMAP, 'roadmap', 0, BUDGETED)
+  const schema = stamp(PARTS.length ? withMilestoneRepos(ROADMAP) : ROADMAP, 'roadmap', 0, BUDGETED)
   const r = await callAgent('roadmapper', prompt, schema, 'Roadmap', 'roadmap')
   if (BUDGETED && r.run && typeof r.run.withinBudget === 'boolean') S.withinBudget = r.run.withinBudget
   const issue = roadmapIssue(r, previous ? previous.milestones.filter(m => S.passed.has(m.id)).map(m => m.id) : [])
@@ -356,6 +358,7 @@ function milestoneRequirement(m) {
   return [
     `Implement milestone ${m.id} of a larger roadmap: ${m.title}.`,
     `Goal: ${m.goal}`,
+    Array.isArray(m.repos) && m.repos.length ? `Repositories this milestone changes, as the roadmap planned it: ${m.repos.join(', ')}.` : '',
     m.userOutcome ? `What a user will notice when it ships (make this true, and list it in userVisibleChanges): ${m.userOutcome}` : '',
     m.scope.length ? `Scope:\n${m.scope.map(s => `- ${s}`).join('\n')}` : '',
     m.acceptanceOutline.length ? `It is done when:\n${m.acceptanceOutline.map(s => `- ${s}`).join('\n')}` : '',
@@ -569,6 +572,15 @@ function estimateText(count) {
   return `${parts.join(', ')}; about ${span(e.minutes, ' minutes', count)} for these ${count}.`
 }
 
+// With several writable repositories, each milestone lists the ones it changes (at least one), so
+// the roadmap, its prompts and status say where each milestone's work goes.
+function withMilestoneRepos(roadmap) {
+  const ms = roadmap.properties.milestones
+  const repos = { type: 'array', items: { type: 'string', enum: A.repos.filter(r => r.primary || r.access === 'read-write').map(r => r.id) }, description: 'ids of the repositories this milestone changes, a repository others use first' }
+  const items = Object.assign({}, ms.items, { properties: Object.assign({}, ms.items.properties, { repos }), required: ms.items.required.concat('repos') })
+  return Object.assign({}, roadmap, { properties: Object.assign({}, roadmap.properties, { milestones: Object.assign({}, ms, { items }) }) })
+}
+
 function roadmapIssue(r, kept = []) {
   if (r.questions.length) return ''
   const ms = r.milestones
@@ -585,6 +597,7 @@ function roadmapIssue(r, kept = []) {
     if (!SAFE_ID.test(m.id)) return `Milestone id "${m.id}" is not a simple identifier.`
     if (seen.has(m.id)) return `Duplicate milestone id ${m.id}.`
     for (const d of m.dependsOn) if (!seen.has(d)) return `Milestone ${m.id} depends on ${d}, which does not come before it.`
+    if (PARTS.length && !(Array.isArray(m.repos) && m.repos.length)) return `Milestone ${m.id} names no repository it changes.`
     seen.add(m.id)
   }
   return ''
