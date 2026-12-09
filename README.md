@@ -148,10 +148,10 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.339 on macOS, between 2026-11-29 and 2026-12-08:
+With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-09:
 
-- Deterministic tests (`npm test`, 315 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 336 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 and 0.10.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -197,6 +197,8 @@ With Claude Code 2.1.332 to 2.1.339 on macOS, between 2026-11-29 and 2026-12-08:
 | 36 | 0.9.0 dev | Two sibling repositories: `app` (private) registered with `textkit` (public, read-only), `--add-dir ../textkit`; the requirement needed textkit's `truncate` | Passed in one iteration ($2.42, 5 minutes). The app used `truncate` from textkit; textkit's HEAD, branches, status and file hashes were unchanged, and no state was written in it. Status listed both repositories. |
 | 37 | 0.9.0 dev | The same pair, with a requirement that needs a change in textkit | The definer asked the user ($0.91), but one option it offered, making textkit writable in the shared configuration, was impossible. Prompts now say no setting makes another repository writable. Rerun: the plan put the task in textkit, and the run stopped with `read_only_repository` before any build, offering only possible next steps ($1.25). textkit was unchanged both times. |
 | 38 | 0.9.0 dev | The pair again after review fixes: `title --max N` matching textkit's shortening | Passed in one iteration ($2.41, 5 minutes); textkit unchanged. The guard refused a judge's `git -C textkit tag` and its `cat` of `.claude/areteloop.json`, both only reads; both are fixed and covered by tests, not by another real run. |
+| 39 | 0.10.0 dev | The same pair with textkit writable through `.claude/areteloop.local.json`: add `slugify` to textkit and `--slug` to the app's CLI | textkit's builder ran first, then the app's, each committing on its own `areteloop/<run id>` branch by absolute path and `git -C`, with no permission prompt and no guard denial. The run stopped with `build_failed` ($1.85, 4 minutes): the planner's `node -e` check broke its own quoting, and the builder rightly would not change it. A builder can now send such a check back to the planner (#93). |
+| 40 | 0.10.0 dev | `/areteloop:resume` of run 39 with the corrected check | textkit was switched back to its run branch, both repositories were tested at their HEADs, and the judge passed: `ready`, `quality_gate_passed` ($1.29, 2 minutes). No guard denials. Its next step suggested `--mode pr`, which these runs refuse; it now lists each repository's branch to merge (#92). Neither fix was exercised by another real run. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32 and 33, where commit messages were checked, no commit carried a co-author trailer.
