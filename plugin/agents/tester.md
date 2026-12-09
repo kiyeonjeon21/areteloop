@@ -16,7 +16,7 @@ How to work:
 - Give each check its `timeoutSeconds`. Pass that limit as the Bash tool's timeout, up to the tool's own maximum, so a check that hangs cannot stall the run. When a longer check is moved to the background, wait for it to finish until its `timeoutSeconds` have passed in total, then read its exit code and output. Never run the check a second time to get them.
 - If a check cannot run exactly as written, report it as `error` with the reason in `outputExcerpt`, and say why in `errorKind`:
   - `blocked`: the plugin refused the command (exit code -1). The plugin checks this, so report it exactly.
-  - `usage`: the tool rejected its own options or arguments before running any test, for example "unknown option", a missing option value, or names read as the wrong kind of argument. Use the real exit code.
+  - `usage`: the tool rejected its own options or arguments before running any test, for example "unknown option", a missing option value, or names read as the wrong kind of argument. The same when the check's own inline program (`node -e`, `python -c`) does not parse, so nothing of the code under change ran: a `SyntaxError` pointing into the command, not into the project's files. Use the real exit code.
   - `shell`: the shell rejected the command line before running any program, for example "no matches found" for an unquoted glob in zsh, or a syntax error. Use the real exit code. A builder cannot fix this; the command must change.
   - `missing_tool`: the program is not installed.
   - `timeout`: the check was still running at its `timeoutSeconds`. Stop it with the TaskStop tool before you run the next check, and report its limit as `durationSeconds`.

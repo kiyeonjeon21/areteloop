@@ -394,6 +394,19 @@ test('every fix goes to the builder of the repository it is in', async () => {
   assert.deepEqual(dirty.calls.filter(c => c.role === 'builder').slice(2).map(c => c.label), ['build F1.1-app in app #2', 'build F1.1-lib in lib #2'])
 })
 
+test('a broken check reported by another repository\'s builder goes to the planner and keeps that repository\'s HEAD apart', async () => {
+  const failing = testOut([check('lib tests', 'failed', [{ id: 'SyntaxError', message: 'missing ) after argument list' }]), check('test')], { heads: { lib: sha(3) } })
+  const broken = built([], sha(3), { repo: 'lib', status: 'failed', commits: [], blockers: ['the check is broken'], brokenChecks: [{ name: 'lib tests', why: 'its node -e script does not parse' }] })
+  const revised = { checks: twoRepoPlan().checks.map(c => (c.name === 'lib tests' ? { ...c, command: `${c.command} --fixed` } : c)), notes: 'fixed quoting' }
+  const r = await runLoop(baseArgs({ repos: REPOS }), happy({
+    planner: [twoRepoPlan(), revised], tester: [tested('b'.repeat(40)), failing, tested(sha(3))],
+    builder: [libBuilt(sha(3)), appBuilt(sha(4)), broken],
+  }))
+  assert.equal(r.result.terminationReason, 'quality_gate_passed', r.result.detail)
+  assert.deepEqual(r.calls.filter(c => c.role === 'builder' || c.label === 'revise checks').map(c => c.label), ['build T1 in lib', 'build T2 in app', 'build F1.1 in lib #2', 'revise checks'])
+  assert.deepEqual([r.result.head, r.result.heads], [sha(4), { lib: sha(3) }])
+})
+
 test('the gate refuses a changed repository that no required check runs in, however it came to change', async () => {
   // The plan changes only the application; a review fix then changes the library.
   const appOnly = twoRepoPlan({ tasks: [{ ...task('T2', ['src/main.js']), repo: 'app' }], checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }] })

@@ -159,7 +159,7 @@ const TEST = obj({
       errorKind: {
         type: 'string',
         enum: ['none', 'blocked', 'usage', 'shell', 'missing_tool', 'timeout', 'other'],
-        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments before running any test. shell: the shell rejected the command line before running any program (an unquoted glob that matches nothing, a syntax error). missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
+        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments, or an inline program in the command (node -e, python -c) does not parse, before running any test. shell: the shell rejected the command line before running any program (an unquoted glob that matches nothing, a syntax error). missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
       },
       outputExcerpt: { type: 'string', description: 'the decisive lines of output, at most 40 lines' },
     }),
@@ -183,6 +183,14 @@ const BUILD = obj({
   notes: str,
   blockers: strs,
 })
+
+// Optional, so builders' reports from before stay valid: a planned check the builder found cannot
+// pass whatever the code does, because its own command is wrong. It goes back to the planner.
+BUILD.properties.brokenChecks = {
+  type: 'array',
+  description: 'planned checks that cannot pass whatever the code does, because the command itself is wrong (for example its inline script does not parse); never a check that fails because of the code',
+  items: obj({ name: { type: 'string', description: 'the check name exactly as planned' }, why: { type: 'string', description: 'what is wrong with the command, and the evidence' } }),
+}
 
 // A planner's revision of the checks only; the tasks stay as planned.
 const REVISED_CHECKS = obj({ checks: { type: 'array', items: CHECK }, notes: str })
@@ -431,6 +439,16 @@ async function loop() {
     log(`iteration ${it}: building ${tasks.length} task(s)`)
     if (tasks.length) await build(tasks, it, firstBuild)
     firstBuild = false
+    if (S.brokenChecks && S.brokenChecks.length) {
+      const broken = S.brokenChecks.map(b => Object.assign({}, S.plan.checks.find(c => c.name === b.name), { errorKind: 'broken', outputExcerpt: b.why }))
+      S.brokenChecks = []
+      if (checksRevised) throw halt('check_invalid', `The builder found these required checks cannot pass whatever the code does, after a revision of the checks:\n${describeChecks(broken)}`)
+      checksRevised = true
+      log(`iteration ${it}: the builder found ${broken.length} check(s) that cannot pass whatever the code does; the planner revises them`)
+      await reviseChecks(broken, 'The builder found that these checks cannot pass whatever the code does, because the command itself is wrong. Check the builder\'s reason against the command, and fix the command so that it verifies the same thing. If the builder is wrong and the command is fine, keep it unchanged.', it)
+      // The checks changed, so the same failure names on them are not a repetition.
+      prevSignature = null
+    }
 
     const test = await runTests('Test', it)
     // A check that cannot run is not failing code: it goes back to the planner, never to the
@@ -806,19 +824,32 @@ async function buildParallel(lanes, it) {
 }
 
 function acceptBuild(out, tasks, repo) {
+  // A builder that found a planned check broken is not a failed build: the check goes back to the
+  // planner (once per run), and the tester decides again with the revised command.
+  const broken = (Array.isArray(out.brokenChecks) ? out.brokenChecks : []).filter(b => b && S.plan && S.plan.checks.some(c => c.name === b.name))
+  if (broken.length) {
+    S.brokenChecks = broken
+    recordHead(out, repo)
+    markDone(out.completedTaskIds, tasks)
+    return
+  }
   if (out.status === 'failed') {
     throw halt('build_failed', out.blockers.join('\n') || out.notes)
   }
+  recordHead(out, repo)
+  markDone(out.completedTaskIds, tasks)
+}
+
+// A builder in another writable repository moved that repository's HEAD, never the primary's.
+function recordHead(out, repo) {
   if (repo && !repo.primary) {
     if (SHA.test(String(out.headSha || ''))) S.heads[repo.id] = out.headSha
     else if (out.commits.length) throw halt('invalid_agent_output', `The builder made commits in ${repo.id} but reported an invalid HEAD sha.`)
-    markDone(out.completedTaskIds, tasks)
     return
   }
   if (!setHead(out.headSha) && out.commits.length) {
     throw halt('invalid_agent_output', 'The builder made commits but reported an invalid HEAD sha.')
   }
-  markDone(out.completedTaskIds, tasks)
 }
 
 // Runs the planned checks, or only the named ones, once.
