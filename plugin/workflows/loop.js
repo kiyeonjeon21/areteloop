@@ -275,6 +275,13 @@ const REPO = A.repo
 // With registered repositories, every task names the repository it changes (its files are paths
 // in that repository). Without them the schemas stay exactly as they were.
 const PLAN_SCHEMA = A.repos ? withTaskRepos(PLAN) : PLAN
+// Writable repositories other than the primary, each on its own run branch. Without them nothing
+// below changes: one builder schema, one test schema, the primary's HEAD only.
+const PARTS = A.repos ? A.repos.filter(r => !r.primary && r.access === 'read-write') : []
+const TEST_SCHEMA = PARTS.length ? withHeads(TEST) : TEST
+// A finding or a required fix names the repository it is in, so its fix goes to that repository's builder.
+const REVIEW_SCHEMA = PARTS.length ? withItemRepo(REVIEW, 'findings') : REVIEW
+const JUDGE_SCHEMA = PARTS.length ? withItemRepo(JUDGE, 'requiredFixes') : JUDGE
 const SCOPE_SCHEMA = A.repos ? Object.assign({}, SCOPE, { properties: Object.assign({}, SCOPE.properties, { plan: PLAN_SCHEMA }) }) : SCOPE
 const L = Object.assign({}, DEFAULT_LIMITS, A.limits || {})
 // With a time or token limit, every agent reports in its stamp whether the run is still within
@@ -297,6 +304,8 @@ const S = {
   trace: [],
   iteration: 0,
   head: REPO.headSha || REPO.baseSha,
+  // The HEAD of each writable repository other than the primary, as its builders reported it.
+  heads: Object.fromEntries(PARTS.map(r => [r.id, r.headSha || r.baseSha])),
   spec: A.spec || null,
   plan: A.plan || null,
   baseline: A.baseline || null,
@@ -374,6 +383,7 @@ async function main() {
   if (ONLY === 'plan' || MODE === 'plan') return report('planned', 'plan_only', 'Plan-only mode: no files were changed.')
 
   requireChecks()
+  await requireRepoChecks(S.iteration)
 
   // Guidance given on resume reaches the stored plan's checks, which would otherwise be reused as they are.
   if (A.guidance && A.plan) {
@@ -446,6 +456,11 @@ async function loop() {
       log(`iteration ${it}: ${ev.failing.length} failing check(s); review skipped until checks pass`)
     }
 
+    if (ev.pass && !blocking.length && !S.simplify && !S.light && PARTS.length) {
+      // The simplifier works on one repository's diff; across several it is not run yet.
+      S.simplify = { changed: null, commitSha: '', outcome: 'skipped: several writable repositories', rationale: '' }
+      S.trace.push({ iteration: it, event: 'simplify_skipped', reason: 'several writable repositories' })
+    }
     if (ev.pass && !blocking.length && !S.simplify && !S.light) {
       const s = await simplifyAndVerify(it)
       ev = s.ev || ev
@@ -496,6 +511,7 @@ async function loop() {
       if (S.spec.blockingQuestions.length) throw halt('needs_clarification', S.spec.blockingQuestions.join('\n'))
       S.plan = await makePlan(judge)
       requireChecks()
+      await requireRepoChecks(it)
       tasks = S.plan.tasks
       continue
     }
@@ -504,6 +520,7 @@ async function loop() {
       log('judge found an architecture problem: returning to Plan once')
       S.plan = await makePlan(judge)
       requireChecks()
+      await requireRepoChecks(it)
       tasks = S.plan.tasks
       continue
     }
@@ -674,6 +691,12 @@ function planShape(plan) {
 async function build(tasks, it, allowParallel) {
   const waves = toWaves(tasks)
   for (const wave of waves) {
+    // With several writable repositories, one builder per repository, providers first, and no
+    // worktree lanes: each builder works on that repository's run branch.
+    if (PARTS.length) {
+      for (const g of byRepository(wave)) await buildSequential(g.tasks, it, g.repo)
+      continue
+    }
     const lanes = toLanes(wave)
     // Worktrees and their integration cost agent calls; they pay off only for substantial
     // independent work. Small lanes are built together in the main tree.
@@ -686,9 +709,57 @@ async function build(tasks, it, allowParallel) {
   }
 }
 
-async function buildSequential(tasks, it) {
-  const out = await call('builder', 'Build', it, builderPrompt(tasks, null), BUILD, { label: `build ${ids(tasks)}${nth(it)}` })
-  acceptBuild(out, tasks)
+async function buildSequential(tasks, it, repo) {
+  const out = await call('builder', 'Build', it, builderPrompt(tasks, null, false, repo), repo ? buildFor(repo) : BUILD, { label: `build ${ids(tasks)}${repo ? ` in ${repo.id}` : ''}${nth(it)}` })
+  acceptBuild(out, tasks, repo)
+}
+
+// The tasks of a wave grouped by repository, in dependency order: a repository others use first.
+function byRepository(tasks) {
+  const order = repositoryOrder()
+  const groups = []
+  for (const id of order) {
+    const mine = tasks.filter(t => t.repo === id)
+    if (mine.length) groups.push({ repo: A.repos.find(r => r.id === id), tasks: mine })
+  }
+  return groups
+}
+
+function repositoryOrder() {
+  const deps = A.dependencies || []
+  const left = A.repos.map(r => r.id)
+  const out = []
+  while (left.length) {
+    const next = left.find(id => !deps.some(d => d.consumer === id && left.includes(d.provider) && d.provider !== id)) || left[0]
+    out.push(next)
+    left.splice(left.indexOf(next), 1)
+  }
+  return out
+}
+
+// The builder schema for one repository: it names that repository, as a constant.
+function buildFor(repo) {
+  return Object.assign({}, BUILD, {
+    properties: Object.assign({}, BUILD.properties, { repo: { type: 'string', const: repo.id, description: 'the repository you worked in, exactly as given' } }),
+    required: BUILD.required.concat('repo'),
+  })
+}
+
+// A schema whose list items (findings, required fixes) each name a writable repository.
+function withItemRepo(schema, key) {
+  const list = schema.properties[key]
+  const ids = [A.repos.find(r => r.primary).id, ...PARTS.map(r => r.id)]
+  const items = Object.assign({}, list.items, {
+    properties: Object.assign({}, list.items.properties, { repo: { type: 'string', enum: ids, description: 'id of the repository the file is in; file paths are relative to its root' } }),
+    required: list.items.required.concat('repo'),
+  })
+  return Object.assign({}, schema, { properties: Object.assign({}, schema.properties, { [key]: Object.assign({}, list, { items }) }) })
+}
+
+// The test schema with each writable repository's HEAD.
+function withHeads(test) {
+  const heads = obj(Object.fromEntries(PARTS.map(r => [r.id, Object.assign({}, sha, { description: `HEAD of ${r.root} after the checks` })])))
+  return Object.assign({}, test, { properties: Object.assign({}, test.properties, { heads }), required: test.required.concat('heads') })
 }
 
 async function buildParallel(lanes, it) {
@@ -734,9 +805,15 @@ async function buildParallel(lanes, it) {
   }
 }
 
-function acceptBuild(out, tasks) {
+function acceptBuild(out, tasks, repo) {
   if (out.status === 'failed') {
     throw halt('build_failed', out.blockers.join('\n') || out.notes)
+  }
+  if (repo && !repo.primary) {
+    if (SHA.test(String(out.headSha || ''))) S.heads[repo.id] = out.headSha
+    else if (out.commits.length) throw halt('invalid_agent_output', `The builder made commits in ${repo.id} but reported an invalid HEAD sha.`)
+    markDone(out.completedTaskIds, tasks)
+    return
   }
   if (!setHead(out.headSha) && out.commits.length) {
     throw halt('invalid_agent_output', 'The builder made commits but reported an invalid HEAD sha.')
@@ -769,10 +846,11 @@ async function testOnce(phaseTitle, it, only, fresh) {
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
     checks.length ? `Run the checks one at a time, never two at once. Give each its timeoutSeconds: run it with the Bash tool's timeout set to that limit, at most ${BASH_TIMEOUT_MAX} seconds (in milliseconds: seconds x 1000). If the limit is longer and the tool moves the check to the background, wait for it to finish until its timeoutSeconds have passed in total. A check still running at its timeoutSeconds is status error, errorKind timeout: stop it with the TaskStop tool before the next check, and report durationSeconds as its limit.` : '',
     'Run each check in a Bash call of its own, so the plugin can time it, and report how long that call ran in durationSeconds. The plugin refuses a duration shorter than it measured.',
+    PARTS.length ? `Also report heads: the HEAD of each other writable repository after the checks (\`git -C <path> rev-parse HEAD\`): ${PARTS.map(r => `${r.id} at ${r.root}`).join(', ')}. workingTreeClean is true only when \`git status --porcelain\` is empty in the repository root and in each of them.` : '',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
   const label = retry ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
-  const out = await call('tester', phaseTitle, it, prompt, TEST, { label })
+  const out = await call('tester', phaseTitle, it, prompt, TEST_SCHEMA, { label })
   const normalized = normalizeTest(out, checks)
   // Judged against what was known before this run: a check that used to finish well within its
   // limit and now does not is hanging, which is the code's problem, not the limit's.
@@ -797,7 +875,7 @@ async function baselineOrReuse() {
   const here = String(S.head || '')
   const same = sha => typeof sha === 'string' && sha.length >= 7 && here.length >= 7 && (here.startsWith(sha) || sha.startsWith(here))
   // A documentation-only simplification after that pass left the checks' results standing.
-  const sameCommit = prior && (same(prior.headSha) || same(prior.docsOnlyHead))
+  const sameCommit = prior && (same(prior.headSha) || same(prior.docsOnlyHead)) && PARTS.every(r => sameSha((prior.heads || {})[r.id], S.heads[r.id]))
   if (!sameCommit || !Array.isArray(prior.checks) || !S.plan) return runTests('Baseline', 0)
   const wanted = S.plan.checks.filter(c => PROJECT_KINDS.includes(c.kind))
   const reused = []
@@ -813,7 +891,7 @@ async function baselineOrReuse() {
   S.baselineReused = reused.map(c => c.name)
   for (const c of reused) noteDuration(c.name, c.durationSeconds, true)
   const ran = missing.length ? await runTests('Baseline', 0, missing) : { checks: [] }
-  return { headSha: here, checks: reused.concat(ran.checks || []), workingTreeClean: ran.workingTreeClean !== false, notes: `reused from ${prior.headSha}` }
+  return { headSha: here, ...(PARTS.length ? { heads: Object.assign({}, S.heads) } : {}), checks: reused.concat(ran.checks || []), workingTreeClean: ran.workingTreeClean !== false, notes: `reused from ${prior.headSha}` }
 }
 
 async function runTests(phaseTitle, it, only) {
@@ -862,16 +940,32 @@ function noteDuration(name, seconds, finished) {
 async function review(it) {
   const prompt = [
     `Review the changes between ${REPO.baseSha} and HEAD (use \`git diff ${REPO.baseSha}...HEAD\` and read the surrounding code).`,
+    ...otherDiffs('Review'),
     S.spec ? section('Specification', json(S.spec)) : 'No specification was given: review the changes on their own merits.',
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks })) : '',
     S.lastTest ? section('Latest verification evidence', json(testSummary(S.lastTest))) : '',
     readFirstSection(),
-    S.reviewed && S.reviewed.head !== S.head ? section('Your previous review', `You reviewed this work at ${S.reviewed.head} and found the findings below. Start with what changed since then (\`git diff ${S.reviewed.head}..HEAD\`): check that each finding is fixed and that the fix broke nothing. Review the rest of the diff again only where those changes touch it.\n${json(S.reviewed.findings.map(f => ({ id: f.id, severity: f.severity, file: f.file, line: f.line, recommendation: f.recommendation })))}`) : '',
+    S.reviewed && movedSince(S.reviewed) ? section('Your previous review', `You reviewed this work at ${S.reviewed.head} and found the findings below. Start with what changed since then (\`git diff ${S.reviewed.head}..HEAD\`${sinceIn(S.reviewed)}): check that each finding is fixed and that the fix broke nothing. Review the rest of the diff again only where those changes touch it.\n${json(S.reviewed.findings.map(f => ({ id: f.id, severity: f.severity, file: f.file, line: f.line, recommendation: f.recommendation })))}`) : '',
   ].join('\n')
-  const r = await call('reviewer', 'Review', it, prompt, REVIEW, { label: `review #${it}` })
+  const r = await call('reviewer', 'Review', it, prompt, REVIEW_SCHEMA, { label: `review #${it}` })
   S.lastReview = r
-  S.reviewed = { head: S.head, findings: r.findings }
+  S.reviewed = { head: S.head, heads: Object.assign({}, S.heads), findings: r.findings }
   return r
+}
+
+// The diffs of the other writable repositories, for a reviewer or judge.
+function otherDiffs(role) {
+  if (!PARTS.length) return []
+  return [`This run also changed other repositories; ${role === 'Judge' ? 'judge' : 'review'} their changes as part of the same work: ${PARTS.map(r => `${r.id}: \`git -C ${r.root} diff ${r.baseSha}...HEAD\``).join('; ')}. Give each ${role === 'Judge' ? 'required fix' : 'finding'} the repository it is in (repo), with file paths relative to that repository's root.`]
+}
+
+function movedSince(prev) {
+  return prev.head !== S.head || PARTS.some(r => (prev.heads || {})[r.id] !== S.heads[r.id])
+}
+
+function sinceIn(prev) {
+  const moved = PARTS.filter(r => (prev.heads || {})[r.id] && prev.heads[r.id] !== S.heads[r.id])
+  return moved.map(r => `, and in ${r.id} \`git -C ${r.root} diff ${prev.heads[r.id]}..HEAD\``).join('')
 }
 
 function readFirstSection() {
@@ -917,6 +1011,7 @@ async function simplifyAndVerify(it) {
 async function judgeRun(it) {
   const prompt = [
     `Judge whether the changes between ${REPO.baseSha} and HEAD satisfy the specification. Inspect the diff and the code yourself; do not rely on any agent's description of its own work.`,
+    ...otherDiffs('Judge'),
     S.spec && (S.spec.userVisibleChanges || []).length ? 'Check every entry of userVisibleChanges the way a user would see it, following its howToObserve, and report each in userVisible with how you checked it. Passing tests alone do not make one met.' : '',
     S.spec && (S.spec.userVisibleChanges || []).some(substituteAllowed) ? `The specification declares that ${S.spec.userVisibleChanges.filter(substituteAllowed).map(u => u.id).join(', ')} cannot be checked live under the user's constraints. For those, check the named substituteEvidence yourself (read and run the tests, run the dry run) and report how: substitute. For every other change, substitute evidence does not count.` : '',
     section('Specification', json(S.spec)),
@@ -926,11 +1021,11 @@ async function judgeRun(it) {
     S.lastReview ? section('Independent review findings', json(S.lastReview.findings)) : '',
     readFirstSection(),
     S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.` : '',
-    S.judged && S.judged.head !== S.head ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
+    S.judged && movedSince(S.judged) ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`${sinceIn(S.judged)}), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
   ].join('\n')
-  const j = await call('judge', 'Judge', it, prompt, JUDGE, { label: `judge #${it}` })
+  const j = await call('judge', 'Judge', it, prompt, JUDGE_SCHEMA, { label: `judge #${it}` })
   S.lastJudge = j
-  S.judged = { head: S.head, verdict: j.verdict, requiredFixes: j.requiredFixes }
+  S.judged = { head: S.head, heads: Object.assign({}, S.heads), verdict: j.verdict, requiredFixes: j.requiredFixes }
   return j
 }
 
@@ -940,6 +1035,7 @@ async function ship(gate) {
     MODE === 'pr'
       ? `Publish the run branch ${REPO.runBranch} and open a draft pull request against ${REPO.baseBranch}.`
       : `Prepare the run branch ${REPO.runBranch} for the user to merge. Do not push and do not create a pull request.`,
+    ...(PARTS.length ? [`This run also changed other repositories, each on its own run branch, which the user merges there: ${PARTS.map(r => `${r.id} (${r.root}): ${r.runBranch} at ${S.heads[r.id]}, base ${r.baseSha} on ${r.baseBranch}`).join('; ')}. Describe every repository's changes, and say in which order to merge them${(A.dependencies || []).length ? ' (a repository others use first)' : ''}. Change nothing in any of them.`] : []),
     section('Specification summary', S.spec ? S.spec.summary : A.requirement || ''),
     MS && Array.isArray(A.completedMilestones) && A.completedMilestones.length ? section('This run also completed these earlier milestones on the same branch; describe the whole run', json(A.completedMilestones)) : '',
     S.spec ? section('Acceptance criteria and the judge\'s evidence', json(S.lastJudge ? S.lastJudge.criteria : [])) : '',
@@ -988,7 +1084,7 @@ function isBlocking(f) {
 }
 
 function gateOf(ev, blocking, judge) {
-  const reasons = []
+  const reasons = repositoryReasons()
   for (const c of ev.failing) {
     if (c.failures.length) for (const f of c.failures) reasons.push(`check ${c.name} failed: ${f.id}`)
     else reasons.push(`check ${c.name} ${c.status} (exit ${c.exitCode})`)
@@ -1025,6 +1121,46 @@ function gateOf(ev, blocking, judge) {
   const pass = reasons.length === 0 && !!judge && judge.verdict === 'PASS'
   if (judge && judge.verdict === 'PASS' && !pass) log('judge said PASS but objective conditions failed; the gate stays closed')
   return { pass, reasons }
+}
+
+// Each writable repository's changes must be verified at its current HEAD, by a required check
+// that runs there: the tester's reported heads are checked against git by the plugin hook.
+function repositoryReasons() {
+  const reasons = []
+  for (const r of PARTS) {
+    const head = S.heads[r.id]
+    if (sameSha(head, r.baseSha)) continue
+    const tested = S.lastTest && S.lastTest.heads ? S.lastTest.heads[r.id] : ''
+    if (!sameSha(tested, head)) reasons.push(`repository ${r.id} at ${short(head)} was not tested (the last test pass saw ${tested ? short(tested) : 'no HEAD'})`)
+    else if (!S.plan || !S.plan.checks.some(c => c.required && runsIn(c, r))) reasons.push(`repository ${r.id} changed, but no required check runs in it`)
+  }
+  return reasons
+}
+
+function sameSha(a, b) {
+  a = String(a || '')
+  b = String(b || '')
+  return a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a))
+}
+
+// A check runs in a repository when its command names the repository's root (\`cd <root> && ...\`).
+function runsIn(c, r) {
+  return String(c.command || '').split(/[\s'"`;&|()=]+/).some(w => w === r.root || w.startsWith(`${r.root}/`))
+}
+
+// The writable repositories other than the primary that the plan changes without a required check
+// running in them. They go back to the planner once; a run cannot prove a change it never tests.
+function uncheckedRepos() {
+  if (!PARTS.length || !S.plan) return []
+  return PARTS.filter(r => S.plan.tasks.some(t => t.repo === r.id) && !S.plan.checks.some(c => c.required && runsIn(c, r)))
+}
+
+async function requireRepoChecks(it) {
+  const missing = uncheckedRepos()
+  if (!missing.length) return
+  await reviseChecks([], `The plan changes ${missing.map(r => `"${r.id}"`).join(', ')}, but no required check runs there. Add a required check for each that runs in that repository, written as \`cd <its path> && <command>\`: ${missing.map(r => `${r.id} at ${r.root}`).join(', ')}.`, it)
+  const still = uncheckedRepos()
+  if (still.length) throw halt('no_verification_command', `The plan changes ${still.map(r => r.id).join(', ')}, but no required check runs there, even after a revision, so its changes could not be proven.`)
 }
 
 function substituteAllowed(uv) {
@@ -1107,7 +1243,32 @@ function remediationTasks(ev, blocking, judge, it) {
   if (!tasks.length) {
     tasks.push({ id: next(), title: 'Address the quality gate', description: (judge && judge.rationale) || 'The quality gate failed without a specific reason.', files: [], dependsOn: [], acceptanceCriteria: [] })
   }
-  return tasks
+  return PARTS.length ? inRepositories(tasks, ev, blocking, judge) : tasks
+}
+
+// With several writable repositories every fix task goes to one repository's builder: a failing
+// check to the repository it runs in, a finding or required fix to the one it names, uncommitted
+// changes to each repository. The rest goes to the primary, whose builder reports a blocker instead
+// of reaching into another repository.
+function inRepositories(tasks, ev, blocking, judge) {
+  const primary = A.repos.find(r => r.primary).id
+  const out = []
+  for (const t of tasks) {
+    const c = ev.failing.find(x => t.title === `Make check "${x.name}" pass`)
+    const f = blocking.find(x => t.title.startsWith(`Fix review finding ${x.id} `))
+    const j = judge && judge.requiredFixes.find(x => x.title === t.title && x.details === t.description)
+    if (t.title === 'Resolve uncommitted changes') {
+      for (const id of [primary, ...PARTS.map(r => r.id)]) out.push(Object.assign({}, t, { id: `${t.id}-${id}`, repo: id }))
+      continue
+    }
+    // Where a check runs is what its plan says, not the command a tester reported.
+    const planned = c && ((S.plan && S.plan.checks.find(x => x.name === c.name)) || c)
+    const known = c ? (PARTS.find(r => runsIn(planned, r)) || { id: primary }).id : f ? f.repo : j ? j.repo : null
+    out.push(Object.assign({}, t, known
+      ? { repo: known }
+      : { repo: primary, description: `${t.description}\nIf this needs a change in another repository of the run, change nothing and report status partial, naming that repository and the change in blockers.` }))
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,6 +1347,7 @@ function stamp(schema, phaseTitle, it, budgeted = BUDGETED) {
 // check stops a workflow given other args.
 function reposProblems(a) {
   const REPO_ID = /^[a-z][a-z0-9-]{0,39}$/
+  const SHA_RE = /^[0-9a-f]{7,40}$/
   const p = []
   if (a.repos === undefined) return p
   if (!Array.isArray(a.repos) || !a.repos.length) return ['repos must be a non-empty list']
@@ -1196,7 +1358,14 @@ function reposProblems(a) {
   if (p.length) return p
   const primary = a.repos.filter(r => r.primary)
   if (primary.length !== 1 || !a.repo || primary[0].root !== a.repo.root) p.push('repos must have exactly one primary repository, the run\'s repository')
-  if (a.repos.some(r => !r.primary && r.access !== 'read-only')) p.push('repositories other than the primary are read-only in this version')
+  // Outside plan mode a writable repository has its own run branch, base and HEAD, like the primary.
+  for (const r of a.repos.filter(x => !x.primary && x.access === 'read-write')) {
+    if (a.mode === 'plan' && !r.runBranch) continue
+    if (typeof r.runBranch !== 'string' || !/^areteloop\/[A-Za-z0-9._-]+$/.test(r.runBranch) || typeof r.baseSha !== 'string' || !SHA_RE.test(r.baseSha) ||
+        typeof r.headSha !== 'string' || !SHA_RE.test(r.headSha) || typeof r.baseBranch !== 'string' || !r.baseBranch || /\s|\.\./.test(r.baseBranch)) {
+      p.push(`writable repository ${r.id} needs its runBranch, baseSha, baseBranch and headSha`)
+    }
+  }
   const ids = new Set(a.repos.map(r => r.id))
   if (ids.size !== a.repos.length) p.push('repository ids must be unique')
   if (a.dependencies !== undefined && (!Array.isArray(a.dependencies) || !a.dependencies.every(d => d && ids.has(d.consumer) && ids.has(d.provider)))) p.push('dependencies must name registered repositories')
@@ -1207,16 +1376,26 @@ function reposProblems(a) {
 function reposContext() {
   if (!A.repos) return []
   const primary = A.repos.find(r => r.primary)
-  const others = A.repos.filter(r => !r.primary)
+  const writable = A.repos.filter(r => !r.primary && r.access === 'read-write')
+  const readOnly = A.repos.filter(r => !r.primary && r.access !== 'read-write')
   const open = v => v === 'public' || v === 'unknown'
-  const lines = [`This run changes only repository "${primary.id}" (${primary.visibility}), at the root above.`]
-  if (others.length) {
-    lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them; checks run in the repository root above.')
-    for (const r of others) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
-    lines.push(`This version of areteloop changes only the repository a run starts in; no setting makes another one writable. When planning, give every task the repository it changes. If the requirement needs a change in a read-only repository, plan that task in that repository anyway: areteloop stops and tells the user, instead of building around it in "${primary.id}". When asking the user instead, offer only what is possible: they change that repository themselves (or in a run started there) first, or narrow the requirement.`)
+  const lines = [writable.length
+    ? `This run changes repository "${primary.id}" (${primary.visibility}), at the root above, and the other writable repositories below, each on its own run branch.`
+    : `This run changes only repository "${primary.id}" (${primary.visibility}), at the root above.`]
+  if (writable.length) {
+    lines.push('Other writable repositories of this run:')
+    for (const r of writable) lines.push(`- ${r.id}: ${r.root} (${r.visibility})${r.runBranch ? `, run branch ${r.runBranch}, base ${r.baseSha}, current HEAD ${S.heads[r.id] || r.headSha}` : ''}`)
+    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` (never `cd <its path> && git ...`, which Claude Code does not run unattended), and run any other command as `cd <its path> && <command>`.')
   }
+  if (readOnly.length) {
+    lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them.')
+    for (const r of readOnly) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
+  }
+  lines.push(`When planning, give every task the one repository it changes.${writable.length ? ' A check of another repository runs from its root: write its command as `cd <its path> && <command>`. Every repository a task changes needs at least one required check that runs there.' : ''}`)
+  if (readOnly.length) lines.push(`Only the user can make a read-only repository writable, in their own .claude/areteloop.local.json; nothing an agent writes can. If the requirement needs a change in a read-only repository, plan that task in that repository anyway: areteloop stops and tells the user, instead of building around it elsewhere. When asking the user instead, offer only what is possible: they make it writable in .claude/areteloop.local.json, change it themselves first, or narrow the requirement.`)
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
-  if (open(primary.visibility) && others.some(r => !open(r.visibility))) lines.push(`Repository "${primary.id}" is ${primary.visibility}: never copy the code, names, paths, plans or other content of the private repositories into its files or commit messages.`)
+  const exposed = [primary, ...writable].filter(r => open(r.visibility))
+  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages.`)
   return lines
 }
 
@@ -1239,11 +1418,13 @@ function withContext(prompt, phaseTitle, it, budgeted = BUDGETED) {
 // Prompts that need run state
 // ---------------------------------------------------------------------------
 
-function builderPrompt(tasks, worktreeBase, inLane = false) {
+function builderPrompt(tasks, worktreeBase, inLane = false, repo = null) {
   return [
     worktreeBase
       ? `You are in an isolated git worktree. First run \`git reset --keep ${worktreeBase}\` so your branch starts from the run's current code, then implement the tasks and commit them on your worktree branch. Report that branch and your pwd.`
-      : `Implement the tasks on the run branch ${REPO.runBranch} in the main repository and commit them there.`,
+      : repo && !repo.primary
+        ? `Implement the tasks in repository "${repo.id}" at ${repo.root}, on its run branch ${repo.runBranch}, which is checked out there. Edit its files by absolute path, commit with \`git -C ${repo.root} add ...\` and \`git -C ${repo.root} commit ...\`, and run its own commands as \`cd ${repo.root} && <command>\`. Report "repo": "${repo.id}", and headSha as that repository's HEAD (\`git -C ${repo.root} rev-parse HEAD\`). Change no other repository: the plugin refuses your report if another one changed.`
+        : `Implement the tasks on the run branch ${REPO.runBranch} in the main repository and commit them there.${repo ? ` Report "repo": "${repo.id}". Change no other repository: the plugin refuses your report if another one changed.` : ''}`,
     section('Tasks', json(tasks)),
     S.spec ? section('Specification', json({ summary: S.spec.summary, acceptanceCriteria: S.spec.acceptanceCriteria, nonGoals: S.spec.nonGoals, constraints: S.spec.constraints })) : '',
     S.plan ? section('Plan approach', S.plan.approach) : '',
@@ -1630,6 +1811,7 @@ function testSummary(t) {
   if (!t) return null
   return {
     headSha: t.headSha,
+    heads: t.heads,
     workingTreeClean: t.workingTreeClean,
     checks: t.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, required: c.required, failures: c.failures.slice(0, 20), durationSeconds: c.durationSeconds, attempts: c.attempts })),
   }
@@ -1685,6 +1867,7 @@ function report(status, reason, detail, output) {
     agentCalls: S.agentCalls,
     modelFallbacks: S.modelFallbacks,
     head: S.head,
+    heads: PARTS.length ? S.heads : undefined,
     completedTaskIds: S.completedTaskIds,
     // Compact on purpose: the main session reads this, and full artifacts are in the evidence log.
     summary: summarize(),
@@ -1740,13 +1923,19 @@ function clip(text, max) {
   return (end > max / 3 ? cut.slice(0, end + 1) : cut.trimEnd() + '...') + ' (shortened; the full text is in the run evidence)'
 }
 
+// With several writable repositories each keeps its own run branch; pull requests are not opened.
+function mergeEach() {
+  const order = repositoryOrder().map(id => A.repos.find(r => r.id === id)).filter(r => r.primary || PARTS.includes(r))
+  return `Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${order.map(r => `${r.id} (${r.root}) ${r.primary ? REPO.runBranch : r.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.`
+}
+
 function nextSteps(status, reason) {
   const steps = {
-    ready: [`Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
+    ready: [PARTS.length ? mergeEach() : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
-    read_only_repository: ['The requirement needs a change in a repository this run may only read. Make that change yourself, or in a run started in that repository, then rerun here; or narrow the requirement to this repository.'],
+    read_only_repository: ['The requirement needs a change in a repository this run may only read. Give it "access": "read-write" in .claude/areteloop.local.json and rerun, make that change yourself first, or narrow the requirement.'],
     needs_clarification: ['Answer the questions, then run /areteloop:resume with your answers.'],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     missing_github_auth: ['Run `gh auth login`, or use --mode local.'],

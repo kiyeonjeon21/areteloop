@@ -146,7 +146,7 @@ test('a registry that cannot be used stops before anything changes, in any repos
   } finally { p.cleanup() }
 })
 
-test('write access to another repository counts only from this machine\'s file, and is not supported yet', () => {
+test('write access to another repository counts only from this machine\'s file', () => {
   const p = pair()
   try {
     config(p.app, 'areteloop.json', { repositories: [{ id: 'app', path: '.' }, { id: 'lib', path: p.lib, access: 'read-write' }] })
@@ -158,7 +158,9 @@ test('write access to another repository counts only from this machine\'s file, 
     local(p.app, { repositories: [{ id: 'lib', access: 'read-write' }] })
     const merged = loadConfig(p.app).config.multiRepo
     assert.equal(merged.repositories.find(r => r.id === 'lib').path, p.lib, 'the local file overrides field by field')
-    assert.match(resolveRegistry(p.app, merged).errors.join('\n'), /changing repositories other than the primary is not supported yet/)
+    const granted = resolveRegistry(p.app, merged)
+    assert.deepEqual([granted.errors, granted.warnings], [[], []])
+    assert.equal(granted.repos.find(r => r.id === 'lib').access, 'read-write')
   } finally { p.cleanup() }
 })
 
@@ -250,7 +252,8 @@ test('prompts name the run\'s repository and the read-only ones, and nothing cha
 test('the workflows refuse repository arguments this version cannot honor', async () => {
   const primary = { id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'private' }
   const cases = [
-    [[primary, { id: 'lib', root: '/work/lib', primary: false, access: 'read-write', visibility: 'public' }], /read-only in this version/],
+    [[primary, { id: 'lib', root: '/work/lib', primary: false, access: 'read-write', visibility: 'public' }], /writable repository lib needs its runBranch, baseSha, baseBranch and headSha/],
+    [[primary, { id: 'lib', root: '/work/lib', primary: false, access: 'read-write', visibility: 'public', runBranch: 'main', baseSha: 'a'.repeat(40), baseBranch: 'main', headSha: 'a'.repeat(40) }], /needs its runBranch/],
     [[{ ...primary, root: '/elsewhere' }], /exactly one primary repository/],
     [[primary, { ...primary, id: 'two' }], /exactly one primary repository/],
     [[primary, { id: 'lib', root: 'relative', primary: false, access: 'read-only', visibility: 'public' }], /list of \{id, root, primary, access, visibility\}/],
@@ -278,7 +281,7 @@ test('preflight shows the registry, capabilities say what each path supports, an
     const caps = JSON.parse(execFileSync('node', [STATE, 'capabilities'], { cwd: p.app, encoding: 'utf8', env }))
     assert.deepEqual(caps, CAPABILITIES)
     assert.equal(caps.runner.multiRepo, false)
-    assert.equal(caps.plugin.multiRepo.writeOtherRepositories, false)
+    assert.equal(caps.plugin.multiRepo.writeOtherRepositories, true)
 
     let err = ''
     const code = await runnerMain(['run', 'Use the library', '--harness', 'codex'], { cwd: p.app, out: () => {}, err: s => { err += s }, adapters: { codex: {} } })
@@ -323,7 +326,7 @@ test('a plan that changes a read-only repository stops before anything is built,
   const full = await runLoop(baseArgs({ repos }), happy({ planner: plan({ tasks: upstream }), builder: never('builder'), tester: never('tester') }))
   assert.equal(full.result.terminationReason, 'read_only_repository')
   assert.match(full.result.detail, /The plan changes "textkit", which this run may only read: T1 \(add slugify\)\./)
-  assert.match(full.result.nextSteps.join(' '), /Make that change yourself, or in a run started in that repository/)
+  assert.match(full.result.nextSteps.join(' '), /Give it "access": "read-write" in \.claude\/areteloop\.local\.json and rerun, make that change yourself first, or narrow the requirement/)
   assert.deepEqual(full.roles, ['definer', 'planner'])
   assert.match(full.calls[1].prompt, /plan that task in that repository anyway/)
 

@@ -447,13 +447,21 @@ A review of the change found three more ways to the same place, all closed the s
 
 ## Other repositories are registered, and read-only first
 
-**Choice.** A run reads repositories other than its own only when they are listed in `multiRepo`, with an id, a path, an access mode and a visibility. Each one is identified by its real path and real git common directory. Write access to another repository counts only from `.claude/areteloop.local.json`, a file git must not track, and is refused in this version. A run records its repositories, and a resume keeps them.
+**Choice.** A run reads repositories other than its own only when they are listed in `multiRepo`, with an id, a path, an access mode and a visibility. Each one is identified by its real path and real git common directory. Write access to another repository counts only from `.claude/areteloop.local.json`, a file git must not track. A run records its repositories, and a resume keeps them.
 
 **Why.** A library and the application that uses it are often separate repositories, and agents planning the application need to read the library. Reading is safe to offer first; changing several repositories needs per-repository branches, checks and a gate (`docs/MULTIREPO.md`). A file committed in a repository must not be able to give a run write access to its neighbors, so that grant comes only from this machine's own file. The same repository reached twice (a symbolic link, a linked worktree) would make every later rule ambiguous, so it is refused instead of merged.
 
 A plan that changes a read-only repository stops the run before anything is built. In a real run asking for a new function in a read-only library, the definer asked the user instead; either way the user decides, and no agent reimplements the library's part inside the application.
 
 **Rejected.** Discovering sibling repositories, or treating Claude Code's additional directories as the list: access to a directory is not permission to change it. Treating a monorepo's packages as repositories: identity is the git boundary, and monorepos keep working exactly as before. Re-reading the configuration on resume: a run would silently change meaning under the user.
+
+## Writable repositories: one branch each, one builder at a time, `git -C`
+
+**Choice.** Each writable repository gets its own `areteloop/<run id>` branch, made after every repository is checked, and removed again if a later one fails. Builders work one repository at a time, a repository others use first, by absolute path and `git -C <repo>`. A check of another repository is written as `cd <repo> && <command>`. The tester reports each writable repository's HEAD; the hook checks it against git, and the gate requires every changed repository to be tested at its current HEAD by a required check that runs in it. After each builder, the hook refuses its report when another writable repository changed.
+
+**Why.** A subagent's `cd` does not carry over between commands, the hook only ever sees the session's directory, and Claude Code asks before `cd <repo> && git ...` (a headless run refuses it), so `git -C` and absolute paths are the only way an agent works in another repository unattended (`docs/RESEARCH.md`). The guard already resolves every place a git command may run in, so allowing `git -C` for commits in a writable repository costs no precision. One builder per repository keeps each agent call's target explicit and lets the hook check exactly that repository's HEAD and every other one's. Writing the repository into the check's command keeps check identity, carried checks and slow-check matching unchanged: the commands differ.
+
+**Rejected.** A `repo` field on checks, run by the tester from that directory: every place that matches checks by command would need to know it, and the guard and the hook still could not see where it ran. Worktree lanes across repositories: worktrees belong to one repository, and a lane's merge step has no equivalent across them. Running the simplifier on several repositories at once: until it has per-repository screens, it is skipped and the result says so. An exclusive lock file per repository: the marker of a running run already refuses a second run, and a stopped run should not need a release step.
 
 ## Untrusted content
 

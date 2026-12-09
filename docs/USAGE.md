@@ -315,14 +315,13 @@ Claude Code's own model settings also apply, for example `ANTHROPIC_DEFAULT_OPUS
 
 ## Other repositories
 
-A run can read other git repositories you register, for example a library your application uses.
-This is new and partial: in this version only the repository you start the run in is changed.
-Other repositories are read-only. Changing several repositories in one run, checks that span them and a gate over all of them are planned (`docs/MULTIREPO.md`).
+A run can read and change other git repositories you register, for example a library your application uses and the application itself.
+This is new: the run's checks must name the repository they run in, and the simplifier does not run when another repository is writable (`docs/MULTIREPO.md` lists what is still planned).
 
 A monorepo needs none of this: it is one git repository, however many packages it has.
 
-Register repositories in `<repo>/.claude/areteloop.json` (shared with the project) or in `<repo>/.claude/areteloop.local.json` (paths on this machine).
-The repository the run starts in must be in the list, with `"path": "."`.
+Register repositories in `<repo>/.claude/areteloop.json` (shared with the project) or in `<repo>/.claude/areteloop.local.json` (paths and write access on this machine; areteloop keeps it out of git).
+The repository the run starts in, the primary, must be in the list, with `"path": "."`.
 
 ```json
 {
@@ -330,31 +329,45 @@ The repository the run starts in must be in the list, with `"path": "."`.
     "primary": "app",
     "repositories": [
       { "id": "app", "path": ".", "visibility": "private" },
-      { "id": "runtime", "path": "../runtime", "access": "read-only", "visibility": "public" }
+      { "id": "runtime", "path": "../runtime", "access": "read-write", "visibility": "public" },
+      { "id": "docs", "path": "../docs", "access": "read-only", "visibility": "internal" }
     ],
     "dependencies": [{ "consumer": "app", "provider": "runtime" }]
   }
 }
 ```
 
-- `id`: lowercase letters, digits and hyphens. `path`: relative to the repository the run starts in, or absolute; `~` is your home directory. It must be a repository's top directory.
-- `access`: `read-only` (the default) or `read-write`. Write access to a repository other than the primary counts only from the local file, never from a file the repository shares; in this version it is refused either way.
-- `visibility`: `public`, `private`, `internal` or `unknown` (the default, treated like public). It is what you declare, not something areteloop checks with the host. When the primary is public and another repository is private, every agent is told not to copy the private repository's content into the primary's files or commit messages.
-- `dependencies`: which repository uses which. Cycles are refused.
-- `/areteloop:run` and the other commands stay the same. Each run records the repositories and where each one stood when it started. A resumed run keeps the repositories it recorded and refuses to continue if one of them is gone or is no longer the same repository.
+- `id`: lowercase letters, digits and hyphens. `path`: relative to the primary, or absolute; `~` is your home directory. It must be a repository's top directory.
+- `access`: `read-only` (the default) or `read-write`. Write access to a repository other than the primary counts only from `.claude/areteloop.local.json`, never from a file the repository shares: a repository you clone cannot give itself write access to its neighbors. From the shared file it stays read-only, with a warning.
+- `visibility`: `public`, `private`, `internal` or `unknown` (the default, treated like public). It is what you declare, not something areteloop checks with the host. When a writable repository is public and another one is private, every agent is told not to copy the private repository's content into the public one's files or commit messages. This is an instruction, not a check.
+- `dependencies`: which repository uses which. Cycles are refused. A repository others use is built first.
+- `/areteloop:run` and the other commands stay the same.
 
 areteloop refuses a registry it cannot use before it changes anything: a path that does not exist or is not a repository's top directory, the same repository twice (through a symbolic link or a second path), a linked worktree, one repository inside another, a dependency on an unknown repository, and a repository areteloop does not run in as `primary`.
-In a run with registered repositories, every planned task names the repository it changes.
-A plan that changes a read-only repository stops before anything is built, with the reason `read_only_repository` and the tasks concerned; make that change yourself, or in a run started in that repository, then run again.
-The definer may also ask first, when the requirement itself asks for such a change.
-`/areteloop:status` lists the repositories and says when a read-only one has new commits since the run started.
-`node <plugin>/scripts/state.mjs capabilities` prints what each way of running areteloop supports. Runs with several repositories do not support `--mode pr`, and the standalone runner refuses `multiRepo` for now.
 
-Agents read the other repositories by absolute path and with read-only git commands such as `git -C ../runtime log`.
-Claude Code itself may limit reading outside the session's directory: add the repositories with `/add-dir`, `--add-dir`, or `permissions.additionalDirectories` in your settings, or allow `Read` for them.
+### What a run does in each repository
+
+- **Branches.** Every writable repository gets its own `areteloop/<run id>` branch, made only after all of them are ready: no uncommitted changes, on a branch, and not part of another run that is still running. If a branch cannot be made in one of them, the ones already made are removed again. A read-only repository gets no branch.
+- **Marker.** A writable repository holds one file, `.git/areteloop/participant.json`, naming the run. The requirement and the evidence stay in the primary's `.git/areteloop/`. A stopped or finished run holds no repository.
+- **Builders.** Each planned task names its repository. One builder works in one repository at a time, a repository others use first, with no parallel worktrees. It edits files by absolute path, commits with `git -C <path> commit`, and runs that repository's commands as `cd <path> && <command>`. Claude Code does not run `cd <path> && git ...` unattended, because the target's git hooks and configuration could run; `git -C` is the way areteloop uses instead.
+- **Checks.** A check of another repository is written as `cd <path> && <command>`. Every repository a task changes needs a required check that runs there; a plan without one goes back to the planner once and then stops with `no_verification_command`.
+- **Gate.** The tester reports each writable repository's HEAD, and the plugin hook checks it against git. The gate stays closed until every changed repository was tested at its current HEAD by a required check that runs there, on top of every condition a single-repository run has.
+- **Fixes.** A failing check's fix goes to the repository the check runs in; a review finding or a fix the judge requires names its repository. Anything else goes to the primary's builder, which reports a blocker instead of reaching into another repository.
+- **End.** The run ends with local commits on each repository's run branch. The final report and `/areteloop:status` list them; merge them yourself, a repository others use first. `--mode pr` is refused.
+- **Resume.** Resume switches every writable repository back to its run branch, if it has no uncommitted changes, and refuses when a repository is gone, is no longer the same repository, lost its run branch, or belongs to another running run.
+- **Plans.** A plan that changes a read-only repository stops before anything is built, with the reason `read_only_repository`; make that repository writable in `.claude/areteloop.local.json`, change it yourself, or narrow the requirement, then run again.
+
+`/areteloop:status` lists the repositories: each writable one's run branch and commits, and whether a read-only one has new commits since the run started.
+`node <plugin>/scripts/state.mjs capabilities` prints what each way of running areteloop supports; the standalone runner refuses `multiRepo` for now.
+
+### Permissions
+
+Claude Code itself limits working outside the session's directory: add the other repositories with `/add-dir`, `--add-dir`, or `permissions.additionalDirectories` in your settings.
+Agents run `git -C <path> ...` in them, so allow those commands in your permission rules, or approve them as they come.
+Adding a directory gives Claude Code access, not areteloop permission to change it.
+The guard refuses any git command that changes a repository the run may not change, commits in a writable repository on anything but its run branch, and builders' Edit or Write outside the writable repositories.
 No agent may write `areteloop.json` or `areteloop.local.json`: the configuration that grants access is yours alone.
-Adding a directory there gives Claude Code access, not areteloop permission to change it: the guard refuses any git command that changes a repository other than the run's, and builders' Edit or Write outside it.
-That covers the commands the guard can read. A script or a test run by an agent can still write anywhere you can, as described in Permissions.
+That covers the commands the guard can read. A script or a test run by an agent can still write anywhere you can, as described in Permissions; after each builder, the plugin hook also refuses its report when a writable repository other than its own has new commits or uncommitted changes.
 
 ## Headless use
 

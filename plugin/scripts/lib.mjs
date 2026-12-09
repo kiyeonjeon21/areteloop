@@ -368,7 +368,6 @@ export function resolveRegistry(root, multiRepo) {
       warnings.push(`repository "${r.id}": read-write access counts only from ${LOCAL_CONFIG}, not from a file the repository shares; it stays read-only`)
       r.access = 'read-only'
     }
-    if (r.access === 'read-write') errors.push(`repository "${r.id}": changing repositories other than the primary is not supported yet; register it as read-only`)
   }
   const ids = new Set(repos.map(r => r.id))
   const dependencies = []

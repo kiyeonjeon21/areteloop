@@ -303,7 +303,7 @@ export function decide(input) {
     if (touchesState(path)) return deny('areteloop run state is written only by the plugin')
     if (touchesConfig(path)) return deny('areteloop configuration is written only by the user')
     if (/(^|\/)\.git(\/|$)/.test(path)) return deny('areteloop agents do not edit files inside .git')
-    if (path && outsideRepository(path, cwd)) return deny(`areteloop ${role} edits only files inside the repository it works in; put anything else in the run's scratch directory`)
+    if (path && outsideRepository(path, cwd, writableRoots({ cwd, run: undefined }))) return deny(`areteloop ${role} edits only files inside the repositories this run may change; put anything else in the run's scratch directory`)
     return null
   }
   if (tool !== 'Bash') return null
@@ -454,7 +454,6 @@ function checkGit(args, ctx) {
   }
   const has = (...flags) => rest.some(x => flags.includes(x))
   const shortFlag = letter => rest.some(x => new RegExp(`^-[a-zA-Z]*${letter}[a-zA-Z]*$`).test(x))
-  const redirected = globals.some(g => ['-C', '--git-dir', '--work-tree'].includes(g))
 
   // Destructive or out-of-scope for every role.
   // Listing tags reads; every other form of git tag creates, moves or deletes one.
@@ -493,7 +492,8 @@ function checkGit(args, ctx) {
   }
   if (sub === 'commit' && (has('--no-verify') || shortFlag('n'))) return 'skipping git hooks is not allowed'
   if (sub === 'commit' && has('--amend')) {
-    const why = amendBlocker(rest, ctx)
+    const targets = repoTargets(dirs, ctx)
+    const why = targets.length === 1 ? amendBlocker(rest, ctx, targets[0]) : 'amending a commit with a git -C that may name several places is not allowed'
     if (why) return why
   }
   if (rest.includes('--no-verify')) return 'skipping git hooks is not allowed'
@@ -515,10 +515,12 @@ function checkGit(args, ctx) {
   }
 
   if (['commit', 'merge', 'revert', 'cherry-pick', 'am', 'apply', 'pull'].includes(sub)) {
-    if (redirected) return `git ${sub} with -C, --git-dir or --work-tree is not allowed`
+    // git -C is how an agent commits in another repository of the run (Claude Code does not run
+    // `cd <repo> && git commit` unattended); targetBlocker has checked every place it may name.
+    if (globals.some(g => ['--git-dir', '--work-tree'].includes(g))) return `git ${sub} with --git-dir or --work-tree is not allowed`
     if (sub === 'pull') return 'git pull is not allowed'
     if (sub === 'commit') {
-      const why = coAuthorBlocker(rest, ctx)
+      const why = coAuthorBlocker(rest, ctx, repoTargets(dirs, ctx)[0])
       if (why) return why
     }
     for (const dir of repoTargets(dirs, ctx)) {
@@ -589,26 +591,57 @@ function targetBlocker(globals, cdirs, ctx) {
   if (targets.length === 1 && targets[0] === ctx.cwd) return ''
   const own = mainRoot(ctx.cwd)
   if (!own) return ''
+  const roots = writableRoots(ctx)
   for (const t of targets) {
     if (t === null) return 'git -C with a path from a variable is not allowed for commands that change something'
     // A place in no repository at all is harmless: git refuses to run there. Collecting every
     // directory in any order produces such places (`cd web && ... && cd ..` also yields the
     // directory above the repository), and refusing them would refuse ordinary commands.
     const there = mainRoot(existingAncestor(t))
-    if (there && there !== own) return `this git command would change a repository other than the one this run works in (${own})`
+    if (there && !roots.includes(realOf(there))) {
+      return roots.length > 1
+        ? `this git command would change a repository this run may not change; it may change only ${roots.join(', ')}`
+        : `this git command would change a repository other than the one this run works in (${own})`
+    }
   }
   return ''
+}
+
+// The repositories (real paths) git commands and edits may change: the run's own and, in a run with
+// several repositories, each writable one that has its run branch.
+function writableRoots(ctx) {
+  const own = mainRoot(ctx.cwd)
+  const roots = own ? [realOf(own)] : []
+  for (const r of participantsOf(activeRun(ctx.cwd, ctx))) roots.push(r.root)
+  return roots
+}
+
+function participantsOf(run) {
+  return ((run && run.repos) || []).filter(r => !r.primary && r.access === 'read-write' && typeof r.runBranch === 'string' && typeof r.root === 'string')
+}
+
+// The writable repository of the run that a directory belongs to, if it is not the run's own.
+function participantAt(dir, ctx) {
+  const there = mainRoot(existingAncestor(dir))
+  if (!there) return null
+  const real = realOf(there)
+  return participantsOf(activeRun(ctx.cwd, ctx)).find(r => r.root === real) || null
+}
+
+function realOf(p) {
+  try { return realpathSync(p) } catch { return p }
 }
 
 // The places in the run's repository where a git command may run, for the branch check: the
 // nearest existing directory of each (a directory the same command creates does not exist yet).
 function repoTargets(cdirs, ctx) {
-  const own = mainRoot(ctx.cwd)
+  const roots = mainRoot(ctx.cwd) ? writableRoots(ctx) : null
   const out = []
   for (const t of gitTargets(cdirs, ctx)) {
     if (t === null) continue
     const d = existingAncestor(t)
-    if (own && mainRoot(d) !== own) continue
+    const there = mainRoot(d)
+    if (roots && !(there && roots.includes(realOf(there)))) continue
     if (!out.includes(d)) out.push(d)
   }
   return out.length ? out : [ctx.cwd]
@@ -621,16 +654,13 @@ function existingAncestor(p) {
 }
 
 // True when a file path resolves, after symbolic links, outside the repository the agent works in.
-function outsideRepository(path, cwd) {
-  const root = mainRoot(cwd)
-  if (!root) return false
+function outsideRepository(path, cwd, roots) {
+  if (!mainRoot(cwd)) return false
   const full = resolvePath(cwd, path)
   const base = existingAncestor(full)
   let real
   try { real = join(realpathSync(base), full.slice(base.length)) } catch { return true }
-  let realRoot
-  try { realRoot = realpathSync(root) } catch { return true }
-  return !(real === realRoot || real.startsWith(realRoot + '/'))
+  return !roots.some(r => real === r || real.startsWith(r + '/'))
 }
 
 // A pattern counts only after -l or --list; anything else may name a tag to create.
@@ -675,7 +705,7 @@ export const AI_TRAILER = /^[ \t]*(Co-Authored-By:[^\n]*(@anthropic\.com\b|\bCla
 // Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
 // prompts alone did not stop it in real runs. The raw command is checked because the lexer
 // skips heredoc bodies, and a message file given with -F is read.
-function coAuthorBlocker(rest, ctx) {
+function coAuthorBlocker(rest, ctx, dir = ctx.cwd) {
   const texts = [ctx.command]
   for (let k = 0; k < rest.length; k++) {
     const x = rest[k]
@@ -688,7 +718,7 @@ function coAuthorBlocker(rest, ctx) {
     else if (x.startsWith('--file=')) file = x.slice(7)
     else if (/^-F./.test(x)) file = x.slice(2)
     if (file && file !== '-') {
-      const p = resolvePath(ctx.cwd, file)
+      const p = resolvePath(dir, file)
       if (existsSync(p) && statSync(p).isFile() && statSync(p).size < 1024 * 1024) texts.push(readFileSync(p, 'utf8'))
     }
   }
@@ -701,11 +731,10 @@ function coAuthorBlocker(rest, ctx) {
 // Amending is refused, except to remove an attribution line from the run's newest commit (#76): the
 // commit on HEAD has one, nothing is staged (so only the message changes), it is on the run branch,
 // no remote branch contains it, and the new message has none.
-function amendBlocker(rest, ctx) {
+function amendBlocker(rest, ctx, cwd = ctx.cwd) {
   const refuse = 'amending commits is not allowed, except to remove an agent attribution line from the newest, unpushed commit on the run branch with nothing staged'
   if (ctx.readOnly) return refuse
-  const cwd = ctx.cwd
-  const run = activeRun(cwd, ctx)
+  const run = activeRun(ctx.cwd, ctx)
   const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], cwd, { allowFail: true })
   if (!run || !branch || (branch !== run.repo.runBranch && !WORKTREE_BRANCH.test(branch))) return refuse
   const message = git(['log', '-1', '--format=%B'], cwd, { allowFail: true }) || ''
@@ -714,14 +743,17 @@ function amendBlocker(rest, ctx) {
   if ((git(['branch', '-r', '--contains', 'HEAD'], cwd, { allowFail: true }) || '').trim()) return refuse
   if (rest.includes('--no-edit') || !rest.some(x => x === '-m' || x === '--message' || x.startsWith('--message=') || /^-m./.test(x) || x === '-F' || x === '--file' || x.startsWith('--file=') || /^-F./.test(x))) return refuse
   if (rest.some(x => x === '-a' || x === '--all' || /^-[a-zA-Z]*a/.test(x) && !x.startsWith('--'))) return refuse
-  return coAuthorBlocker(rest, ctx)
+  return coAuthorBlocker(rest, ctx, cwd)
 }
 
 // Commits never land on the user's base or default branch.
 function commitBlocker(cwd, ctx) {
   const branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], cwd, { allowFail: true })
   if (!branch) return 'HEAD is detached'
-  const run = activeRun(cwd, ctx)
+  const run = activeRun(ctx.cwd, ctx)
+  // In another repository of the run, only that repository's run branch: no worktree lanes there.
+  const part = participantAt(cwd, ctx)
+  if (part) return branch === part.runBranch ? '' : `commits in repository "${part.id}" go only on its run branch ${part.runBranch}, not on ${branch}`
   if (run && run.repo.runBranch === branch) return ''
   if (WORKTREE_BRANCH.test(branch)) return ''
   const protectedBranches = new Set(PROTECTED_BRANCHES)

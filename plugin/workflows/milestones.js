@@ -92,6 +92,8 @@ const S = {
   roadmap: A.roadmap || null,
   results: [],
   head: REPO.headSha || REPO.baseSha,
+  // Each writable repository's HEAD other than the primary's, passed on from milestone to milestone.
+  heads: Object.fromEntries((A.repos || []).filter(r => !r.primary && r.access === 'read-write').map(r => [r.id, r.headSha || r.baseSha])),
   carriedChecks: Array.isArray(A.carriedChecks) ? A.carriedChecks.slice() : [],
   // The last passed milestone's last test pass (#73).
   priorTest: A.priorTest || null,
@@ -173,6 +175,7 @@ async function main() {
     S.passed.add(m.id)
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
+    for (const [id, h] of Object.entries(res.heads || {})) if (id in S.heads && SHA.test(String(h || ''))) S.heads[id] = h
     S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
     if (res.finalTest) S.priorTest = res.finalTest
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
@@ -210,6 +213,7 @@ async function main() {
 // check stops a workflow given other args.
 function reposProblems(a) {
   const REPO_ID = /^[a-z][a-z0-9-]{0,39}$/
+  const SHA_RE = /^[0-9a-f]{7,40}$/
   const p = []
   if (a.repos === undefined) return p
   if (!Array.isArray(a.repos) || !a.repos.length) return ['repos must be a non-empty list']
@@ -220,7 +224,14 @@ function reposProblems(a) {
   if (p.length) return p
   const primary = a.repos.filter(r => r.primary)
   if (primary.length !== 1 || !a.repo || primary[0].root !== a.repo.root) p.push('repos must have exactly one primary repository, the run\'s repository')
-  if (a.repos.some(r => !r.primary && r.access !== 'read-only')) p.push('repositories other than the primary are read-only in this version')
+  // Outside plan mode a writable repository has its own run branch, base and HEAD, like the primary.
+  for (const r of a.repos.filter(x => !x.primary && x.access === 'read-write')) {
+    if (a.mode === 'plan' && !r.runBranch) continue
+    if (typeof r.runBranch !== 'string' || !/^areteloop\/[A-Za-z0-9._-]+$/.test(r.runBranch) || typeof r.baseSha !== 'string' || !SHA_RE.test(r.baseSha) ||
+        typeof r.headSha !== 'string' || !SHA_RE.test(r.headSha) || typeof r.baseBranch !== 'string' || !r.baseBranch || /\s|\.\./.test(r.baseBranch)) {
+      p.push(`writable repository ${r.id} needs its runBranch, baseSha, baseBranch and headSha`)
+    }
+  }
   const ids = new Set(a.repos.map(r => r.id))
   if (ids.size !== a.repos.length) p.push('repository ids must be unique')
   if (a.dependencies !== undefined && (!Array.isArray(a.dependencies) || !a.dependencies.every(d => d && ids.has(d.consumer) && ids.has(d.provider)))) p.push('dependencies must name registered repositories')
@@ -228,18 +239,32 @@ function reposProblems(a) {
 }
 
 // The lines every prompt of a run with registered repositories adds after the repository root.
+// The registered repositories with each writable one at the HEAD the last milestone left it at.
+function reposNow() {
+  return A.repos.map(r => (r.id in S.heads ? Object.assign({}, r, { headSha: S.heads[r.id] }) : r))
+}
+
 function reposContext() {
   if (!A.repos) return []
   const primary = A.repos.find(r => r.primary)
-  const others = A.repos.filter(r => !r.primary)
+  const writable = A.repos.filter(r => !r.primary && r.access === 'read-write')
+  const readOnly = A.repos.filter(r => !r.primary && r.access !== 'read-write')
   const open = v => v === 'public' || v === 'unknown'
-  const lines = [`This run changes only repository "${primary.id}" (${primary.visibility}), at the root above.`]
-  if (others.length) {
-    lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them; checks run in the repository root above.')
-    for (const r of others) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
+  const lines = [writable.length
+    ? `This run changes repository "${primary.id}" (${primary.visibility}), at the root above, and the other writable repositories below, each on its own run branch.`
+    : `This run changes only repository "${primary.id}" (${primary.visibility}), at the root above.`]
+  if (writable.length) {
+    lines.push('Other writable repositories of this run:')
+    for (const r of writable) lines.push(`- ${r.id}: ${r.root} (${r.visibility})${r.runBranch ? `, run branch ${r.runBranch}, base ${r.baseSha}, current HEAD ${S.heads[r.id] || r.headSha}` : ''}`)
+    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` (never `cd <its path> && git ...`, which Claude Code does not run unattended), and run any other command as `cd <its path> && <command>`.')
+  }
+  if (readOnly.length) {
+    lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them.')
+    for (const r of readOnly) lines.push(`- ${r.id}: ${r.root} (${r.visibility})`)
   }
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
-  if (open(primary.visibility) && others.some(r => !open(r.visibility))) lines.push(`Repository "${primary.id}" is ${primary.visibility}: never copy the code, names, paths, plans or other content of the private repositories into its files or commit messages.`)
+  const exposed = [primary, ...writable].filter(r => open(r.visibility))
+  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages.`)
   return lines
 }
 
@@ -278,7 +303,7 @@ async function shipFinal(m, index, total) {
     limits: childLimits(),
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
-    ...(A.repos ? { repos: A.repos, dependencies: A.dependencies } : {}),
+    ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     milestone: { id: m.id, title: m.title, index, total, last: true },
     carriedChecks: S.carriedChecks,
     completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id) && x.id !== m.id).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
@@ -302,7 +327,7 @@ async function runMilestone(m, index, total) {
     limits: childLimits(),
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
-    ...(A.repos ? { repos: A.repos, dependencies: A.dependencies } : {}),
+    ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     // A last milestone with a checkpoint does not ship yet: a person looks first (#71).
     milestone: { id: m.id, title: m.title, index, total, last: index === total - 1 && !(m.checkpoint && m.checkpoint.needed) },
     carriedChecks: S.carriedChecks,
@@ -492,7 +517,7 @@ function nextSteps(status, reason) {
     invalid_roadmap: ['Rerun; if it repeats, make the specification more concrete.'],
     stopped_after_milestone: [`Review the commits on ${REPO.runBranch} so far. Run /areteloop:resume to build the remaining milestones, optionally with --until <milestone> to stop again.`],
     unknown_milestone: ['Run /areteloop:status to see the milestone ids, then run /areteloop:resume --until <one of them>.'],
-    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`],
+    quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
     budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],

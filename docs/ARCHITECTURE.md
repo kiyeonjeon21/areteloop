@@ -119,7 +119,7 @@ The workflow cannot write files, so its final report reaches disk the same way: 
 The main session therefore needs no command after the workflow ends. That matters because a skill's `allowed-tools` no longer apply in the later turn, so in the default permission mode such a command would ask for approval.
 
 A run with repositories registered in `multiRepo` also records `stateVersion: 2`, `repos` (each repository's id, real path, real git common directory, access, visibility, remote and HEAD at the start) and `dependencies`, all in the primary repository's state directory.
-Nothing is written into the other repositories.
+A writable repository other than the primary also records its `baseSha`, `baseBranch` and `runBranch`, and holds one file of its own, `<its git common dir>/areteloop/participant.json`, naming the run and the primary. Nothing else is written into the other repositories, and a read-only one gets nothing.
 A run without `stateVersion` is a single-repository run, read as before; a newer state version is refused.
 
 ## Git model
@@ -131,6 +131,7 @@ A run without `stateVersion` is a single-repository run, read as before; a newer
   A plan of three or more tasks with dependencies between tasks that share only documentation goes back to the planner once with those links; its second answer stands. Each milestone's record and the status show its plan as "tasks N, lanes M", M being the most tasks that could be built at once.
   When a run ends, and before a resume starts, `state.mjs` removes the worktrees and `worktree-*` branches this run's workflows left behind (named after the workflow run ids in its history, or recorded by its builders); any other worktree is left alone.
 - Nothing is pushed unless the mode is `pr`, the shipper does it, and the latest recorded judge verdict is PASS.
+- With writable repositories besides the primary, `prepare` checks each (no uncommitted changes, on a branch, not held by another running run), then creates `areteloop/<run id>` in the primary and in each of them, removing the ones it made if a later one fails. Resume and later phases switch each back to its run branch. Builders run one per repository, in dependency order, and there are no worktree lanes; the simplifier is skipped. Each repository's branch is merged by the user.
 
 ## Guard
 
@@ -147,18 +148,22 @@ A program or git subcommand that comes from a variable is denied.
 - Read-only roles (definer, planner, tester, reviewer, judge, shipper): no Edit or Write tools, only read git subcommands (`status`, `diff`, `log`, `show`, `rev-parse` and similar), `git clone` of this repository into the run's scratch directory, `git restore -- <file>` of files that are currently modified, named one by one, and `mv` of new untracked files into the scratch directory (to undo what a command they ran wrote), no output redirection into files, no file-changing utilities (`rm`, `mv`, `cp`, `tee`, `dd`, `touch`, `sed -i`, `find -delete` and others), and no dependency changes. The one exception is the run's scratch directory: redirection, and those utilities when every file they write or remove is inside it (for `cp`, `install` and `rsync`, the destination).
 - Every role: no `until`/`while` wait loop on `pgrep -f`, `pkill -f` or `ps | grep` with a plain pattern, which matches the waiting shell's own command line and never ends (`pgrep -x` and a `[p]attern` pass).
 - Builders, the simplifier, the judge, the definer, the planner and the scoper: no command that runs a slow check (planned `slow`, kind `e2e`, or measured at a minute or more) as written, even inside `time`, `env`, `sh -c`, a pipe or a list such as `...; echo $?`. A narrower run with other arguments is allowed. The tester runs those. A builder or the simplifier may run a slow check that any plan in the run labelled `build`, unless it works in a parallel worktree lane; a command that also runs a slow test suite is still refused.
-- Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `-C`, `--git-dir` or `--work-tree`.
-- Every git command that changes something stays in the run's repository.
+- Commits, merges and reverts only on the run branch or a `worktree-*` branch, never on the base or default branch, and never with `--git-dir` or `--work-tree`. With `git -C`, the branch is checked where it points; in a writable repository other than the primary, only on that repository's run branch.
+- Every git command that changes something stays in the run's repository, or in a writable repository registered for the run that has its run branch.
   The guard collects every directory the command may `cd`, `pushd` or `env -C` into, in any order and inside subshells, `sh -c` and `env -S` too, then applies each `git -C`.
-  No such place may be in another repository (a place in no repository is harmless: git refuses to run there), and a commit must be on an allowed branch in each place in the run's repository.
+  No such place may be in any other repository (a place in no repository is harmless: git refuses to run there), and a commit must be on an allowed branch in each place. The attribution and amend checks run in the repository `git -C` names.
   A `cd` it cannot resolve (from a variable, `cd -`, `popd`), `--git-dir`, `--work-tree`, or an assignment to `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` or `CDPATH` anywhere in the command is denied.
   Because it over-approximates, `cd ../other; cd -` style sequences can be refused even when they end in the right place.
 - Every role: no `git -c` with a setting that runs a program or points git elsewhere (`alias.*`, `core.hooksPath`, `core.worktree`, `include.*`, `credential.*` and similar), no `--config-env`, and no `-c` setting from a variable.
   Reading another repository (`git -C ../other log`) is allowed.
-- Builders and the simplifier edit with Edit or Write only inside the repository they work in, after resolving symbolic links.
+- Builders and the simplifier edit with Edit or Write only inside the run's repository and its writable repositories, after resolving symbolic links.
 - Publishing only by the shipper, in `pr` mode, when the latest recorded judge verdict is PASS and no builder or simplifier output was recorded after it. The push must be exactly `git push [-u] origin <run branch>`, and `gh pr create` must include `--draft`, may not target another repository, and must use the run branch as head.
 - If a command cannot be parsed, or the guard itself fails, it denies.
 
 The guard does not analyze code that a command runs: a test script or `node -e` snippet can still write files, in this repository or another.
 Shell redirections and file utilities used by builders are not limited to the repository either.
 Tool allowlists in the agent files are the primary control, the guard is the second, and the user's own permission rules stay in force.
+
+With writable repositories besides the primary, `hook.mjs` also checks answers against git after the fact.
+A builder names the repository it worked in (a schema constant); its HEAD and attribution are checked there, and its answer is refused when any other writable repository has a HEAD other than the one its last builder reported (or its base), or uncommitted changes.
+The tester reports each writable repository's HEAD; a value that is not the real HEAD, or a clean tree claimed while one of them has uncommitted changes, is refused.
