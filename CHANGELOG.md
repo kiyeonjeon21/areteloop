@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.11.0] - 2026-12-09
+
+### Features
+
+- Require a check that runs changed repositories together (M4) (#94)
+
+### Documentation
+
+- Record the 0.11.0 runs, and set version 0.11.0
+
 ## [0.10.0] - 2026-12-09
 
 ### Features
