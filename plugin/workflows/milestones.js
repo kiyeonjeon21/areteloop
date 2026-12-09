@@ -420,7 +420,7 @@ async function recordMilestone(m, res, stat) {
 }
 
 async function recordReport(result) {
-  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'nextSteps', 'summary', 'milestones', 'tokensSpent', 'milestoneStats']
+  const keys = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'unresolved', 'localIntegration', 'nextSteps', 'summary', 'milestones', 'tokensSpent', 'milestoneStats']
   const compact = {}
   for (const k of keys) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
@@ -480,6 +480,8 @@ function report(status, reason, detail) {
     shipped: status === 'shipped',
     gatePassed: !!(last && last.gatePassed === true && S.roadmap && S.roadmap.milestones.every(m => S.passed.has(m.id))),
     head: S.head,
+    // The last milestone's loop compares every repository with the run's base, so its list covers the roadmap.
+    localIntegration: last ? last.localIntegration : undefined,
     milestones,
     summary: {
       roadmap: S.roadmap ? S.roadmap.summary : '',
@@ -589,10 +591,12 @@ function mergeChecks(carried, checks) {
       const next = { name: c.name, command: c.command, kind: c.kind, required: true }
       for (const k of ['timeoutSeconds', 'durationSeconds']) if (Number.isInteger(c[k])) next[k] = c[k]
       if (c.slow === true) next.slow = true
+      if (Array.isArray(c.covers) && c.covers.length) next.covers = c.covers.slice()
       out.push(next)
       continue
     }
     if (Number.isInteger(c.durationSeconds) && !(prev.durationSeconds >= c.durationSeconds)) prev.durationSeconds = c.durationSeconds
+    if (Array.isArray(c.covers) && c.covers.length) prev.covers = [...new Set((prev.covers || []).concat(c.covers))]
   }
   return out
 }

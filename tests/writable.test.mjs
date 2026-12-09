@@ -3,9 +3,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { prepare, parseUserArgs, stop, status, statusData } from '../plugin/scripts/state.mjs'
 import { decide, screenOutput } from '../plugin/scripts/hook.mjs'
 import { runLoop, runRoadmap, baseArgs, happy, plan, task, spec, testOut, check, built, verdict, sha, BASE, finding, reviewOut } from './harness.mjs'
@@ -236,6 +236,51 @@ test('a builder\'s report is checked in its own repository, and refused when ano
   } finally { t.cleanup() }
 })
 
+test('a commit that adds a path to another repository of the run is refused, wherever the builder worked', () => {
+  const t = trio()
+  try {
+    // A path the library already had before the run is the user's, not the run's.
+    commit(t.lib, 'deps.toml', `docs = { path = "${relative(t.lib, t.docs)}" }\n`)
+    const args = prepare({ phase: 'all', requirement: 'Use the library' }, t.app)
+    const stamp = { runId: args.runId, phase: 'build', iteration: 1 }
+    const report = (repo, head) => ({ run: stamp, status: 'done', completedTaskIds: ['T1'], headSha: head, commits: [head], filesChanged: [], branch: '', worktreePath: '', notes: '', blockers: [], repo })
+    const rel = relative(t.app, t.lib)
+    const libReal = realpathSync(t.lib)
+
+    // A local file: dependency in a manifest, relative to the manifest's directory.
+    mkdirSync(join(t.app, 'pkg'))
+    let head = commit(t.app, 'pkg/package.json', `{ "dependencies": { "lib": "file:../${rel}" } }\n`)
+    assert.match(reason(output('builder', report('app', head), t.app)), new RegExp(`commits in repository "app" add a path to another repository of the run.*\n- pkg/package\\.json: .*points to repository lib`, 's'))
+    // Removed again in a new commit: the run's net change no longer has it.
+    sh(t.app, 'git', ['rm', '-q', 'pkg/package.json'])
+    sh(t.app, 'git', ['commit', '-qm', 'drop it'])
+    head = sh(t.app, 'git', ['rev-parse', 'HEAD'])
+    assert.equal(output('builder', report('app', head), t.app), null)
+
+    // Documentation may mention a sibling checkout by relative path, but not by absolute path; and
+    // a read-only repository counts as much as a writable one.
+    head = commit(t.app, 'README.md', `Clone the library next to this one, at ${rel} (see its README).\n`)
+    assert.equal(output('builder', report('app', head), t.app), null)
+    head = commit(t.app, 'NOTES.md', `Built against ${libReal}/src.\n`)
+    assert.match(reason(output('builder', report('app', head), t.app)), /NOTES\.md: .*points to repository lib/)
+    sh(t.app, 'git', ['rm', '-q', 'NOTES.md'])
+    sh(t.app, 'git', ['commit', '-qm', 'drop notes'])
+    head = commit(t.app, 'go.mod', `replace example.com/docs => ${relative(t.app, t.docs)}\n`)
+    assert.match(reason(output('builder', report('app', head), t.app)), /go\.mod: .*points to repository docs/)
+    sh(t.app, 'git', ['rm', '-q', 'go.mod'])
+    sh(t.app, 'git', ['commit', '-qm', 'drop go.mod'])
+
+    // In the library, a path back to the application is refused too; a similar name is not a path to it.
+    writeFileSync(join(t.app, '.git', 'areteloop', 'runs', args.runId, 'events.jsonl'), JSON.stringify({ role: 'builder', output: { repo: 'app', headSha: sh(t.app, 'git', ['rev-parse', 'HEAD']) } }) + '\n')
+    const libHead = commit(t.lib, 'Cargo.toml', `[dependencies]\napp = { path = "${relative(t.lib, t.app)}" }\n`)
+    assert.match(reason(output('builder', report('lib', libHead), t.app)), /commits in repository "lib" .*\n- Cargo\.toml: .*points to repository app/s)
+    sh(t.lib, 'git', ['rm', '-q', 'Cargo.toml'])
+    sh(t.lib, 'git', ['commit', '-qm', 'drop'])
+    const fine = commit(t.lib, 'x.js', `const p = '${realpathSync(t.app)}x/other'\nimport a from './a.js'\n`)
+    assert.equal(output('builder', report('lib', fine), t.app), null)
+  } finally { t.cleanup() }
+})
+
 test('a test report names each writable repository\'s real HEAD and its real state', () => {
   const t = trio()
   try {
@@ -264,7 +309,7 @@ const twoRepoPlan = (over = {}) => plan({
   tasks: [{ ...task('T1', ['src/slug.js']), repo: 'lib' }, { ...task('T2', ['src/main.js'], ['T1']), repo: 'app' }],
   checks: [
     { name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true },
-    { name: 'test', command: 'npm test', kind: 'test', required: true },
+    { name: 'test', command: 'npm test', kind: 'test', required: true, covers: ['app', 'lib'] },
   ],
   ...over,
 })
@@ -341,6 +386,14 @@ test('a roadmap passes each writable repository\'s HEAD on to the next milestone
   const m2 = r.workflows.find(w => w.args.milestone.id === 'M2')
   assert.equal(m2.args.repos.find(x => x.id === 'lib').headSha, sha(11))
   assert.equal(m2.args.repo.headSha, sha(21))
+  assert.deepEqual(m2.args.carriedChecks.find(c => c.name === 'test').covers, ['app', 'lib'], 'the integration check keeps what it covers')
+  assert.equal(r.result.localIntegration, undefined, 'no dependency was declared')
+  n = 0
+  const dep = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md', repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), requirement: undefined, auto: true }, happy({
+    roadmapper: roadmap, planner: twoRepoPlan(), builder: ({ opts }) => (opts.schema.properties.repo.const === 'lib' ? libBuilt(sha(10 + ++n)) : appBuilt(sha(20 + n))),
+    tester: () => tested(sha(10 + n)),
+  }))
+  assert.match(dep.result.localIntegration.join('\n'), /^app was verified only against lib's unmerged run branch/)
   assert.match(r.result.nextSteps[0], /Every milestone passed\. Review the commits on each repository's run branch and merge them yourself: app \(\/tmp\/repo\) areteloop\/20261129-120000-ab12; lib \(\/work\/lib\) areteloop\/20261129-120000-ab12\. Runs with several repositories do not open pull requests\./)
 })
 
@@ -407,6 +460,88 @@ test('a broken check reported by another repository\'s builder goes to the plann
   assert.deepEqual([r.result.head, r.result.heads], [sha(4), { lib: sha(3) }])
 })
 
+test('repositories that change together need a check that runs them together, in the one that uses the other', async () => {
+  const deps = { repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }
+  const separate = twoRepoPlan({ checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true }, { name: 'test', command: 'npm test', kind: 'test', required: true }] })
+  const together = { checks: twoRepoPlan().checks, notes: 'the app tests use the local library' }
+  let revisionSchema = null
+  const fixed = await runLoop(baseArgs(deps), happy({ planner: ({ opts }) => (opts.label === 'revise checks' ? ((revisionSchema = opts.schema), together) : separate), builder: byRepo, tester: tested(sha(3)) }))
+  assert.equal(fixed.result.terminationReason, 'quality_gate_passed', fixed.result.detail)
+  const revise = fixed.calls.find(c => c.label === 'revise checks')
+  assert.match(revise.prompt, /Repositories that change together need a required check that runs them together: app uses lib and both change, but no required check covers both and runs in app\. Such a check lists in "covers"/)
+  assert.ok(revisionSchema.properties.checks.items.properties.covers, 'a revision may set covers')
+
+  const never = await runLoop(baseArgs(deps), happy({ planner: [separate, { checks: separate.checks, notes: '' }], builder: byRepo, tester: tested(sha(3)) }))
+  assert.equal(never.result.terminationReason, 'no_verification_command')
+  assert.match(never.result.detail, /No required check proves the changed repositories work together, even after a revision: app uses lib and both change/)
+  assert.ok(!never.calls.some(c => c.role === 'builder'))
+
+  // Covering both is not enough: it must run in the repository that uses the other.
+  const wrongPlace = twoRepoPlan({ checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true, covers: ['lib', 'app'] }, { name: 'test', command: 'npm test', kind: 'test', required: true }] })
+  const r = await runLoop(baseArgs(deps), happy({ planner: [wrongPlace, { checks: wrongPlace.checks, notes: '' }], builder: byRepo }))
+  assert.equal(r.result.terminationReason, 'no_verification_command')
+  // Without a declared dependency, any required check that covers both will do; one that runs in
+  // neither of the repositories it names does not.
+  const nowhere = twoRepoPlan({ checks: [...separate.checks, { name: 'e2e', command: 'cd /work/docs && npm test', kind: 'test', required: true, covers: ['app', 'lib'] }] })
+  const r2 = await runLoop(baseArgs({ repos: REPOS }), happy({ planner: [nowhere, { checks: nowhere.checks, notes: '' }], builder: byRepo }))
+  assert.match(r2.result.detail, /check e2e covers app, lib but runs in none of them; app, lib change, but no required check covers two of them together/)
+  const anyOrder = twoRepoPlan({ checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true, covers: ['lib', 'app'] }, { name: 'test', command: 'npm test', kind: 'test', required: true }] })
+  const r3 = await runLoop(baseArgs({ repos: REPOS }), happy({ planner: anyOrder, builder: byRepo, tester: tested(sha(3)) }))
+  assert.equal(r3.result.terminationReason, 'quality_gate_passed', r3.result.detail)
+  // A plan that changes one repository needs no integration check.
+  const libOnly = twoRepoPlan({ tasks: [{ ...task('T1', ['src/slug.js']), repo: 'lib' }], checks: separate.checks })
+  const one = await runLoop(baseArgs(deps), happy({ planner: libOnly, builder: libBuilt(sha(3)), tester: tested(sha(3)) }))
+  assert.equal(one.result.terminationReason, 'quality_gate_passed', one.result.detail)
+  assert.ok(!one.calls.some(c => c.label === 'revise checks'))
+})
+
+test('every repository\'s own checks pass while the integration check fails: the gate stays closed and each repository\'s builder gets the fix', async () => {
+  const deps = { repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }
+  const broken = testOut([check('lib tests'), check('test', 'failed', [{ id: 'title --slug', message: 'slugify is not a function' }])], { heads: { lib: sha(3) } })
+  const r = await runLoop(baseArgs(deps), happy({
+    planner: twoRepoPlan(), tester: [tested('b'.repeat(40)), broken, tested(sha(5))],
+    builder: [libBuilt(sha(3)), appBuilt(sha(4)), built(['F1.1-lib'], sha(5), { repo: 'lib' }), built(['F1.1-app'], sha(4), { repo: 'app', commits: [] })],
+  }))
+  assert.equal(r.result.terminationReason, 'quality_gate_passed', r.result.detail)
+  const fixes = r.calls.filter(c => c.role === 'builder').slice(2)
+  assert.deepEqual(fixes.map(c => c.label), ['build F1.1-lib in lib #2', 'build F1.1-app in app #2'])
+  assert.match(fixes[0].prompt, /This check runs app and lib together, and the builder of each gets this task in turn, a repository others use first\. Fix the cause only if it is in this repository\. If it is not, change nothing, report the task completed with no commits/)
+  assert.deepEqual(r.result.localIntegration, ['app was verified only against lib\'s unmerged run branch areteloop/20261129-120000-ab12: merge lib first, and publish it before app if app gets it as a released package.'])
+
+  // The same failure at the baseline is no excuse for an integration check: the gate stays closed.
+  const same = testOut([check('lib tests'), check('test', 'failed', [{ id: 'title --slug', message: 'not yet' }])], { heads: { lib: sha(3) } })
+  const stuck = await runLoop(baseArgs({ ...deps, limits: { maxIterations: 1 } }), happy({ planner: twoRepoPlan(), builder: byRepo, tester: [testOut([check('lib tests'), check('test', 'failed', [{ id: 'title --slug', message: 'not yet' }])], { heads: { lib: 'b'.repeat(40) } }), same] }))
+  assert.equal(stuck.result.terminationReason, 'max_iterations')
+  assert.ok(stuck.result.unresolved.includes('check test failed: title --slug'), stuck.result.unresolved.join('\n'))
+  assert.ok(!stuck.calls.some(c => c.role === 'shipper'))
+  // A check of one repository with the same failure at the baseline stays pre-existing, as before.
+  // (Naming only its own repository in covers does not make it an integration check.)
+  const ownPlan = twoRepoPlan({ checks: twoRepoPlan().checks.map(c => (c.name === 'lib tests' ? { ...c, covers: ['lib'] } : c)) })
+  const own = await runLoop(baseArgs({ ...deps, limits: { maxIterations: 1 } }), happy({ planner: ownPlan, builder: byRepo, tester: [testOut([check('lib tests', 'failed', [{ id: 'old', message: 'x' }]), check('test')], { heads: { lib: 'b'.repeat(40) } }), testOut([check('lib tests', 'failed', [{ id: 'old', message: 'x' }]), check('test')], { heads: { lib: sha(3) } })] }))
+  assert.equal(own.result.terminationReason, 'quality_gate_passed', own.result.detail)
+})
+
+test('an integration check counts only where it ran: an unchanged repository it covers must still be at that HEAD', async () => {
+  const appOnly = twoRepoPlan({ tasks: [{ ...task('T2', ['src/main.js']), repo: 'app' }] })
+  const r = await runLoop(baseArgs({ repos: REPOS, limits: { maxIterations: 1 } }), happy({ planner: appOnly, builder: appBuilt(sha(4)), tester: [tested('b'.repeat(40)), tested('c'.repeat(40))] }))
+  assert.equal(r.result.terminationReason, 'max_iterations')
+  assert.ok(r.result.unresolved.includes('integration check test ran with lib at cccccccc, but it is at bbbbbbbb'), r.result.unresolved.join('\n'))
+  assert.equal(r.result.localIntegration, undefined, 'the library did not change')
+
+  // A report without the integration check leaves it unproven.
+  const missing = await runLoop(baseArgs({ repos: REPOS, limits: { maxIterations: 1 } }), happy({ planner: appOnly, builder: appBuilt(sha(4)), tester: [tested('b'.repeat(40)), testOut([check('lib tests')], { heads: { lib: 'b'.repeat(40) } })] }))
+  assert.ok(missing.result.unresolved.includes('check test failed: not-run'), missing.result.unresolved.join('\n'))
+  assert.notEqual(missing.result.terminationReason, 'quality_gate_passed')
+})
+
+test('integration checks keep what they cover across milestones', async () => {
+  const integration = { name: 'test', command: 'npm test', kind: 'test', required: true, covers: ['app', 'lib'] }
+  const loop = await runLoop(baseArgs({ repos: REPOS, carriedChecks: [integration] }), happy({ planner: twoRepoPlan({ checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true }] }), builder: byRepo, tester: tested(sha(3)) }))
+  assert.equal(loop.result.terminationReason, 'quality_gate_passed', loop.result.detail)
+  assert.deepEqual(loop.result.requiredChecks.find(c => c.name === 'test').covers, ['app', 'lib'])
+  assert.ok(!loop.calls.some(c => c.label === 'revise checks'), 'the carried check covers both')
+})
+
 test('the gate refuses a changed repository that no required check runs in, however it came to change', async () => {
   // The plan changes only the application; a review fix then changes the library.
   const appOnly = twoRepoPlan({ tasks: [{ ...task('T2', ['src/main.js']), repo: 'app' }], checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }] })
@@ -416,6 +551,15 @@ test('the gate refuses a changed repository that no required check runs in, howe
   }))
   assert.ok(r.result.unresolved.includes('repository lib changed, but no required check runs in it'), r.result.unresolved.join('\n'))
   assert.notEqual(r.result.terminationReason, 'quality_gate_passed')
+
+  // The same with a check in the library: both now changed, and nothing ran them together.
+  const withLib = twoRepoPlan({ tasks: [{ ...task('T2', ['src/main.js']), repo: 'app' }], checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true }, { name: 'test', command: 'npm test', kind: 'test', required: true }] })
+  const r2 = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }], limits: { maxIterations: 2 } }), happy({
+    planner: withLib, builder: byRepo, reviewer: [reviewOut([finding('R1', { repo: 'lib' })]), reviewOut()],
+    tester: [tested('b'.repeat(40)), tested('b'.repeat(40)), tested(sha(3))],
+  }))
+  assert.ok(r2.result.unresolved.includes('app uses lib and both change, but no required check covers both and runs in app'), r2.result.unresolved.join('\n'))
+  assert.notEqual(r2.result.terminationReason, 'quality_gate_passed')
 })
 
 test('a milestone reuses the previous test pass as its baseline only when every writable repository is where it was tested', async () => {
