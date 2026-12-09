@@ -266,7 +266,7 @@ function reposContext() {
   }
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
   const exposed = [primary, ...writable].filter(r => open(r.visibility))
-  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages.`)
+  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages. areteloop refuses a commit there that names a private repository, and a reviewer reports such content as a blocking security finding.`)
   return lines
 }
 

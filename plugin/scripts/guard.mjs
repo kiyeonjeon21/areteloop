@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename, dirname, resolve as resolvePath } from 'node:path'
-import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside } from './lib.mjs'
+import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside, disclosureTerms, disclosedIn } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
 export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper', 'scoper']
@@ -248,7 +248,12 @@ function matchParen(s, open) {
 // Command resolution
 // ---------------------------------------------------------------------------
 
-const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', 'xargs', 'ionice', 'caffeinate'])
+const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', 'xargs', 'ionice', 'caffeinate', 'setsid', 'unbuffer', 'chronic', 'rlwrap'])
+// Options of wrappers that take the next word as their value (timeout -s KILL, xargs -a list).
+const VALUED_WRAPPER_OPTIONS = new Set(['-n', '-u', '-I', '-P', '-L', '-s', '-k', '--signal', '-E', '-d', '-a', '--arg-file', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--eof', '--process-slot-var', '--replace'])
+// Programs that run a command given as their arguments through a shell (watch 'git push'), or
+// once per input (parallel git push ::: origin): what they run is checked as a command line.
+const COMMAND_RUNNERS = new Set(['watch', 'parallel', 'flock'])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
 
 // Returns the effective program and its arguments, following wrappers. `env -C DIR` (GNU) runs the
@@ -258,6 +263,8 @@ export function resolve(words) {
   let w = words.slice()
   const chdirs = []
   let split = null
+  let xargs = false
+  let replace = ''
   for (let guard = 0; guard < 10 && w.length; guard++) {
     while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text)) w.shift()
     if (!w.length) break
@@ -276,13 +283,22 @@ export function resolve(words) {
         if (opt.startsWith('--split-string=')) { split = { text: opt.slice('--split-string='.length), dynamic: word.dynamic }; break }
         if (/^-[a-zA-Z]*S./.test(opt)) { split = { text: opt.slice(opt.indexOf('S') + 1), dynamic: word.dynamic }; break }
       }
-      if (['-n', '-u', '-I', '-P', '-L', '-s', '-k', '--signal', '-E', '-d'].includes(opt) && w.length) w.shift()
+      if (prog === 'xargs' && (opt === '-I' || opt === '--replace') && w.length) { replace = w[0].text; xargs = true }
+      else if (prog === 'xargs' && (/^-I./.test(opt) || opt.startsWith('--replace='))) { replace = opt.startsWith('-I') ? opt.slice(2) : opt.slice('--replace='.length); xargs = true }
+      else if (prog === 'xargs' && (opt === '-i' || opt === '--replace')) { replace = '{}'; xargs = true }
+      if (VALUED_WRAPPER_OPTIONS.has(opt) && w.length) w.shift()
     }
+    if (prog === 'xargs') xargs = true
     if (split) break
   }
   if (split) return { prog: 'env', progWord: split, args: w, chdirs, split }
   if (!w.length) return null
-  return { prog: basename(w[0].text), progWord: w[0], args: w.slice(1), chdirs }
+  let args = w.slice(1)
+  // xargs adds what it reads to the command, or puts it where the replace string is: words no one
+  // can read from the command line (`xargs -I{} git -C {} commit`, `... | xargs git -C`).
+  if (xargs && replace) args = args.map(a => (a.text.includes(replace) ? { text: a.text, dynamic: true } : a))
+  else if (xargs) args = [...args, { text: '', dynamic: true, input: true }]
+  return { prog: basename(w[0].text), progWord: w[0], args, chdirs }
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +342,88 @@ export function decide(input) {
   return why ? deny(`areteloop blocked this command: ${why}`) : null
 }
 
+// In a run with registered repositories, a command a writing role runs must not write into a
+// repository the run may not change: a read-only one, or one not registered. git commands are
+// checked by checkGit; this covers files named on the command line (redirections, and the paths of
+// rm, cp, mv, tee, sed -i and the like). Paths from variables and scripts' own writes cannot be
+// read here: the hook compares the repositories after each answer (hook.mjs screenReadOnly).
+const FILE_WRITERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'rsync', 'chmod', 'chown', 'touch', 'mkdir', 'sed', 'perl', 'ruby', 'patch'])
+function writesElsewhere(seg, cmd, ctx) {
+  const run = activeRun(ctx.cwd, ctx)
+  if (!run || !Array.isArray(run.repos)) return ''
+  const paths = seg.redirs.filter(r => ['>', '>>', '>|', '&>', '&>>'].includes(r.op)).map(r => r.target)
+  if (cmd && FILE_WRITERS.has(cmd.prog)) {
+    const words = cmd.args.filter(w => !w.dynamic).map(w => w.text)
+    const plain = words.filter(t => t && !t.startsWith('-'))
+    if (['cp', 'install', 'rsync', 'ln'].includes(cmd.prog)) {
+      const t = words.findIndex(x => x === '-t' || x === '--target-directory')
+      const attached = words.find(x => x.startsWith('--target-directory='))
+      paths.push(t >= 0 && words[t + 1] ? words[t + 1] : attached ? attached.split('=')[1] : plain[plain.length - 1])
+    } else if (cmd.prog === 'dd') paths.push(...words.filter(x => x.startsWith('of=')).map(x => x.slice(3)))
+    else if (['sed', 'perl', 'ruby'].includes(cmd.prog)) { if (words.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) paths.push(...plain) }
+    else if (cmd.prog === 'patch') { const d = words.findIndex(x => x === '-d' || x === '--directory' || x === '-o' || x === '--output'); paths.push(...(d >= 0 && words[d + 1] ? [words[d + 1]] : plain)) }
+    else paths.push(...plain)
+  }
+  const roots = writableRoots(ctx)
+  for (const p of paths.filter(Boolean)) {
+    if (isStreamDevice(p) || /^&?\d+$/.test(p) || inScratch(p, ctx)) continue
+    const places = p === '~' || p.startsWith('~/') ? [join(homedir(), p.slice(2))] : ctx.dirs.map(d => resolvePath(d, p))
+    for (const full of places) {
+      const base = existingAncestor(full)
+      const there = mainRoot(isDirectory(base) ? base : dirname(base))
+      if (!there || roots.includes(realOf(there))) continue
+      const ro = run.repos.find(r => !r.primary && r.access !== 'read-write' && typeof r.root === 'string' && realOf(r.root) === realOf(there))
+      return ro
+        ? `repository "${ro.id}" is read-only for this run, and ${p} is inside it`
+        : `${p} is inside ${there}, a repository this run may not change; it may change only ${roots.join(', ')}`
+    }
+  }
+  return ''
+}
+
+function isDirectory(p) {
+  try { return statSync(p).isDirectory() } catch { return false }
+}
+
+// A word as the shell would read it back, quoted.
+function quoteWord(t) {
+  return `'${String(t).replace(/'/g, `'\\''`)}'`
+}
+
+// The command line watch, parallel or flock runs: '' when it runs none, null when it cannot be read
+// from the command (a part from a variable, or parallel reading its commands from input). What
+// parallel fills in ({} or appended input) is a word from a variable.
+const RUNNER_VALUED = {
+  watch: new Set(['-n', '--interval', '-q', '--equexit']),
+  parallel: new Set(['-j', '--jobs', '-P', '-S', '--sshlogin', '-a', '--arg-file', '--delay', '--timeout', '--joblog', '--results', '--tmpdir', '-N', '-n', '--colsep', '-C', '-d', '--delimiter', '-I', '--load', '--memfree', '--retries', '--tagstring', '--workdir', '--wd', '-E']),
+  flock: new Set(['-w', '--wait', '--timeout', '-E', '--conflict-exit-code']),
+}
+function commandOfRunner(prog, args) {
+  const valued = RUNNER_VALUED[prog]
+  let i = 0
+  while (i < args.length && args[i].text.startsWith('-') && !(prog === 'flock' && ['-c', '--command'].includes(args[i].text))) {
+    if (valued.has(args[i].text)) i++
+    i++
+  }
+  let words = args.slice(i)
+  if (prog === 'flock') {
+    words = words.slice(1) // the lock file or descriptor
+    if (words.length && ['-c', '--command'].includes(words[0].text)) words = words.slice(1, 2)
+  }
+  if (prog === 'parallel') {
+    const end = words.findIndex(x => /^::::?\+?$/.test(x.text))
+    // No command: each input is one (parallel ::: 'git push'), or they come from standard input.
+    if (end === 0) return words[0].text === ':::' && words.length > 1 && !words.slice(1).some(x => x.dynamic || /^::::?\+?$/.test(x.text)) ? words.slice(1).map(x => x.text).join(' ; ') : null
+    if (!words.length) return null
+    if (end > 0) words = words.slice(0, end)
+  }
+  if (!words.length) return ''
+  if (words.some(x => x.dynamic)) return null
+  const line = words.map(x => x.text).join(' ')
+  if (prog !== 'parallel') return line
+  return /\{[^}]*\}/.test(line) ? line.replace(/\{[^}]*\}/g, '"$ARETELOOP_INPUT"') : `${line} "$ARETELOOP_INPUT"`
+}
+
 function checkCommand(command, ctx, depth) {
   if (depth > MAX_DEPTH) return 'commands nested this deeply are not allowed'
   const segs = lex(command)
@@ -352,6 +450,10 @@ function checkSegment(seg, ctx, depth) {
   }
 
   const cmd = resolve(seg.words)
+  if (!ctx.readOnly) {
+    const why = writesElsewhere(seg, cmd, ctx)
+    if (why) return why
+  }
   if (!cmd) return ''
   const { prog, progWord, args } = cmd
   if (progWord.dynamic) return 'commands whose program comes from a variable are not allowed'
@@ -364,6 +466,25 @@ function checkSegment(seg, ctx, depth) {
     return '' // running a script file or stdin: its contents are not analyzed (documented limitation)
   }
   if (prog === 'eval') return checkCommand(a.join(' '), ctx, depth + 1)
+  if (COMMAND_RUNNERS.has(prog)) {
+    const run = commandOfRunner(prog, args)
+    if (run === null) return `${prog} with a command the guard cannot read is not allowed`
+    if (run) return checkCommand(run, ctx, depth + 1)
+  }
+  if (prog === 'find') {
+    // find -exec runs its command once per file found, with the file in place of {} and, for
+    // -execdir, in the file's directory: neither can be read from the command line.
+    for (let i = 0; i < a.length; i++) {
+      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(a[i])) continue
+      let j = i + 1
+      while (j < a.length && a[j] !== ';' && a[j] !== '+') j++
+      const sub = args.slice(i + 1, j).map(x => (x.dynamic || x.text.includes('{}') ? '"$ARETELOOP_FOUND"' : quoteWord(x.text))).join(' ')
+      const inner = { ...ctx, dirs: ctx.dirs.slice(), unknownDir: ctx.unknownDir || a[i].endsWith('dir') }
+      const why = sub && checkCommand(sub, inner, depth + 1)
+      if (why) return why
+      i = j
+    }
+  }
   if (prog === 'sudo' || prog === 'doas' || prog === 'su') return 'privilege escalation is not allowed'
 
   if (prog === 'git') return checkGit(args, ctx)
@@ -391,13 +512,6 @@ function checkSegment(seg, ctx, depth) {
     if (prog === 'sed' && a.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) return `the ${ctx.role} is read-only and cannot edit files`
     if (['perl', 'ruby'].includes(prog) && a.some(x => /^-[a-zA-Z]*i/.test(x))) return `the ${ctx.role} is read-only and cannot edit files`
     if (prog === 'find' && a.some(x => ['-delete', '-fprint', '-fprintf', '-fls'].includes(x))) return `the ${ctx.role} is read-only and cannot delete files`
-    if (prog === 'find') {
-      const ei = a.findIndex(x => ['-exec', '-execdir', '-ok', '-okdir'].includes(x))
-      if (ei >= 0) {
-        const sub = lex(a.slice(ei + 1).filter(x => x !== ';' && x !== '+' && x !== '{}').join(' '))
-        for (const s2 of sub) { const why = checkSegment(s2, ctx, depth + 1); if (why) return why }
-      }
-    }
     if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog) && ['install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'ci', 'link', 'unlink', 'prune', 'dedupe'].includes(a[0])) {
       return `the ${ctx.role} cannot change dependencies`
     }
@@ -445,7 +559,8 @@ const DANGEROUS_CONFIG = /^(alias\.|include\.|includeif\.|core\.(worktree|hooksp
 
 function checkGit(args, ctx) {
   const { globals, dirs, configs, sub, subWord, rest } = parseGit(args)
-  if (!sub) return ''
+  // `xargs git -C` takes the directory and the subcommand from its input.
+  if (!sub) return args.some(a => a.input) && !ctx.readOnly ? 'git with its subcommand from input is not allowed' : ''
   if (subWord.dynamic) return 'git subcommands from variables are not allowed'
   if (globals.includes('--config-env')) return 'git --config-env is not allowed'
   for (const c of configs) {
@@ -508,7 +623,7 @@ function checkGit(args, ctx) {
   if (ctx.readOnly) {
     if (GIT_READ.has(sub)) return ''
     if (sub === 'clone' && cloneIntoScratch(rest, ctx)) return ''
-    if ((sub === 'restore' || sub === 'checkout') && restoresChangedFiles(sub, rest, ctx)) return ''
+    if ((sub === 'restore' || sub === 'checkout') && restoresChangedFiles(sub, rest, ctx, dirs)) return ''
     if (sub === 'branch' && rest.every(x => x.startsWith('-') || x === 'HEAD')) return ''
     if (sub === 'config' || sub === 'remote' || (sub === 'worktree' && rest[0] === 'list')) return ''
     return `the ${ctx.role} is read-only and cannot run git ${sub}`
@@ -520,7 +635,7 @@ function checkGit(args, ctx) {
     if (globals.some(g => ['--git-dir', '--work-tree'].includes(g))) return `git ${sub} with --git-dir or --work-tree is not allowed`
     if (sub === 'pull') return 'git pull is not allowed'
     if (sub === 'commit') {
-      const why = coAuthorBlocker(rest, ctx, repoTargets(dirs, ctx)[0])
+      const why = coAuthorBlocker(rest, ctx, repoTargets(dirs, ctx)[0]) || disclosureBlocker(rest, ctx, repoTargets(dirs, ctx))
       if (why) return why
     }
     for (const dir of repoTargets(dirs, ctx)) {
@@ -702,11 +817,38 @@ function isBulkPath(p) {
 // trailer (#76), or a "Generated with Claude Code" line. A person's trailer passes.
 export const AI_TRAILER = /^[ \t]*(Co-Authored-By:[^\n]*(@anthropic\.com\b|\bClaude (Code|Fable|Mythos|Opus|Sonnet|Haiku)\b)|Claude-Session:|[^\n]*Generated with \[?Claude Code\]?)/im
 
-// Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
-// prompts alone did not stop it in real runs. The raw command is checked because the lexer
-// skips heredoc bodies, and a message file given with -F is read.
-function coAuthorBlocker(rest, ctx, dir = ctx.cwd) {
-  const texts = [ctx.command]
+// A commit into a public repository of a run (or one of unknown visibility) must not name a
+// private or internal one (lib.mjs disclosureTerms): neither its message nor what it adds, which
+// is every tracked change from HEAD (git commit -a or a pathspec may take unstaged ones too).
+// Checked before the commit, because a message or a commit, once made, is never rewritten.
+function disclosureBlocker(rest, ctx, dirs) {
+  const run = activeRun(ctx.cwd, ctx)
+  if (!run || !Array.isArray(run.repos)) return ''
+  for (const dir of dirs.length ? dirs : [ctx.cwd]) {
+    const root = mainRoot(dir)
+    const repo = root && run.repos.find(r => (r.primary ? realOf(mainRoot(ctx.cwd) || '') : realOf(r.root)) === realOf(root))
+    const terms = repo ? disclosureTerms(run, repo, root) : []
+    if (!terms.length) continue
+    const hits = []
+    const message = disclosedIn(commitTexts(rest, ctx, dir, false).join('\n'), terms)
+    if (message.length) hits.push(`- the commit message names ${message.join(', ')}`)
+    let file = ''
+    for (const line of (git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--unified=0', 'HEAD'], root, { allowFail: true }) || '').split('\n')) {
+      if (line.startsWith('+++ ')) { file = line.slice(4).replace(/^b\//, ''); const n = disclosedIn(file, terms); if (n.length) hits.push(`- the file name ${file} names ${n.join(', ')}`); continue }
+      if (!line.startsWith('+')) continue
+      const n = disclosedIn(line.slice(1), terms)
+      if (n.length) hits.push(`- ${file}: \`${line.slice(1).trim().slice(0, 120)}\` names ${n.join(', ')}`)
+    }
+    if (hits.length) return `repository "${repo.id}" is ${repo.visibility}, and this commit would name another repository of the run that is not:\n${[...new Set(hits)].slice(0, 10).join('\n')}\nWrite it without them (describe what the code does in general terms), then commit again`
+  }
+  return ''
+}
+
+// The texts a commit's message may come from: -m values, -F files, and heredoc bodies (the lexer
+// skips them). With whole, the entire command line instead of the heredoc bodies; without it, paths
+// on the command line (a -F file in the scratch directory) are not part of the message.
+function commitTexts(rest, ctx, dir = ctx.cwd, whole = true) {
+  const texts = whole ? [ctx.command] : heredocBodies(ctx.command)
   for (let k = 0; k < rest.length; k++) {
     const x = rest[k]
     // Each -m value is its own paragraph of the message, so it can be a trailer by itself.
@@ -722,6 +864,20 @@ function coAuthorBlocker(rest, ctx, dir = ctx.cwd) {
       if (existsSync(p) && statSync(p).isFile() && statSync(p).size < 1024 * 1024) texts.push(readFileSync(p, 'utf8'))
     }
   }
+  return texts
+}
+
+function heredocBodies(command) {
+  const out = []
+  for (const m of String(command).matchAll(/<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|\)|$)/g)) out.push(m[3])
+  return out
+}
+
+// Agents' commits carry no AI co-author trailer unless the user's configuration allows it:
+// prompts alone did not stop it in real runs. The raw command is checked because the lexer
+// skips heredoc bodies, and a message file given with -F is read.
+function coAuthorBlocker(rest, ctx, dir = ctx.cwd) {
+  const texts = commitTexts(rest, ctx, dir)
   if (!texts.some(t => AI_TRAILER.test(t))) return ''
   const root = mainRoot(ctx.cwd)
   if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return ''
@@ -895,7 +1051,7 @@ function cloneIntoScratch(rest, ctx) {
 // (#72: a judge's command rewrote two tracked pictures after its PASS, and ship failed). It may
 // restore tracked files it names one by one, each one currently modified, to their committed or
 // staged state; and move new untracked files into the scratch directory. Nothing in bulk, nothing else.
-function restoresChangedFiles(sub, rest, ctx) {
+function restoresChangedFiles(sub, rest, ctx, dirs = []) {
   let paths
   if (sub === 'checkout') {
     if (rest.indexOf('--') !== 0) return false
@@ -905,20 +1061,28 @@ function restoresChangedFiles(sub, rest, ctx) {
     paths = rest.filter(x => !x.startsWith('-'))
   }
   if (!paths.length || paths.some(p => isBulkPath(p) || /[*?[\]]/.test(p))) return false
-  const root = mainRoot(ctx.cwd)
+  // Where git runs: the agent's directory, or the one writable repository git -C names.
+  const targets = ctx.unknownDir ? [] : gitTargets(dirs, ctx)
+  if (targets.length !== 1 || targets[0] === null) return false
+  const at = targets[0]
+  const root = mainRoot(existingAncestor(at))
   if (!root) return false
   const changed = new Set((git(['diff', '--name-only', 'HEAD'], root, { allowFail: true }) || '').split('\n').filter(Boolean))
-  return paths.every(p => changed.has(relativeTo(root, resolvePath(ctx.cwd, p))))
+  return paths.every(p => changed.has(relativeTo(root, resolvePath(at, p))))
 }
 
 function movesNewFilesToScratch(args, ctx) {
   if (!scratchDir(ctx) || args.some(a => a.dynamic)) return false
   const paths = args.map(a => a.text).filter(t => t && !t.startsWith('-'))
   if (paths.length < 2 || !inScratch(paths[paths.length - 1], ctx)) return false
-  const root = mainRoot(ctx.cwd)
-  if (!root) return false
+  if (!mainRoot(ctx.cwd)) return false
+  const roots = writableRoots(ctx)
   return paths.slice(0, -1).every(p => {
-    const status = git(['status', '--porcelain', '--untracked-files=all', '--', resolvePath(ctx.cwd, p)], root, { allowFail: true }) || ''
+    // A new file in the run's repository, or in another writable repository of the run.
+    const full = resolvePath(ctx.cwd, p)
+    const root = mainRoot(existingAncestor(dirname(full)))
+    if (!root || !roots.includes(realOf(root))) return false
+    const status = git(['status', '--porcelain', '--untracked-files=all', '--', full], root, { allowFail: true }) || ''
     const lines = status.split('\n').filter(Boolean)
     return lines.length > 0 && lines.every(l => l.startsWith('?? '))
   })

@@ -23,7 +23,7 @@ const reason = d => (d ? d.hookSpecificOutput.permissionDecisionReason : '')
 const output = (role, out, cwd) => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: out, cwd })
 
 // An application, a library it uses (writable), and a third repository registered read-only.
-function trio() {
+function trio(visibility = {}) {
   const repos = [tempRepo(), tempRepo(), tempRepo()]
   const [app, lib, docs] = repos.map(r => r.dir)
   mkdirSync(join(app, '.claude'), { recursive: true })
@@ -31,9 +31,9 @@ function trio() {
     multiRepo: {
       primary: 'app',
       repositories: [
-        { id: 'app', path: '.', visibility: 'private' },
-        { id: 'lib', path: lib, access: 'read-write', visibility: 'public' },
-        { id: 'docs', path: docs, access: 'read-only', visibility: 'internal' },
+        { id: 'app', path: '.', visibility: visibility.app || 'private' },
+        { id: 'lib', path: lib, access: 'read-write', visibility: visibility.lib || 'public' },
+        { id: 'docs', path: docs, access: 'read-only', visibility: visibility.docs || 'internal' },
       ],
       dependencies: [{ consumer: 'app', provider: 'lib' }],
     },
@@ -243,7 +243,8 @@ test('a builder\'s report is checked in its own repository, and refused when ano
 })
 
 test('a commit that adds a path to another repository of the run is refused, wherever the builder worked', () => {
-  const t = trio()
+  // All public, so only the path rule applies (names of private repositories: tests/hardening.test.mjs).
+  const t = trio({ app: 'public', docs: 'public' })
   try {
     // A path the library already had before the run is the user's, not the run's.
     commit(t.lib, 'deps.toml', `docs = { path = "${relative(t.lib, t.docs)}" }\n`)

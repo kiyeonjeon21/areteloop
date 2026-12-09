@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
   ensureExcluded, redact, loadConfig, resolveRegistry, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
-  recordedHeads, reportedHead,
+  recordedHeads, reportedHead, repoSnapshot,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -318,8 +318,10 @@ function coordinated(registry) {
     repos: registry.repos.map(r => ({
       id: r.id, root: r.root, commonDir: r.commonDir, primary: r.primary, access: r.access, visibility: r.visibility, remote: r.remote,
       headSha: git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }),
+      ...(r.primary || r.access === 'read-write' ? {} : { snapshot: repoSnapshot(r.root) }),
     })),
     dependencies: registry.dependencies,
+    ...(registry.confidentialTerms && registry.confidentialTerms.length ? { confidentialTerms: registry.confidentialTerms } : {}),
   }
 }
 
@@ -573,12 +575,22 @@ function repoChanges(run, evs) {
   return { notes, states, lost }
 }
 
+// Where each read-only repository stands now, for the hook to compare later answers with.
+function readOnlySnapshots(run) {
+  const out = {}
+  for (const r of run.repos.filter(x => !x.primary && x.access !== 'read-write')) {
+    const s = existsSync(r.root) ? repoSnapshot(r.root) : null
+    if (s) out[r.id] = s
+  }
+  return out
+}
+
 // Called once a run's branches are checked out again: records where each one is now, so the hook
 // compares later work with that, and returns what the user should know.
 function revalidate(run, root) {
   if (!run.repos || !run.repo.runBranch) return []
   const { notes, states } = repoChanges(run, events(root, run.runId))
-  run.revalidated = { at: new Date().toISOString(), heads: Object.fromEntries(states.filter(s => s.tip).map(s => [s.id, s.tip])) }
+  run.revalidated = { at: new Date().toISOString(), heads: Object.fromEntries(states.filter(s => s.tip).map(s => [s.id, s.tip])), snapshots: readOnlySnapshots(run) }
   return notes
 }
 
