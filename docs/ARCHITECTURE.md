@@ -120,6 +120,8 @@ The main session therefore needs no command after the workflow ends. That matter
 
 A run with repositories registered in `multiRepo` also records `stateVersion: 2`, `repos` (each repository's id, real path, real git common directory, access, visibility, remote and HEAD at the start) and `dependencies`, all in the primary repository's state directory.
 A writable repository other than the primary also records its `baseSha`, `baseBranch` and `runBranch`, and holds one file of its own, `<its git common dir>/areteloop/participant.json`, naming the run and the primary. Nothing else is written into the other repositories, and a read-only one gets nothing.
+Stopping the run or its end removes that file, and resume writes it again.
+Each resume of such a run also records in `revalidated` where it found every run branch, the HEAD the hook compares later builders with, since the user may have committed to a run branch or reset it meanwhile.
 A run without `stateVersion` is a single-repository run, read as before; a newer state version is refused.
 
 ## Git model

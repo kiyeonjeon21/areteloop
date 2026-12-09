@@ -14,7 +14,7 @@
 
 import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
@@ -119,21 +119,20 @@ export function targetOf(out, cwd) {
 }
 
 // After a builder worked in one repository, every other writable repository must be as it was: at
-// the HEAD the last builder there reported (or its base) and without uncommitted changes. The guard
+// the HEAD the run recorded for it (lib.mjs recordedHeads) and without uncommitted changes. The guard
 // refuses git changes elsewhere, but a script can still write anywhere; this catches it afterwards.
 export function screenOtherRepositories(target, cwd) {
   const run = target.run
   if (!target.repo) return deny('in a run with several writable repositories a builder reports the repository it worked in ("repo")')
   const root = mainRoot(cwd)
-  const builders = events(root, run.runId).filter(e => e.role === 'builder' && e.output && typeof e.output.repo === 'string' && /^[0-9a-f]{7,40}$/.test(String(e.output.headSha || '')))
-  const known = id => { const b = builders.filter(e => e.output.repo === id).pop(); return b ? b.output.headSha : null }
+  const recorded = recordedHeads(run, events(root, run.runId))
   const primary = run.repos.find(r => r.primary)
-  const writable = [{ id: primary.id, root, base: run.repo.baseSha }, ...participants(run).map(r => ({ id: r.id, root: r.root, base: r.baseSha }))]
+  const writable = [{ id: primary.id, root }, ...participants(run).map(r => ({ id: r.id, root: r.root }))]
   const changed = []
   for (const w of writable) {
     if (w.id === target.repo.id) continue
     const head = git(['rev-parse', 'HEAD'], w.root, { allowFail: true }) || ''
-    const expected = known(w.id) || w.base
+    const expected = recorded[w.id]
     const dirty = (() => { try { return dirtyFiles(w.root) } catch { return [] } })()
     if (expected && !head.startsWith(expected)) changed.push(`- ${w.id} (${w.root}): HEAD moved from ${expected.slice(0, 10)} to ${head.slice(0, 10)}`)
     if (dirty.length) changed.push(`- ${w.id} (${w.root}): uncommitted changes in ${dirty.slice(0, 8).join(', ')}`)

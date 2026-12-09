@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
   ensureExcluded, redact, loadConfig, resolveRegistry, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
+  recordedHeads, reportedHead,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -332,12 +333,20 @@ function checkRunState(run) {
   if (run.stateVersion !== undefined && !(Number.isInteger(run.stateVersion) && run.stateVersion <= STATE_VERSION)) {
     throw new UserError(`Run ${run.runId} was written by a newer areteloop (state version ${run.stateVersion}); update the plugin to continue it.`)
   }
+  const gone = goneRepos(run)
+  if (gone.length) throw new UserError(gone[0])
+}
+
+// A registered repository that is missing, or is no longer the same repository at its path.
+function goneRepos(run) {
+  const out = []
   for (const r of run.repos || []) {
     const common = existsSync(r.root) ? git(['rev-parse', '--path-format=absolute', '--git-common-dir'], r.root, { allowFail: true }) : null
     let real = null
     try { real = common && realpathSync(common) } catch {}
-    if (real !== r.commonDir) throw new UserError(`Repository "${r.id}" is no longer at ${r.root}. Put it back, or start a new run; areteloop does not move a run to another repository.`)
+    if (real !== r.commonDir) out.push(`Repository "${r.id}" is no longer at ${r.root}. Put it back, or start a new run; areteloop does not move a run to another repository.`)
   }
+  return out
 }
 
 // Writable repositories other than the primary: the ones a run branches, marks and may change.
@@ -410,21 +419,167 @@ function startBranches(run, facts) {
   run.repo.baseBranch = facts.branch || facts.defaultBranch || 'main'
 }
 
+// What keeps a writable repository from going back to its run branch. Nothing is changed to make
+// it fit: the user decides what happens to their work.
+function participantProblems(run) {
+  const out = []
+  for (const r of participants(run)) {
+    if (!r.runBranch || !existsSync(r.root)) continue
+    const held = heldBy(r, run.runId)
+    if (held) out.push(`Repository "${r.id}" is now part of ${held}, which is still running. Stop or finish that run first.`)
+    if (!git(['rev-parse', '--verify', '-q', `refs/heads/${r.runBranch}`], r.root, { allowFail: true })) out.push(`Repository "${r.id}" no longer has the run branch ${r.runBranch} (${r.root}). Restore it, or start a new run.`)
+    const status = git(['status', '--porcelain', '--untracked-files=all'], r.root, { allowFail: true, trim: false }) || ''
+    if (!status.trim()) continue
+    if (git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true }) === r.runBranch) {
+      // Another repository's builder would be refused for them, so the run could not go on.
+      out.push(`Repository "${r.id}" has uncommitted changes on its run branch (${r.root}). areteloop never overwrites them: commit them there to make them part of the run, or stash them.`)
+    } else {
+      out.push(`Repository "${r.id}" has uncommitted changes (${r.root}), so areteloop cannot switch it back to ${r.runBranch}. Commit or stash them there first.`)
+    }
+  }
+  return out
+}
+
 // On resume or a later phase, each writable repository goes back to its run branch, as the primary
-// does, and its marker names this run again.
+// does, and its marker names this run again. Returns what the user should know.
 function switchParticipants(run) {
+  const problems = participantProblems(run)
+  if (problems.length) throw new UserError(problems.join('\n'))
+  const notes = []
   for (const r of participants(run)) {
     if (!r.runBranch) continue
-    const held = heldBy(r, run.runId)
-    if (held) throw new UserError(`Repository "${r.id}" is now part of ${held}, which is still running. Stop or finish that run first.`)
-    if (!git(['rev-parse', '--verify', '-q', `refs/heads/${r.runBranch}`], r.root, { allowFail: true })) throw new UserError(`Repository "${r.id}" no longer has the run branch ${r.runBranch} (${r.root}). Restore it, or start a new run.`)
-    if (git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true }) !== r.runBranch) {
-      const status = git(['status', '--porcelain', '--untracked-files=all'], r.root, { allowFail: true, trim: false }) || ''
-      if (status.trim()) throw new UserError(`Repository "${r.id}" has uncommitted changes (${r.root}), so areteloop cannot switch it back to ${r.runBranch}. Commit or stash them there first.`)
-      git(['switch', '--no-overwrite-ignore', r.runBranch], r.root)
-    }
+    const m = readJSON(markerPath(r))
+    if (m && typeof m.runId === 'string' && m.runId !== run.runId) notes.push(`Repository "${r.id}" was still marked by run ${m.runId}, which is no longer running; it belongs to this run again.`)
+    if (git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true }) !== r.runBranch) git(['switch', '--no-overwrite-ignore', r.runBranch], r.root)
     writeJSON(markerPath(r), { runId: run.runId, coordinator: run.repo.root, at: new Date().toISOString() })
   }
+  return notes
+}
+
+// A run that ended or was stopped holds no repository; its markers go (resume writes them again).
+function releaseParticipants(run) {
+  for (const r of participants(run)) {
+    const m = readJSON(markerPath(r))
+    if (m && m.runId === run.runId) rmSync(markerPath(r), { force: true })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Before a run with registered repositories continues (M5)
+// ---------------------------------------------------------------------------
+
+// Its repositories may have changed while it was not running. Nothing is restored or reverted:
+// the run takes each run branch as it is now, tells the user what moved, and the evidence of work
+// whose commits are gone no longer counts. Everything else it recorded stays.
+
+const short = sha => String(sha || '').slice(0, 10)
+
+// The repositories with a run branch, the primary first.
+function branched(run) {
+  const primary = run.repos.find(r => r.primary)
+  return [{ id: primary.id, root: run.repo.root, runBranch: run.repo.runBranch }, ...participants(run)].filter(r => r.runBranch)
+}
+
+function isAncestor(root, a, b) {
+  return git(['merge-base', '--is-ancestor', a, b], root, { allowFail: true }) !== null
+}
+
+// Each run branch against where the run recorded it: unchanged, ahead (commits made outside the run
+// on top of it), or rewound (the recorded commit is no longer on it: a reset, rebase or amend).
+function branchStates(run, evs) {
+  const recorded = recordedHeads(run, evs)
+  return branched(run).map(r => {
+    const tip = existsSync(r.root) ? git(['rev-parse', '--verify', '-q', `refs/heads/${r.runBranch}`], r.root, { allowFail: true }) : null
+    const out = { id: r.id, root: r.root, runBranch: r.runBranch, tip, recorded: recorded[r.id] || null, moved: null, added: 0 }
+    if (!tip || !out.recorded) return out
+    const full = git(['rev-parse', '--verify', '-q', `${out.recorded}^{commit}`], r.root, { allowFail: true })
+    if (full === tip) out.moved = 'none'
+    else if (full && isAncestor(r.root, full, tip)) Object.assign(out, { moved: 'ahead', added: Number(git(['rev-list', '--count', `${full}..${tip}`], r.root, { allowFail: true }) || 0) })
+    else out.moved = 'rewound'
+    return out
+  })
+}
+
+// Whether an agent's committed work is still on its repository's run branch. Outside runs with
+// registered repositories, and for outputs that committed nothing, everything counts as before.
+function workKept(run) {
+  if (!run.repos || !run.repo.runBranch) return () => true
+  const primary = run.repos.find(r => r.primary)
+  const byId = new Map(branched(run).filter(r => existsSync(r.root)).map(r => [r.id, r]))
+  const seen = new Map()
+  return e => {
+    const h = reportedHead(e)
+    const r = h && byId.get(typeof e.output.repo === 'string' ? e.output.repo : primary.id)
+    if (!r) return true
+    const key = `${r.id} ${h}`
+    if (!seen.has(key)) seen.set(key, isAncestor(r.root, h, `refs/heads/${r.runBranch}`))
+    return seen.get(key)
+  }
+}
+
+// Milestones whose gate passed, by id.
+function passedIds(evs) {
+  return new Set(evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output && e.output.result && e.output.result.gatePassed === true).map(e => e.output.result.milestone))
+}
+
+// The passed milestones, in roadmap order, whose work is still on the run branches. Every
+// milestone after one that lost work was verified on top of it, so none of them counts either.
+function intactMilestones(milestones, passed, evs, kept) {
+  const out = []
+  for (const m of milestones) {
+    if (!passed.has(m.id)) continue
+    if (!evs.every(e => e.milestone !== m.id || kept(e))) break
+    out.push(m)
+  }
+  return out
+}
+
+// Tasks done after the latest plan whose commits are gone.
+function lostTasks(evs, kept) {
+  const since = afterLastPlan(evs)
+  const still = new Set(completedFrom(since, kept))
+  return completedFrom(since).filter(id => !still.has(id))
+}
+
+// What a resume will do again because its commits are gone.
+function lostWork(run, evs, kept) {
+  if (run.kind !== 'roadmap') return { milestones: [], tasks: lostTasks(evs, kept) }
+  const rm = [...evs].reverse().find(e => e.role === 'roadmapper' && e.output && Array.isArray(e.output.milestones))
+  if (!rm) return { milestones: [], tasks: [] }
+  const ms = rm.output.milestones
+  const passed = passedIds(evs)
+  const intact = new Set(intactMilestones(ms, passed, evs, kept).map(m => m.id))
+  const milestones = ms.filter(m => passed.has(m.id) && !intact.has(m.id)).map(m => m.id)
+  const next = ms.find(m => !intact.has(m.id))
+  const tasks = next && !milestones.includes(next.id) ? lostTasks(evs.filter(e => e.milestone === next.id), kept) : []
+  return { milestones, tasks }
+}
+
+// What changed in the run's repositories since the run last worked in them, for the user.
+function repoChanges(run, evs) {
+  const notes = []
+  const states = run.repo.runBranch ? branchStates(run, evs) : []
+  for (const s of states) {
+    if (s.moved === 'ahead') notes.push(`Repository "${s.id}": its run branch ${s.runBranch} has ${s.added} commit(s) after ${short(s.recorded)} that the run did not make. They are kept, and tested, reviewed and judged with the run's own changes.`)
+    if (s.moved === 'rewound') notes.push(`Repository "${s.id}": its run branch ${s.runBranch} no longer contains ${short(s.recorded)}, where the run left it (reset or rewritten outside the run), and is now at ${short(s.tip)}. Nothing was restored.`)
+  }
+  const lost = lostWork(run, evs, workKept(run))
+  if (lost.milestones.length) notes.push(`Milestone(s) ${lost.milestones.join(', ')} passed before, but not all of their commits are on the run branches any more, so they are built and verified again.`)
+  if (lost.tasks.length) notes.push(`Task(s) ${lost.tasks.join(', ')} were done before, but their commits are gone, so they are built again.`)
+  for (const r of run.repos.filter(x => !x.primary && x.access !== 'read-write' && x.headSha)) {
+    const now = existsSync(r.root) ? git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }) : null
+    if (now && now !== r.headSha) notes.push(`Repository "${r.id}" (read-only) moved since the run started (${short(r.headSha)} -> ${short(now)}); agents read it as it is now.`)
+  }
+  return { notes, states, lost }
+}
+
+// Called once a run's branches are checked out again: records where each one is now, so the hook
+// compares later work with that, and returns what the user should know.
+function revalidate(run, root) {
+  if (!run.repos || !run.repo.runBranch) return []
+  const { notes, states } = repoChanges(run, events(root, run.runId))
+  run.revalidated = { at: new Date().toISOString(), heads: Object.fromEntries(states.filter(s => s.tip).map(s => [s.id, s.tip])) }
+  return notes
 }
 
 function createRun(phase, input, facts, config) {
@@ -527,8 +682,9 @@ function attach(run, phase, input, facts, config) {
   // The mode this attempt will run in, known before anything changes in the repository.
   refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode))
   if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
+  const notes = []
   if (phase === 'build' && !run.repo.runBranch) startBranches(run, facts)
-  else if (run.repo.runBranch) switchParticipants(run)
+  else if (run.repo.runBranch) notes.push(...switchParticipants(run), ...revalidate(run, root))
   run.mode = (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode)
   if (run.mode === 'plan') run.mode = 'local'
   Object.assign(run.limits, config.limits)
@@ -544,8 +700,14 @@ function attach(run, phase, input, facts, config) {
   const plan = latestPlan(events(root, run.runId))
   if (spec) extra.spec = spec
   if (plan) extra.plan = plan
-  if (phase === 'build') extra.completedTaskIds = completedTasks(root, run.runId)
-  return workflowArgs(run, phase, inspect(root), extra)
+  if (phase === 'build') extra.completedTaskIds = completedTasks(run)
+  return withNotes(workflowArgs(run, phase, inspect(root), extra), notes)
+}
+
+// What the user should know before the run continues, shown with prepare's warnings.
+function withNotes(args, notes) {
+  if (notes.length) args.warnings = notes
+  return args
 }
 
 function resumeRun(input, facts, config) {
@@ -563,6 +725,9 @@ function resumeRun(input, facts, config) {
   // Earlier attempts have ended, so their leftover build worktrees and scratch files can go.
   cleanupWorktrees(root, id)
   removeScratch(run)
+  if (run.repos && run.repo.runBranch && !git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })) {
+    throw new UserError(`Repository "${run.repos.find(r => r.primary).id}" no longer has the run branch ${run.repo.runBranch} (${root}). Restore it, or start a new run.`)
+  }
   if (run.repo.runBranch && facts.branch !== run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
     // Never let the switch replace the user's ignored files.
@@ -574,10 +739,11 @@ function resumeRun(input, facts, config) {
   // Resuming a plan-only run means implementing that plan, in the configured mode.
   if (input.flags && input.flags.mode) run.mode = input.flags.mode
   else if (run.mode === 'plan') run.mode = config.mode === 'plan' ? 'local' : config.mode
+  const notes = []
   if (run.mode !== 'plan' && !run.repo.runBranch) {
     if (!facts.clean) throw dirty(facts)
     startBranches(run, facts)
-  } else if (run.repo.runBranch) switchParticipants(run)
+  } else if (run.repo.runBranch) notes.push(...switchParticipants(run), ...revalidate(run, root))
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   if (input.flags && input.flags.path) run.path = input.flags.path
@@ -598,9 +764,9 @@ function resumeRun(input, facts, config) {
     // A run stopped at a checkpoint for the user to look at a milestone's output: their answer
     // replans the milestones not built yet.
     const checkpoint = stoppedFor === 'needs_review' ? { afterCheckpoint: true } : {}
-    return workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance, ...untilArg(input) })
+    return withNotes(workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance, ...untilArg(input) }), notes)
   }
-  return workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id)), ...guidance })
+  return withNotes(workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id), workKept(run)), ...guidance }), notes)
 }
 
 // The model copies these args into the Workflow call, so they carry only what the workflow
@@ -615,7 +781,7 @@ function slimTest(t) {
 }
 
 // What one loop already did, derived from its recorded events, so a resume repeats nothing.
-function loopResume(evs) {
+function loopResume(evs, kept = () => true) {
   const latest = (role, where = () => true) => {
     const list = evs.filter(e => e.role === role && where(e))
     return list.length ? list[list.length - 1].output : null
@@ -636,8 +802,8 @@ function loopResume(evs) {
     extra.baseline = slimTest({ ...baseline, checks: (baseline.checks || []).filter(c => !stale(c)) })
   }
   const since = afterLastPlan(evs)
-  extra.completedTaskIds = completedFrom(since)
-  if (since.some(e => e.role === 'simplifier')) extra.simplifyDone = true
+  extra.completedTaskIds = completedFrom(since, kept)
+  if (since.some(e => e.role === 'simplifier' && kept(e))) extra.simplifyDone = true
   const used = evs.filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
   if (used) extra.iterationsUsed = used
   return extra
@@ -651,8 +817,10 @@ function roadmapResume(run, evs) {
   const roadmap = out && !(out.output.questions || []).length ? out.output : null
   if (!roadmap) return Object.assign(extra, { auto: !!run.auto })
   const results = evs.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result).map(e => e.output.result)
-  const passedIds = new Set(results.filter(r => r.gatePassed === true).map(r => r.milestone))
-  const passed = roadmap.milestones.filter(m => passedIds.has(m.id))
+  // A passed milestone whose commits are gone is built again, with every later one (M5).
+  const kept = workKept(run)
+  const passed = intactMilestones(roadmap.milestones, passedIds(evs), evs, kept)
+  const passedSet = new Set(passed.map(m => m.id))
   const carried = []
   for (const m of passed) {
     const r = [...results].reverse().find(x => x.milestone === m.id && x.gatePassed === true)
@@ -671,24 +839,26 @@ function roadmapResume(run, evs) {
   // HEAD has not moved since (#73).
   const lastPassed = passed[passed.length - 1]
   const lastTest = lastPassed && [...evs].reverse().find(e => e.role === 'tester' && e.milestone === lastPassed.id && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
-  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
-  const next = roadmap.milestones.find(m => !passedIds.has(m.id))
+  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, ...(lastTest.output.heads && typeof lastTest.output.heads === 'object' ? { heads: lastTest.output.heads } : {}), checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
+  const next = roadmap.milestones.find(m => !passedSet.has(m.id))
   // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
   // hand over the last milestone's specification and plan, so the gate can run again before ship.
   if (!next && roadmap.milestones.length) {
     const lastM = roadmap.milestones[roadmap.milestones.length - 1]
     const shipped = evs.some(e => e.role === 'shipper' && e.milestone === lastM.id)
     if (!shipped) {
-      const mx = loopResume(evs.filter(e => e.milestone === lastM.id))
+      const mx = loopResume(evs.filter(e => e.milestone === lastM.id), kept)
       const f = { id: lastM.id }
       for (const k of ['spec', 'plan', 'baseline']) if (mx[k] !== undefined) f[k] = mx[k]
       extra.finalMilestone = f
     }
   }
   if (next) {
-    const mx = loopResume(evs.filter(e => e.milestone === next.id))
+    const mx = loopResume(evs.filter(e => e.milestone === next.id), kept)
     // A milestone that already failed gets its full iteration budget again on retry.
     if (results.some(r => r.milestone === next.id && r.gatePassed !== true && r.terminationReason !== 'budget_reached')) delete mx.iterationsUsed
+    // So does one that passed before and lost its commits.
+    if (results.some(r => r.milestone === next.id && r.gatePassed === true)) delete mx.iterationsUsed
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
   }
   return extra
@@ -1071,16 +1241,17 @@ function afterLastPlan(evs) {
   return evs.slice(start)
 }
 
-function completedTasks(root, runId) {
-  return completedFrom(afterLastPlan(events(root, runId)))
+function completedTasks(run) {
+  return completedFrom(afterLastPlan(events(run.repo.root, run.runId)), workKept(run))
 }
 
 // Tasks finished in the main tree, plus worktree lanes that were merged into it.
-// An unmerged worktree result does not count: its work is not on the run branch.
-function completedFrom(evs) {
+// An unmerged worktree result does not count: its work is not on the run branch, and neither
+// does one whose commit is no longer on it (`kept`, for runs with registered repositories).
+function completedFrom(evs, kept = () => true) {
   const done = new Set()
   for (const e of evs) {
-    if (e.role !== 'builder' || e.phase !== 'build') continue
+    if (e.role !== 'builder' || e.phase !== 'build' || !kept(e)) continue
     const o = e.output
     // An integration of several lanes (0.4) or of one lane (earlier versions).
     const merged = o.lanes && typeof o.lanes === 'object' ? Object.values(o.lanes) : Array.isArray(o.taskIds) ? [o] : null
@@ -1152,6 +1323,7 @@ export function finalizeRun(root, runId, result) {
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   cleanupWorktrees(root, runId)
   removeScratch(run)
+  releaseParticipants(run)
   stopKeepAwake(root, runId)
   notify(root, runId, clean)
   return true
@@ -1299,6 +1471,8 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
   removeScratch(run)
+  // Its commits and run branches stay in every repository; only its markers go.
+  releaseParticipants(run)
   stopKeepAwake(root, id)
   notify(root, id, { status: 'stopped', terminationReason: 'stopped_by_user', detail: '' })
   return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
@@ -1361,7 +1535,7 @@ export function statusData(runId, cwd) {
       // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
       const plans = ev.filter(e => e.role === 'planner' && e.milestone === m.id && e.output && Array.isArray(e.output.tasks))
       const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plans.length ? `tasks ${plans[plans.length - 1].output.tasks.length}` : ''
-      return { id: m.id, title: m.title, state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
+      return { id: m.id, title: m.title, ...(Array.isArray(m.repos) ? { repos: m.repos.filter(x => typeof x === 'string') } : {}), state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
   }
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
@@ -1372,6 +1546,11 @@ export function statusData(runId, cwd) {
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
   // Where each registered repository stands now. A read-only repository that moved was read at
   // the commit recorded when the run started; status says so instead of hiding it.
+  // For each run branch: where the run recorded it, whether it moved since, and the HEAD the latest
+  // test pass ran with, so the gate's state can be read per repository.
+  const states = run.repos ? (run.repo.runBranch ? branchStates(run, ev) : []) : []
+  const tester = [...ev].reverse().find(e => e.role === 'tester' && e.output && typeof e.output.headSha === 'string')
+  const testedAt = id => !tester ? null : run.repos.find(r => r.id === id).primary ? tester.output.headSha : (tester.output.heads && typeof tester.output.heads[id] === 'string' ? tester.output.heads[id] : null)
   const repos = run.repos ? run.repos.map(r => {
     const now = existsSync(r.root) ? git(['rev-parse', '--verify', '-q', 'HEAD'], r.root, { allowFail: true }) : null
     const out = { id: r.id, root: r.root, primary: r.primary, access: r.access, visibility: r.visibility, startHead: r.headSha, head: now, present: !!now }
@@ -1381,9 +1560,27 @@ export function statusData(runId, cwd) {
       out.branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], r.root, { allowFail: true })
       out.commits = Number(git(['rev-list', '--count', `${r.baseSha}..${r.runBranch}`], r.root, { allowFail: true }) || 0)
     }
+    const st = states.find(x => x.id === r.id)
+    if (st && st.tip) {
+      Object.assign(out, { branchHead: st.tip, recordedHead: st.recorded, moved: st.moved })
+      const t = testedAt(r.id)
+      if (t) out.testedHead = t
+      out.tested = !!t && st.tip.startsWith(t.toLowerCase())
+    }
     return out
   }) : undefined
-  return { repos, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  // What stands in the way of /areteloop:resume, and what it would do differently, for a run that
+  // is not running and not finished. The same checks refuse or inform the resume itself.
+  let recovery
+  if (run.repos && !['running', 'ready', 'shipped'].includes(run.status)) {
+    const problems = [...goneRepos(run)]
+    if (!problems.length) {
+      if (run.repo.runBranch && !git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })) problems.push(`Repository "${run.repos.find(r => r.primary).id}" no longer has the run branch ${run.repo.runBranch} (${root}). Restore it, or start a new run.`)
+      problems.push(...participantProblems(run))
+    }
+    recovery = { problems, notes: problems.length ? [] : repoChanges(run, ev).notes }
+  }
+  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -1519,6 +1716,12 @@ function when(iso, now) {
   return `${iso.slice(0, 16).replace('T', ' ')} UTC, ${ago}`
 }
 
+// Whether the latest test pass ran with a repository's run branch as it is now.
+function testedText(r) {
+  if (!r.testedHead) return ''
+  return r.tested ? `; tested at its current HEAD ${r.branchHead.slice(0, 10)}` : `; last tested at ${r.testedHead.slice(0, 10)}, now at ${r.branchHead.slice(0, 10)}`
+}
+
 export function status(runId, cwd, { asJson = false } = {}) {
   const d = statusData(runId, cwd)
   if (!d) return 'No areteloop runs in this repository yet.'
@@ -1543,10 +1746,19 @@ export function status(runId, cwd, { asJson = false } = {}) {
     lines.push(`Repositories: ${d.repos.map(r => `${r.id} (${r.primary ? 'primary' : r.access}, ${r.visibility})`).join('; ')}`)
     for (const r of d.repos.filter(x => !x.primary)) {
       if (!r.present) lines.push(`  ${r.id} is missing at ${r.root}.`)
-      else if (r.runBranch) lines.push(`  ${r.id} at ${r.root}: branch ${r.runBranch}, ${r.commits} commit(s) since ${String(r.baseSha).slice(0, 10)}${r.branch !== r.runBranch ? `; checked out now: ${r.branch || 'a detached HEAD'}` : ''}`)
+      else if (r.runBranch) lines.push(`  ${r.id} at ${r.root}: branch ${r.runBranch}, ${r.commits} commit(s) since ${String(r.baseSha).slice(0, 10)}${r.branch !== r.runBranch ? `; checked out now: ${r.branch || 'a detached HEAD'}` : ''}${testedText(r)}`)
       else if (r.startHead && r.head !== r.startHead) lines.push(`  ${r.id} has moved since the run started (${r.startHead.slice(0, 10)} -> ${r.head.slice(0, 10)}); agents read it as it is now.`)
       else lines.push(`  ${r.id} at ${r.root}, unchanged since the run started`)
     }
+    const primary = d.repos.find(r => r.primary)
+    if (primary.branchHead && primary.testedHead) lines.push(`  ${primary.id} (primary)${testedText(primary)}`)
+  }
+  if (d.recovery && d.recovery.problems.length) {
+    lines.push('Before /areteloop:resume can continue:')
+    for (const p of d.recovery.problems) lines.push(`  - ${p}`)
+  } else if (d.recovery && d.recovery.notes.length) {
+    lines.push('Changed in the repositories since the run last worked in them (/areteloop:resume continues from here):')
+    for (const n of d.recovery.notes) lines.push(`  - ${n}`)
   }
   if (run.specPath) lines.push(`Specification: ${run.specSource ? `${run.specSource} (copied to ${run.specPath})` : run.specPath}`)
   if (d.lastEvent) lines.push(`Last finished step: ${d.lastEvent.role} in ${d.lastEvent.phase}, iteration ${d.lastEvent.iteration}${d.lastEvent.milestone ? `, milestone ${d.lastEvent.milestone}` : ''}${d.lastEvent.at ? ` (${when(d.lastEvent.at, now)})` : ''}`)
@@ -1572,7 +1784,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     const partial = m => (m.agentsMeasured < m.agentsWorked ? ` from ${m.agentsMeasured} of ${m.agentsWorked} agents` : '')
     const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens${partial(m)}` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
     const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
-    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${m.shape ? ` [${m.shape}]` : ''}${cost(m)}`)
+    for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${m.repos && m.repos.length ? ` (in ${m.repos.join(', ')})` : ''}${m.shape ? ` [${m.shape}]` : ''}${cost(m)}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   const b = d.budget
@@ -1650,7 +1862,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
   }
   if (!result && ['stopped_by_user', 'interrupted'].includes(run.terminationReason)) {
     lines.push('Next steps:')
-    lines.push('  - Run /areteloop:resume to continue from the recorded evidence. Nothing on the run branch was changed or deleted.')
+    const blocked = d.recovery && d.recovery.problems.length
+    lines.push(`  - ${blocked ? 'Resolve what is listed under "Before /areteloop:resume can continue", then run' : 'Run'} /areteloop:resume to continue from the recorded evidence. Nothing on the run ${d.repos ? 'branches' : 'branch'} was changed or deleted.`)
   }
   lines.push(`Evidence: ${d.dir}`)
   return lines.join('\n')
