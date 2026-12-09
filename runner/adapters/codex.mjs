@@ -18,7 +18,7 @@ export const name = 'codex'
 const COMMITS = ['builder', 'simplifier']
 const RUNS_THINGS = ['tester', 'judge']
 
-export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch }) {
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, writableDirs = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'areteloop-codex-'))
   try {
     const schemaFile = join(dir, 'schema.json')
@@ -29,6 +29,9 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
     // Builders install dependencies, testers and the judge start local servers; the others get no network.
     if (writes) args.push('-c', 'sandbox_workspace_write.network_access=true')
     if (writes && scratch) args.push('--add-dir', scratch)
+    // A tester or judge running a check across repositories may write its output in the other
+    // writable ones (never their .git). Codex reads every directory in any mode, so reading needs nothing.
+    if (writes) for (const d of writableDirs) args.push('--add-dir', d)
     if (COMMITS.includes(role)) {
       const gitDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd, { allowFail: true })
       if (gitDir) args.push('--add-dir', gitDir)

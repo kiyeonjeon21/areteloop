@@ -2,13 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { prepare } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
 import { extractJson } from '../runner/adapters/common.mjs'
-import { spec, plan, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
+import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 // The run stamp's constants, filled in as a tool that honours the schema would.
@@ -95,8 +95,11 @@ test('an answer that fails the schema or the plugin\'s screens is sent back with
       definer: () => (++n === 1 ? { raw: { summary: 'missing everything' } } : spec()),
       planner: req => (/not accepted/.test(req.prompt) ? plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }] }) : plan({ checks: [{ name: 'test', command: 'npm test > out.txt', kind: 'test', required: true }] })),
     })
-    const result = await runWorkflow(args, adapter, { log: () => {} })
+    const lines = []
+    const result = await runWorkflow(args, adapter, { log: l => lines.push(l) })
     assert.equal(result.status, 'ready')
+    // The reason is printed too, so a long failed call is not a silent retry (real run 50).
+    assert.ok(lines.some(l => /^  not accepted: \$\.run: required/.test(l)), lines.join('\n'))
     const definers = adapter.calls.filter(c => c.role === 'definer')
     assert.equal(definers.length, 2)
     assert.match(definers[1].prompt, /Your previous answer was not accepted:\n- \$\.run: required/)
@@ -213,7 +216,7 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100,
     const codex = await import('../runner/adapters/codex.mjs')
     const schema = { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok'] }
     const res = {}
-    for (const [role, readOnly] of [['planner', true], ['tester', true], ['builder', false]]) res[role] = await codex.run({ role, instructions: 'x', prompt: 'y', schema, readOnly, cwd: r.dir, scratch: join(r.dir, '.claude', 'scratch', 'areteloop-x') })
+    for (const [role, readOnly] of [['planner', true], ['tester', true], ['builder', false]]) res[role] = await codex.run({ role, instructions: 'x', prompt: 'y', schema, readOnly, cwd: r.dir, scratch: join(r.dir, '.claude', 'scratch', 'areteloop-x'), writableDirs: role === 'builder' ? [] : ['/work/lib'] })
     assert.deepEqual(res.builder.output, { ok: true }, 'the null for an optional property is dropped')
     assert.deepEqual(res.builder.usage, { input: 40, output: 7, cacheRead: 60, cacheWrite: 0, turns: 1 })
     const [planner, tester, builder] = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l))
@@ -225,6 +228,9 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100,
     assert.ok(builder.includes(gitDir) && !tester.includes(gitDir) && !planner.includes(gitDir))
     // The schema Codex gets is strict.
     assert.ok(planner.includes('--output-schema'))
+    // Another writable repository is opened only to a role that writes, and only as runWorkflow says.
+    assert.ok(tester.join(' ').includes('--add-dir /work/lib') && !planner.includes('/work/lib'))
+    assert.deepEqual([builder[builder.indexOf('-C') + 1]], [r.dir])
   } finally {
     process.env.PATH = saved
     r.cleanup()
@@ -254,4 +260,119 @@ console.error(JSON.stringify(a))`)
   } finally {
     process.env.PATH = saved
   }
+})
+
+// ---------------------------------------------------------------------------
+// Several repositories
+// ---------------------------------------------------------------------------
+
+// An application, a library it uses (writable) and a read-only repository, all real.
+function trio() {
+  const repos = [tempRepo(), tempRepo(), tempRepo()]
+  const [app, lib, docs] = repos.map(r => r.dir)
+  mkdirSync(join(app, '.claude'), { recursive: true })
+  writeFileSync(join(app, '.claude', 'areteloop.local.json'), JSON.stringify({
+    multiRepo: {
+      primary: 'app',
+      repositories: [
+        { id: 'app', path: '.', visibility: 'private' },
+        { id: 'lib', path: lib, access: 'read-write', visibility: 'public' },
+        { id: 'docs', path: docs, access: 'read-only', visibility: 'internal' },
+      ],
+      dependencies: [{ consumer: 'app', provider: 'lib' }],
+    },
+  }))
+  return { app, lib, docs, cleanup: () => repos.forEach(r => r.cleanup()) }
+}
+
+// A fake tool's answers for a run across app and lib: each builder commits where the runner started it.
+function trioRoles(t) {
+  const head = dir => sh(dir, 'git', ['rev-parse', 'HEAD'])
+  return {
+    planner: () => plan({
+      tasks: [{ ...task('T1', ['src/slug.js']), repo: 'lib' }, { ...task('T2', ['src/main.js'], ['T1']), repo: 'app' }],
+      checks: [
+        { name: 'lib tests', command: `cd ${t.lib} && npm test`, kind: 'test', required: true },
+        { name: 'test', command: 'npm test', kind: 'test', required: true, covers: ['app', 'lib'] },
+      ],
+    }),
+    tester: () => testOut([{ ...check('lib tests'), command: `cd ${t.lib} && npm test` }, check('test')], { headSha: head(t.app), heads: { lib: head(t.lib) } }),
+    builder: ({ cwd, schema }) => {
+      const repo = schema.properties.repo.const
+      const file = repo === 'lib' ? 'slug.js' : 'main.js'
+      mkdirSync(join(cwd, 'src'), { recursive: true })
+      writeFileSync(join(cwd, 'src', file), 'export {}\n')
+      sh(cwd, 'git', ['add', '.'])
+      sh(cwd, 'git', ['commit', '-qm', `feat: ${file}`])
+      return { status: 'done', completedTaskIds: [repo === 'lib' ? 'T1' : 'T2'], headSha: head(cwd), commits: [head(cwd)], filesChanged: [`src/${file}`], branch: sh(cwd, 'git', ['branch', '--show-current']), worktreePath: cwd, notes: '', blockers: [], repo }
+    },
+  }
+}
+const trioAdapter = (t, over = {}) => fakeAdapter({ ...trioRoles(t), ...over })
+
+test('the runner runs a builder in the repository it works in, and opens each tool to the run\'s other repositories', async () => {
+  const t = trio()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Use the library', flags: FULL }, t.app)
+    const adapter = trioAdapter(t)
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+    const builders = adapter.calls.filter(c => c.role === 'builder')
+    assert.deepEqual(builders.map(c => c.cwd), [t.lib, t.app], 'the library first, each in its own repository')
+    assert.deepEqual(builders[0].readDirs, [t.app, t.docs])
+    assert.deepEqual(builders.map(c => c.writableDirs), [[], []], 'a builder gets only its own repository')
+    const tester = adapter.calls.find(c => c.role === 'tester')
+    assert.equal(tester.cwd, t.app)
+    assert.deepEqual(tester.writableDirs, [t.lib], 'a check may write output in another writable repository, never a read-only one')
+    assert.deepEqual(adapter.calls.find(c => c.role === 'reviewer').writableDirs, [])
+    assert.equal(sh(t.lib, 'git', ['log', '-1', '--format=%s']), 'feat: slug.js')
+    assert.equal(sh(t.app, 'git', ['log', '-1', '--format=%s']), 'feat: main.js')
+  } finally { t.cleanup() }
+})
+
+test('an agent that changes a repository it was not working in stops the run, whatever its role', async () => {
+  for (const [name, over, why] of [
+    ['builder writes in a read-only repository', (t, r) => ({ builder: req => { if (req.schema.properties.repo.const === 'lib') writeFileSync(join(t.docs, 'x.txt'), 'x'); return r.builder(req) } }), /the builder changed the working tree of repository "docs"/],
+    ['library builder commits in the application', (t, r) => ({ builder: req => { if (req.schema.properties.repo.const === 'lib') { writeFileSync(join(t.app, 'y.txt'), 'y'); sh(t.app, 'git', ['add', '.']); sh(t.app, 'git', ['commit', '-qm', 'y']) } return r.builder(req) } }), /the builder changed repository "app", which it was not working in \(head\)/],
+    ['tester leaves output in a read-only repository', (t, r) => ({ tester: req => { writeFileSync(join(t.docs, 'coverage.json'), '{}'); return r.tester(req) } }), /the tester changed the working tree of repository "docs"/],
+    ['library builder writes the run state', (t, r) => ({ builder: req => { if (req.schema.properties.repo.const === 'lib') writeFileSync(join(t.app, '.git', 'areteloop', 'runs', readFileSync(join(t.app, '.git', 'areteloop', 'current'), 'utf8').trim(), 'notes.txt'), 'x'); return r.builder(req) } }), /the builder changed areteloop's run state/],
+    ['reviewer edits the library', t => ({ reviewer: () => { writeFileSync(join(t.lib, 'README.md'), 'edited'); return reviewOut() } }), /the reviewer changed repository "lib", which it was not working in \(tracked files\)/],
+  ]) {
+    const t = trio()
+    try {
+      const args = prepare({ phase: 'all', requirement: 'Use the library', flags: FULL }, t.app)
+      const result = await runWorkflow(args, trioAdapter(t, over(t, trioRoles(t))), { log: () => {} })
+      assert.equal(result.terminationReason, 'guard_violation', `${name}: ${result.detail}`)
+      assert.match(result.detail, why, name)
+    } finally { t.cleanup() }
+  }
+})
+
+test('a tester may leave untracked output in another writable repository its checks cover', async () => {
+  const t = trio()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Use the library', flags: FULL }, t.app)
+    const roles = trioRoles(t)
+    let n = 0
+    // The baseline test pass leaves a coverage file in the library, which is removed again before the build.
+    const adapter = trioAdapter(t, { tester: req => { if (n++ === 0) writeFileSync(join(t.lib, 'coverage.json'), '{}'); return { ...roles.tester(req), workingTreeClean: n > 1 } }, builder: req => { rmSync(join(t.lib, 'coverage.json'), { force: true }); return roles.builder(req) } })
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  } finally { t.cleanup() }
+})
+
+test('the Claude adapter lets an agent read the run\'s other repositories', async () => {
+  const log = join(mkdtempSync(join(tmpdir(), 'areteloop-log-')), 'argv.jsonl')
+  const bin = fakeBin('claude', `
+const fs = require('fs'); fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+console.log(JSON.stringify({ result: '{"ok": true}', usage: { input_tokens: 1, output_tokens: 1 }, num_turns: 1 }))`)
+  const saved = process.env.PATH
+  process.env.PATH = `${bin}:${saved}`
+  try {
+    const claude = await import('../runner/adapters/claude.mjs')
+    const res = await claude.run({ role: 'builder', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: false, cwd: dirname(log), readDirs: ['/work/app', '/work/docs'] })
+    assert.deepEqual(res.output, { ok: true })
+    const argv = JSON.parse(readFileSync(log, 'utf8').trim())
+    assert.ok(argv.join(' ').includes('--add-dir /work/app --add-dir /work/docs'), argv.join(' '))
+  } finally { process.env.PATH = saved }
 })

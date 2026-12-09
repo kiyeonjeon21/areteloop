@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url'
 import { prepare, parseUserArgs, stop, status, statusData, CAPABILITIES } from '../plugin/scripts/state.mjs'
 import { decide } from '../plugin/scripts/hook.mjs'
 import { resolveRegistry, loadConfig, dependencyCycle } from '../plugin/scripts/lib.mjs'
-import { main as runnerMain } from '../runner/cli.mjs'
 import { runLoop, runRoadmap, baseArgs, happy, plan, task, spec } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -275,7 +274,7 @@ test('the workflows refuse repository arguments this version cannot honor', asyn
   assert.match(bad.result.detail, /dependencies must name registered repositories/)
 })
 
-test('preflight shows the registry, capabilities say what each path supports, and the runner refuses multiRepo before any change', async () => {
+test('preflight shows the registry, and capabilities say what each path supports', async () => {
   const p = pair()
   try {
     local(p.app, registered(p))
@@ -286,15 +285,9 @@ test('preflight shows the registry, capabilities say what each path supports, an
     assert.deepEqual(pre.registry.errors, [])
     const caps = JSON.parse(execFileSync('node', [STATE, 'capabilities'], { cwd: p.app, encoding: 'utf8', env }))
     assert.deepEqual(caps, CAPABILITIES)
-    assert.equal(caps.runner.multiRepo, false)
+    assert.equal(caps.runner.multiRepo.writeOtherRepositories, true)
+    assert.equal(caps.runner.multiRepo.checkBeforeEachCommand, false)
     assert.equal(caps.plugin.multiRepo.writeOtherRepositories, true)
-
-    let err = ''
-    const code = await runnerMain(['run', 'Use the library', '--harness', 'codex'], { cwd: p.app, out: () => {}, err: s => { err += s }, adapters: { codex: {} } })
-    assert.equal(code, 2)
-    assert.match(err, /does not support multiRepo yet/)
-    assert.equal(sh(p.app, 'git', ['branch', '--show-current']), 'main')
-    assert.equal(existsSync(join(p.app, '.git', 'areteloop', 'current')), false)
   } finally { p.cleanup() }
 })
 
@@ -384,13 +377,6 @@ test('found in review: a revised plan, the scoper\'s questions, pr mode from the
     assert.throws(() => prepare({ phase: 'build' }, p.app), /pr mode is not supported/)
     assert.throws(() => prepare(parseUserArgs('resume', ''), p.app), /pr mode is not supported/)
     assert.equal(sh(p.app, 'git', ['branch', '--show-current']), 'main', 'refused before any branch')
-
-    // The runner follows the run on resume, not the configuration of the moment.
-    writeFileSync(join(p.app, '.claude', 'areteloop.local.json'), JSON.stringify({}))
-    let err = ''
-    const code = await runnerMain(['resume', '--harness', 'codex'], { cwd: p.app, out: () => {}, err: s => { err += s }, adapters: { codex: {} } })
-    assert.equal(code, 2)
-    assert.match(err, /does not support multiRepo yet/)
   } finally { p.cleanup() }
 })
 
