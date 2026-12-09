@@ -240,6 +240,7 @@ areteloop keeps these apart from failing tests:
 - If a required check cannot run on the unchanged code, the planner revises the checks once and the baseline is measured again. A check the guard still refuses stops the run with `check_blocked`.
 - Checks run in your login shell, through Claude Code's Bash tool, and the planner is told which one. In zsh, an unquoted glob that matches no file stops the command with "no matches found".
 - In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by the shell or by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
+- A builder that finds a failing check cannot pass whatever the code does, because the command itself is wrong (for example an inline `node -e` script that does not parse), names it instead of failing the build. That check goes back to the planner, within the same one revision per run; the tester then runs the revised command, and its result decides.
 - The tester has to report a refused check as blocked, and only such a check, and a command the shell rejected as `shell`, not as a failing check; the plugin checks both.
 
 Answers you give with `/areteloop:resume` reach the stored plan: the planner applies them to the checks before testing, and builders see them too.
@@ -457,7 +458,7 @@ Termination reasons:
 | `budget_reached` | The run reached `--max-minutes` or `--max-tokens`. Passed milestones are kept; resume continues. |
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
-| `check_invalid` | A required check is still rejected by its own tool (for example an unknown option) after the planner revised it. Resume with the corrected command. |
+| `check_invalid` | A required check is still rejected by its own tool (for example an unknown option), or a builder still finds it cannot pass whatever the code does, after the planner revised it. Resume with the corrected command. |
 | `stopped_after_milestone` | The roadmap stopped after the milestone you named with `--until`, or after the one in progress when you ran `/areteloop:stop --after-milestone`. Resume to build the rest. |
 | `unknown_milestone` | `--until` named no milestone of the roadmap; nothing was built. |
 | `check_timeout` | A required check was still running at the longest time limit, 30 minutes. Resume with a split command in your answer. |

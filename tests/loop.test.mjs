@@ -1371,3 +1371,30 @@ test('when the definer finds no constraint that prevents a live check, the run g
   assert.notEqual(result.terminationReason, 'needs_clarification')
   assert.equal(result.gatePassed, false)
 })
+
+test('a check the builder finds broken goes back to the planner once, instead of failing the build', async () => {
+  // Found in a real run: a planned `node -e` check whose quoting broke its own JavaScript could never
+  // pass, the builder said so, and the run stopped with build_failed.
+  const brokenTest = testOut([check('test', 'failed', [{ id: 'SyntaxError', message: 'missing ) after argument list' }]), check('lint')])
+  const reason = 'the apostrophe in s(\'It\'s\') ends the JavaScript string inside node -e; no code change can fix it'
+  const brokenBuild = built([], sha(2), { status: 'failed', commits: [], blockers: ['the check is broken'], brokenChecks: [{ name: 'test', why: reason }] })
+  const revised = { checks: [{ name: 'test', command: 'npm test -- --fixed', kind: 'test', required: true }, { name: 'lint', command: 'npm run lint', kind: 'lint', required: false }], notes: 'fixed quoting' }
+  const r = await runLoop(baseArgs(), happy({
+    planner: [plan(), revised], tester: [green(), brokenTest, green()], builder: [built(['T1']), brokenBuild],
+  }))
+  assert.equal(r.result.terminationReason, 'quality_gate_passed', r.result.detail)
+  const revise = r.calls.find(c => c.label === 'revise checks')
+  assert.ok(revise)
+  assert.match(revise.prompt, /The builder found that these checks cannot pass whatever the code does/)
+  assert.ok(revise.prompt.includes(reason.slice(0, 40)))
+  assert.deepEqual(r.calls.map(c => c.label).slice(r.calls.findIndex(c => c.label === 'build F1.1 #2')), ['build F1.1 #2', 'revise checks', 'test #2', 'review #2', 'simplify #2', 'judge #2', 'ship'])
+
+  // Still broken after the revision: the run stops and says which check, instead of looping.
+  const again = await runLoop(baseArgs(), happy({ planner: [plan(), revised], tester: [green(), brokenTest, brokenTest], builder: [built(['T1']), brokenBuild, brokenBuild] }))
+  assert.equal(again.result.terminationReason, 'check_invalid')
+  assert.match(again.result.detail, /The builder found these required checks cannot pass whatever the code does, after a revision of the checks:\n- test: `npm test -- --fixed` \(broken\)/)
+
+  // A name that is not a planned check changes nothing: the build failed.
+  const unknown = await runLoop(baseArgs(), happy({ tester: [green(), brokenTest], builder: [built(['T1']), { ...brokenBuild, brokenChecks: [{ name: 'other', why: 'x' }] }] }))
+  assert.equal(unknown.result.terminationReason, 'build_failed')
+})
