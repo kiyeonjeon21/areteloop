@@ -1099,7 +1099,7 @@ function completedFrom(evs) {
 // finish / note / status
 // ---------------------------------------------------------------------------
 
-const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace', 'tokensSpent', 'milestoneStats', 'path']
+const RESULT_KEYS = ['status', 'terminationReason', 'detail', 'shipped', 'gatePassed', 'phase', 'iterations', 'agentCalls', 'modelFallbacks', 'head', 'completedTaskIds', 'unresolved', 'preexistingFailures', 'localIntegration', 'nextSteps', 'summary', 'prUrl', 'simplifyOutcome', 'ship', 'simplify', 'trace', 'tokensSpent', 'milestoneStats', 'path']
 
 // The report the workflow's recorder step returned, as recorded by the hook, if it is newer
 // than the start of the current phase invocation.
@@ -1634,6 +1634,10 @@ export function status(runId, cwd, { asJson = false } = {}) {
     if (result.preexistingFailures && result.preexistingFailures.length) {
       lines.push('Pre-existing failures (also failing before the run, not blocking):')
       for (const p of result.preexistingFailures) lines.push(`  - ${p.name}: ${p.failures.join(', ')}`)
+    }
+    if (Array.isArray(result.localIntegration) && result.localIntegration.length) {
+      lines.push('Verified only locally:')
+      for (const u of result.localIntegration) lines.push(`  - ${u}`)
     }
     if (result.unresolved && result.unresolved.length) {
       lines.push('Unresolved:')

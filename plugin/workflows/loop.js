@@ -1506,7 +1506,7 @@ function reposContext() {
   if (writable.length) {
     lines.push('Other writable repositories of this run:')
     for (const r of writable) lines.push(`- ${r.id}: ${r.root} (${r.visibility})${r.runBranch ? `, run branch ${r.runBranch}, base ${r.baseSha}, current HEAD ${S.heads[r.id] || r.headSha}` : ''}`)
-    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` (never `cd <its path> && git ...`, which Claude Code does not run unattended), and run any other command as `cd <its path> && <command>`.')
+    lines.push('Your shell always starts in the repository root above, and a `cd` does not carry over to your next command. To work in another repository, read and edit its files by absolute path, run git as `git -C <its path> ...` with the path written out (never `cd <its path> && git ...`, which Claude Code does not run unattended, and never a path from a shell variable, which the plugin refuses for commands that change something), and run any other command as `cd <its path> && <command>`.')
   }
   if (readOnly.length) {
     lines.push('Other repositories registered for this run, read-only: read their files by absolute path and inspect them with read-only git commands such as `git -C <path> log`, `show`, `diff` or `grep`. Never change them, never commit, build, install or run checks in them.')

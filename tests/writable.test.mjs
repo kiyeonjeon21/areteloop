@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { prepare, parseUserArgs, stop, status, statusData } from '../plugin/scripts/state.mjs'
+import { prepare, parseUserArgs, stop, status, statusData, finalizeRun } from '../plugin/scripts/state.mjs'
 import { decide, screenOutput } from '../plugin/scripts/hook.mjs'
 import { runLoop, runRoadmap, baseArgs, happy, plan, task, spec, testOut, check, built, verdict, sha, BASE, finding, reviewOut } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
@@ -68,6 +68,12 @@ test('a run branches every writable repository, marks it, and passes its branch,
     assert.match(status(args.runId, t.app), new RegExp(`lib at ${t.lib}: branch ${name}, 0 commit\\(s\\) since`))
     commit(t.lib, 'b.txt')
     assert.equal(statusData(args.runId, t.app).repos.find(r => r.id === 'lib').commits, 1)
+
+    // The final report keeps which repositories were verified only against an unmerged branch.
+    const note = `app was verified only against lib's unmerged run branch ${name}: merge lib first.`
+    const result = { status: 'ready', terminationReason: 'quality_gate_passed', detail: '', shipped: false, gatePassed: true, phase: 'all', iterations: 1, agentCalls: 5, head: sha(4), unresolved: [], preexistingFailures: [], localIntegration: [note], nextSteps: [], summary: {} }
+    assert.equal(finalizeRun(t.app, args.runId, result), true)
+    assert.match(status(args.runId, t.app), new RegExp(`Verified only locally:\n  - ${note.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   } finally { t.cleanup() }
 })
 
@@ -327,7 +333,7 @@ test('a run builds each repository with its own builder, providers first, and pa
   assert.deepEqual(builds.map(c => c.label), ['build T1 in lib', 'build T2 in app'])
   assert.match(builds[0].prompt, new RegExp(`Implement the tasks in repository "lib" at ${LIB}, on its run branch areteloop/20261129-120000-ab12`))
   assert.match(builds[0].prompt, new RegExp(`git -C ${LIB} commit`))
-  assert.match(builds[0].prompt, /never `cd <its path> && git \.\.\.`/)
+  assert.match(builds[0].prompt, /never `cd <its path> && git \.\.\.`.*and never a path from a shell variable/)
   assert.match(builds[1].prompt, /Implement the tasks on the run branch .* in the main repository and commit them there\. Report "repo": "app"/)
   assert.deepEqual([result.head, result.heads], [sha(4), { lib: sha(3) }])
   const tester = calls.find(c => c.role === 'tester' && c.label === 'test #1')
