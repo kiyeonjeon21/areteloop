@@ -94,18 +94,23 @@ export function screenHead(out, cwd) {
 // The workflow skips the re-test after a simplification that changed only documentation (#73), so
 // the simplifier's filesChanged must be exactly what changed since the commit the tester last tested,
 // and its commitSha must be HEAD. Its word alone would let a code change through untested.
-export function screenSimplified(out, cwd) {
+// Across several repositories it is checked in the repository it names, against the HEAD the tester
+// reported for that repository.
+export function screenSimplified(out, cwd, target = {}) {
   const root = mainRoot(cwd)
   const runId = out.run && out.run.runId
   if (!root || typeof runId !== 'string' || !SAFE_ID.test(runId)) return null
-  const head = git(['rev-parse', 'HEAD'], cwd, { allowFail: true })
+  const dir = target.dir || cwd
+  const other = target.repo && !target.repo.primary ? target.repo.id : null
+  const head = git(['rev-parse', 'HEAD'], dir, { allowFail: true })
   if (!head || !/^[0-9a-f]{40}$/.test(head)) return null
   const sha = String(out.commitSha || '').trim().toLowerCase()
   if (sha.length < 7 || !head.startsWith(sha)) return deny(`commitSha must be the HEAD of your working directory, ${head}. Submit again with that value.`)
-  const testers = events(root, runId).filter(e => e.role === 'tester' && e.output && typeof e.output.headSha === 'string' && /^[0-9a-f]{7,40}$/.test(e.output.headSha))
-  const tested = testers.length ? testers[testers.length - 1].output.headSha : ''
+  const testedIn = e => (other ? (e.output.heads || {})[other] : e.output.headSha)
+  const testers = events(root, runId).filter(e => e.role === 'tester' && e.output && typeof testedIn(e) === 'string' && /^[0-9a-f]{7,40}$/.test(testedIn(e)))
+  const tested = testers.length ? testedIn(testers[testers.length - 1]) : ''
   if (!tested) return null
-  const actual = (git(['diff', '--name-only', tested, head], cwd, { allowFail: true }) || '').split('\n').filter(Boolean).sort()
+  const actual = (git(['diff', '--name-only', tested, head], dir, { allowFail: true }) || '').split('\n').filter(Boolean).sort()
   const said = [...new Set((Array.isArray(out.filesChanged) ? out.filesChanged : []).map(f => String(f).replace(/^\.\//, '')))].sort()
   if (actual.join('\n') === said.join('\n')) return null
   const missing = actual.filter(f => !said.includes(f))
@@ -132,7 +137,7 @@ export function targetOf(out, cwd) {
 // refuses git changes elsewhere, but a script can still write anywhere; this catches it afterwards.
 export function screenOtherRepositories(target, cwd) {
   const run = target.run
-  if (!target.repo) return deny('in a run with several writable repositories a builder reports the repository it worked in ("repo")')
+  if (!target.repo) return deny('in a run with several writable repositories a builder or simplifier reports the repository it worked in ("repo")')
   const root = mainRoot(cwd)
   const recorded = recordedHeads(run, events(root, run.runId))
   const primary = run.repos.find(r => r.primary)
@@ -339,11 +344,12 @@ export function screenOutput(input) {
     const attribution = screenAttribution(target.dir)
     if (attribution) return attribution
   }
-  if (role === 'areteloop:builder' && typeof out.headSha === 'string' && target.run) {
+  const wrote = (role === 'areteloop:builder' && typeof out.headSha === 'string') || (role === 'areteloop:simplifier' && typeof out.changed === 'boolean')
+  if (wrote && target.run) {
     const others = screenOtherRepositories(target, cwd)
     if (others) return others
   }
-  if (role === 'areteloop:builder' && typeof out.headSha === 'string') {
+  if (wrote) {
     const paths = screenLocalPaths(out, cwd, target)
     if (paths) return paths
   }
@@ -364,7 +370,7 @@ export function screenOutput(input) {
     if (tree) return tree
   }
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') return screenHead(out, target.dir)
-  if (role === 'areteloop:simplifier' && out.changed === true) return screenSimplified(out, cwd)
+  if (role === 'areteloop:simplifier' && out.changed === true) return screenSimplified(out, cwd, target)
   // The light path's scoper plans checks too, inside its plan.
   const planned = role === 'areteloop:scoper' ? out.plan && out.plan.checks : out.checks
   if (!Array.isArray(planned)) return null

@@ -182,6 +182,7 @@ Before any change, the baseline runs the plan's project-wide checks (kinds `test
 Probes for the change itself (`e2e`, `other`) run only after the build: on unchanged code they cannot pass, and a probe for code that does not exist yet can hang.
 Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
 In a roadmap, a milestone that starts on the commit the previous milestone last tested reuses those results as its baseline and runs only the checks they lack; on any other commit the whole baseline runs. The report lists the reused checks under `baselineReused`.
+Across several writable repositories the simplifier runs once in each repository the run changed, a repository others use first, and the checks run again once after all of them, whatever they changed; if they fail, every simplification is reverted, the last first.
 After a simplification that changed only documentation (Markdown, reStructuredText or plain text outside test and fixture directories), the checks are not run again; the plugin verifies the simplifier's list of changed files against the commit.
 
 Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 seconds), raised to twice the longest time the check has taken in this run or an earlier milestone, and at most 1800 seconds (30 minutes).
@@ -317,7 +318,7 @@ Claude Code's own model settings also apply, for example `ANTHROPIC_DEFAULT_OPUS
 ## Other repositories
 
 A run can read and change other git repositories you register, for example a library your application uses and the application itself.
-This is new: the run's checks must name the repository they run in, repositories that change together need a check that runs them together, and the simplifier does not run when another repository is writable (`docs/MULTIREPO.md` lists what is still planned).
+This is new: the run's checks must name the repository they run in, and repositories that change together need a check that runs them together (`docs/MULTIREPO.md` lists what is still planned).
 
 A monorepo needs none of this: it is one git repository, however many packages it has.
 

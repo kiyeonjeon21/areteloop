@@ -66,6 +66,8 @@ If it changes code, verification runs again; a regression is reverted with `git 
 **Why.** Simplifying failing code mixes two problems.
 Running it every iteration would churn code that already passed review.
 
+**Across repositories.** With several writable repositories, one simplifier runs in each repository the run changed, a repository others use first, like the builders. The checks then run once, even when every change was documentation: the documentation-only shortcut relies on the primary's tested HEAD, and keeping one per repository was not worth the saved test pass. When they fail, every simplification is reverted, the last first, and the checks run again. Finding which repository's simplification broke them would take a test pass per repository, and a simplification is optional by nature.
+
 ## Parallelism only for declared, disjoint work
 
 **Choice.** Tasks are ordered into dependency waves.

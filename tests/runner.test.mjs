@@ -43,7 +43,7 @@ function fakeAdapter(over = {}) {
           return { status: 'done', completedTaskIds: ['T1'], headSha: head, commits: [head], filesChanged: ['src/sum.js'], branch: sh(cwd, 'git', ['branch', '--show-current']), worktreePath: cwd, notes: '', blockers: [] }
         },
         reviewer: () => reviewOut(),
-        simplifier: () => noSimplify,
+        simplifier: ({ schema }) => (schema.properties.repo ? { ...noSimplify, repo: schema.properties.repo.const } : noSimplify),
         judge: () => verdict('PASS'),
         shipper: () => shipped(),
         ...over,
@@ -325,6 +325,7 @@ test('the runner runs a builder in the repository it works in, and opens each to
     assert.equal(tester.cwd, t.app)
     assert.deepEqual(tester.writableDirs, [t.lib], 'a check may write output in another writable repository, never a read-only one')
     assert.deepEqual(adapter.calls.find(c => c.role === 'reviewer').writableDirs, [])
+    assert.deepEqual(adapter.calls.filter(c => c.role === 'simplifier').map(c => c.cwd), [t.lib, t.app], 'a simplifier works in its repository too')
     assert.equal(sh(t.lib, 'git', ['log', '-1', '--format=%s']), 'feat: slug.js')
     assert.equal(sh(t.app, 'git', ['log', '-1', '--format=%s']), 'feat: main.js')
   } finally { t.cleanup() }
