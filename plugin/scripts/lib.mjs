@@ -1,8 +1,9 @@
 // Shared helpers for areteloop scripts. Node.js built-ins only.
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, readdirSync, statSync, renameSync, realpathSync } from 'node:fs'
-import { join, dirname, resolve as resolvePath } from 'node:path'
+import { join, dirname, basename, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
@@ -67,6 +68,23 @@ export function dirtyFiles(root) {
     .filter(Boolean)
     .map(l => l.slice(3))
     .filter(p => !OWN_PATHS.some(own => p.replace(/^"|"$/g, '').startsWith(own)))
+}
+
+// How a repository the run must not change looks: its HEAD, the files git shows as changed, and a
+// digest of the changes themselves (git status, the diff of tracked files from HEAD, and the content
+// of up to 200 untracked files), so the hook notices when an agent's command changed it. null when
+// git cannot read it.
+export function repoSnapshot(root) {
+  const status = git(['status', '--porcelain', '--untracked-files=all'], root, { allowFail: true, trim: false })
+  if (status === null) return null
+  const head = git(['rev-parse', '--verify', '-q', 'HEAD'], root, { allowFail: true }) || ''
+  const hash = createHash('sha256').update(head).update('\0').update(status).update('\0')
+  hash.update(git(['diff', '--no-ext-diff', '--binary', 'HEAD'], root, { allowFail: true, trim: false }) || '')
+  const lines = status.split('\n').filter(Boolean)
+  for (const l of lines.filter(x => x.startsWith('?? ')).slice(0, 200)) {
+    try { hash.update('\0').update(readFileSync(join(root, l.slice(3).replace(/^"|"$/g, '')))) } catch {}
+  }
+  return { head, files: lines.map(l => l.slice(3)).slice(0, 50), digest: hash.digest('hex').slice(0, 20) }
 }
 
 // Run state lives in the repository's git directory, shared by all worktrees. It is never
@@ -206,7 +224,10 @@ export const REPO_ID = /^[a-z][a-z0-9-]{0,39}$/
 function validateMultiRepo(m, source) {
   const errors = []
   if (!m || typeof m !== 'object' || Array.isArray(m)) return [`${source}: multiRepo must be an object`]
-  for (const k of Object.keys(m)) if (!['primary', 'repositories', 'dependencies'].includes(k)) errors.push(`${source}: unknown key "multiRepo.${k}"`)
+  for (const k of Object.keys(m)) if (!['primary', 'repositories', 'dependencies', 'confidentialTerms'].includes(k)) errors.push(`${source}: unknown key "multiRepo.${k}"`)
+  if (m.confidentialTerms !== undefined && !(Array.isArray(m.confidentialTerms) && m.confidentialTerms.length <= 100 && m.confidentialTerms.every(t => typeof t === 'string' && t.trim().length >= 3 && t.length <= 200 && !t.includes('\n')))) {
+    errors.push(`${source}: multiRepo.confidentialTerms must be a list of up to 100 words or phrases, each 3 to 200 characters on one line`)
+  }
   if (m.primary !== undefined && (typeof m.primary !== 'string' || !REPO_ID.test(m.primary))) errors.push(`${source}: multiRepo.primary must be a repository id`)
   if (m.repositories !== undefined && !Array.isArray(m.repositories)) errors.push(`${source}: multiRepo.repositories must be a list`)
   const ids = new Set()
@@ -302,8 +323,10 @@ export function loadConfig(root, flags = {}) {
 // Each repository remembers which file granted its access, because write access to a repository
 // other than the primary counts only from the local file (see resolveRegistry).
 function mergeMultiRepo(prev, next, from) {
-  const out = prev ? { primary: prev.primary, repositories: prev.repositories.map(r => ({ ...r })), dependencies: prev.dependencies.slice() } : { repositories: [], dependencies: [] }
+  const out = prev ? { primary: prev.primary, repositories: prev.repositories.map(r => ({ ...r })), dependencies: prev.dependencies.slice(), confidentialTerms: prev.confidentialTerms.slice() } : { repositories: [], dependencies: [], confidentialTerms: [] }
   if (next.primary) out.primary = next.primary
+  // Terms only add: every file's terms count, so no file can take another's away.
+  for (const t of next.confidentialTerms || []) if (!out.confidentialTerms.includes(t.trim())) out.confidentialTerms.push(t.trim())
   for (const r of next.repositories || []) {
     let cur = out.repositories.find(x => x.id === r.id)
     if (!cur) { cur = { id: r.id }; out.repositories.push(cur) }
@@ -384,7 +407,7 @@ export function resolveRegistry(root, multiRepo) {
     r.remote = remote ? redact(remote) : null
     delete r.accessFrom
   }
-  return { repos, dependencies, primary: primary ? primary.id : null, errors, warnings }
+  return { repos, dependencies, primary: primary ? primary.id : null, confidentialTerms: (multiRepo.confidentialTerms || []).slice(), errors, warnings }
 }
 
 // The first cycle in a consumer -> provider graph, as a list of ids, or null.
@@ -519,6 +542,48 @@ export function recordedHeads(run, evs) {
     if (h && id in heads) heads[id] = h
   }
   return heads
+}
+
+// What a run commits to a public repository, or one whose visibility is unknown, must not name a
+// private or internal repository of the run (docs/MULTIREPO.md, decision 7): its path, its remote,
+// its id or directory name, or a term the user listed in multiRepo.confidentialTerms. A name the
+// public repository already used at the run's base is no sign of disclosure ("app" in a library's
+// README), so names count only when they are new there; paths, remotes and listed terms always count.
+// Returns the terms to look for, each with a regular expression and what it is; [] when none apply.
+export const OPEN_VISIBILITY = ['public', 'unknown']
+export function disclosureTerms(run, repo, dir) {
+  if (!run || !Array.isArray(run.repos) || !repo || !OPEN_VISIBILITY.includes(repo.visibility)) return []
+  const base = repo.primary ? run.repo && run.repo.baseSha : repo.baseSha
+  const terms = []
+  const add = (text, what, always) => {
+    const t = String(text || '').trim()
+    if (t.length < 3 || terms.some(x => x.text.toLowerCase() === t.toLowerCase())) return
+    terms.push({ text: t, what, always })
+  }
+  for (const r of run.repos.filter(x => x.id !== repo.id && !OPEN_VISIBILITY.includes(x.visibility))) {
+    const of = `${r.visibility} repository "${r.id}"`
+    add(r.root, `the path of ${of}`, true)
+    try { add(realpathSync(r.root), `the path of ${of}`, true) } catch {}
+    const remote = typeof r.remote === 'string' ? r.remote.replace(/\.git$/, '') : ''
+    if (remote) {
+      add(remote, `the remote of ${of}`, true)
+      const m = remote.match(/[:/]([^/:@]+)\/([^/:]+)$/)
+      if (m) { add(`${m[1]}/${m[2]}`, `the remote of ${of}`, true); add(m[2], `the name of ${of}`, false) }
+    }
+    add(r.id, `the id of ${of}`, false)
+    add(basename(r.root), `the directory name of ${of}`, false)
+  }
+  for (const t of run.confidentialTerms || []) add(t, 'a term listed in multiRepo.confidentialTerms', true)
+  const live = terms.filter(t => t.always || !(SHA.test(String(base || '')) && git(['grep', '-q', '-i', '-w', '-F', '-e', t.text, base, '--'], dir, { allowFail: true }) !== null))
+  return live.map(t => {
+    const body = t.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return { ...t, re: new RegExp(`${/^\w/.test(t.text) ? '(?<![\\w])' : ''}${body}${/\w$/.test(t.text) ? '(?![\\w])' : ''}`, 'i') }
+  })
+}
+
+// The terms a text names, as "<term>" (<what it is>).
+export function disclosedIn(text, terms) {
+  return terms.filter(t => t.re.test(String(text || ''))).map(t => `"${t.text}" (${t.what})`)
 }
 
 // Whether a path, resolved from cwd without following links, is inside dir.

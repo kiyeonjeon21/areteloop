@@ -14,7 +14,7 @@
 
 import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads } from './lib.mjs'
+import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
@@ -70,8 +70,17 @@ export function screenTree(cwd, out) {
   const last = testers[testers.length - 1]
   if (!last || last.output.workingTreeClean === false) return null
   const status = (git(['status', '--porcelain', '--untracked-files=all'], root, { allowFail: true }) || '').split('\n').filter(Boolean)
-  if (!status.length) return null
-  return deny(`the working tree changed after the tester found it clean, so your report is not accepted yet:\n${status.slice(0, 15).map(l => `  ${l}`).join('\n')}\nA command you ran wrote these files. Undo exactly that: \`git restore -- <file> ...\` for each modified file (named one by one), and \`mv <new file> <the scratch directory>/\` for each new one. Then submit again. Send any command's output into the scratch directory, never into the project.`)
+  // With other writable repositories, the tester found each of them clean too (screenTestedHeads).
+  const run = readJSON(join(runDir(root, runId), 'run.json'))
+  const others = []
+  for (const r of run ? participants(run) : []) {
+    const lines = (git(['status', '--porcelain', '--untracked-files=all'], r.root, { allowFail: true }) || '').split('\n').filter(Boolean)
+    for (const l of lines) others.push(`  ${l} (in ${r.root})`)
+  }
+  if (!status.length && !others.length) return null
+  if (!others.length) return deny(`the working tree changed after the tester found it clean, so your report is not accepted yet:\n${status.slice(0, 15).map(l => `  ${l}`).join('\n')}\nA command you ran wrote these files. Undo exactly that: \`git restore -- <file> ...\` for each modified file (named one by one), and \`mv <new file> <the scratch directory>/\` for each new one. Then submit again. Send any command's output into the scratch directory, never into the project.`)
+  const all = [...status.map(l => `  ${l} (in ${root})`), ...others]
+  return deny(`the working trees changed after the tester found them clean, so your report is not accepted yet:\n${all.slice(0, 15).join('\n')}\nA command you ran wrote these files. Undo exactly that, in the repository named: \`git -C <repository> restore -- <file> ...\` for each modified file (named one by one, relative to that repository), and \`mv <repository>/<new file> <the scratch directory>/\` for each new one. Then submit again. Send any command's output into the scratch directory, never into a repository.`)
 }
 
 export function screenHead(out, cwd) {
@@ -181,6 +190,66 @@ export function screenLocalPaths(out, cwd, target = {}) {
   return deny(`this run's commits in repository "${mine.id}" add a path to another repository of the run, which works only on this machine:\n${[...new Set(hits)].slice(0, 10).join('\n')}\nRemove it in a new commit (history is never rewritten). To use another repository's local code, link it only in files git ignores (for example \`npm link\` or a symbolic link in node_modules), or keep the dependency as the repository already declares it. Then submit again.`)
 }
 
+// After a builder or simplifier: the guard checked each git commit it ran, but a script can commit
+// too. Every commit the run made in a public repository (or one of unknown visibility), its message
+// and every line it added, must name no private or internal repository of the run (lib.mjs
+// disclosureTerms). A commit is never rewritten, so the agent cannot fix this: it reports failure,
+// and the user decides.
+export function screenDisclosure(out, cwd, target = {}) {
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  const run = target.run || (root && typeof runId === 'string' && SAFE_ID.test(runId) ? readJSON(join(runDir(root, runId), 'run.json')) : null)
+  if (!run || !Array.isArray(run.repos) || out.status === 'failed') return null
+  const mine = target.repo || run.repos.find(r => r.primary)
+  const dir = target.dir || cwd
+  const base = mine.primary ? run.repo && run.repo.baseSha : mine.baseSha
+  if (typeof base !== 'string' || !/^[0-9a-f]{7,40}$/.test(base)) return null
+  const terms = disclosureTerms(run, mine, dir)
+  if (!terms.length) return null
+  const log = git(['-c', 'core.quotePath=false', 'log', '-p', '--no-color', '--no-ext-diff', '--unified=0', '--format=%x00%h%x00%B%x00', `${base}..HEAD`], dir, { allowFail: true, trim: false }) || ''
+  const hits = []
+  const parts = log.split('\0')
+  for (let i = 1; i + 1 < parts.length; i += 3) {
+    const sha = parts[i]
+    const message = disclosedIn(parts[i + 1], terms)
+    if (message.length) hits.push(`- commit ${sha}, its message: names ${message.join(', ')}`)
+    let file = ''
+    for (const line of String(parts[i + 2] || '').split('\n')) {
+      if (line.startsWith('+++ ')) { file = line.slice(4).replace(/^b\//, ''); const n = disclosedIn(file, terms); if (n.length) hits.push(`- commit ${sha}, file name ${file}: names ${n.join(', ')}`); continue }
+      if (!line.startsWith('+')) continue
+      const n = disclosedIn(line.slice(1), terms)
+      if (n.length) hits.push(`- commit ${sha}, ${file}: \`${line.slice(1).trim().slice(0, 120)}\` names ${n.join(', ')}`)
+    }
+  }
+  if (!hits.length) return null
+  return deny(`repository "${mine.id}" is ${mine.visibility}, and the run's commits there name another repository of the run that is not:\n${[...new Set(hits)].slice(0, 10).join('\n')}\nareteloop never rewrites commits, so this cannot be undone here. Report status "failed" with a blocker naming these commits; the user decides what to do with them.`)
+}
+
+// A read-only repository must look after a builder's or simplifier's answer as it did when the run
+// started or was last resumed (state.mjs readOnlySnapshots). The guard refuses the commands it can
+// read; this catches what a script or a path from a variable changed.
+export function screenReadOnly(out, cwd) {
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  const run = root && typeof runId === 'string' && SAFE_ID.test(runId) ? readJSON(join(runDir(root, runId), 'run.json')) : null
+  if (!run || !Array.isArray(run.repos) || out.status === 'failed') return null
+  const since = (run.revalidated && run.revalidated.snapshots) || {}
+  const changed = []
+  for (const r of run.repos.filter(x => !x.primary && x.access !== 'read-write')) {
+    const before = since[r.id] || r.snapshot
+    if (!before || !existsSync(r.root)) continue
+    const now = repoSnapshot(r.root)
+    if (!now || now.digest === before.digest) continue
+    const what = now.head !== before.head ? `HEAD moved from ${before.head.slice(0, 10)} to ${now.head.slice(0, 10)}` : `changed files now: ${now.files.slice(0, 8).join(', ') || 'none'}${before.files.length ? `; before: ${before.files.slice(0, 8).join(', ')}` : ''}`
+    changed.push(`- ${r.id} (${r.root}): ${what}`)
+  }
+  if (!changed.length) return null
+  const list = `read-only repositories of the run changed, and this run may not change them:\n${changed.join('\n')}\n`
+  // The judge cannot undo anything there; a passing verdict waits until the repositories are back.
+  if (out.verdict) return deny(`${list}A run cannot pass while they differ from where it started. Report verdict BLOCKED, naming them.`)
+  return deny(`${list}Undo exactly what your commands did there (restore each file you changed, remove each file you added; never commit, reset or check out there), then submit again. If you did not change them (the user may be working there), report status "failed" with a blocker that says so.`)
+}
+
 // The tester reports the HEAD of every writable repository other than the primary (\`heads\`), and
 // the gate holds each repository's changes untested unless the report matches its current HEAD.
 // Its word is checked against git, as is its claim of a clean tree in each.
@@ -277,6 +346,14 @@ export function screenOutput(input) {
   if (role === 'areteloop:builder' && typeof out.headSha === 'string') {
     const paths = screenLocalPaths(out, cwd, target)
     if (paths) return paths
+  }
+  if ((role === 'areteloop:builder' && typeof out.headSha === 'string') || (role === 'areteloop:simplifier' && typeof out.changed === 'boolean')) {
+    const disclosed = screenDisclosure(out, cwd, target.run ? target : {})
+    if (disclosed) return disclosed
+  }
+  if ((role === 'areteloop:builder' && typeof out.headSha === 'string') || (role === 'areteloop:simplifier' && typeof out.changed === 'boolean') || (role === 'areteloop:judge' && out.verdict === 'PASS')) {
+    const readOnly = screenReadOnly(out, cwd)
+    if (readOnly) return readOnly
   }
   if (role === 'areteloop:tester' && target.run) {
     const heads = screenTestedHeads(out, target.run)

@@ -1517,7 +1517,7 @@ function reposContext() {
   if (readOnly.length) lines.push(`Only the user can make a read-only repository writable, in their own .claude/areteloop.local.json; nothing an agent writes can. If the requirement needs a change in a read-only repository, plan that task in that repository anyway: areteloop stops and tells the user, instead of building around it elsewhere. When asking the user instead, offer only what is possible: they make it writable in .claude/areteloop.local.json, change it themselves first, or narrow the requirement.`)
   if ((A.dependencies || []).length) lines.push(`Dependencies: ${A.dependencies.map(d => `${d.consumer} uses ${d.provider}`).join('; ')}.`)
   const exposed = [primary, ...writable].filter(r => open(r.visibility))
-  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages.`)
+  if (exposed.length && A.repos.some(r => !open(r.visibility))) lines.push(`${exposed.map(r => `Repository "${r.id}" is ${r.visibility}`).join('; ')}: never copy the code, names, paths, plans or other content of the private repositories into ${exposed.length > 1 ? 'their' : 'its'} files or commit messages. areteloop refuses a commit there that names a private repository, and a reviewer reports such content as a blocking security finding.`)
   return lines
 }
 

@@ -340,7 +340,8 @@ The repository the run starts in, the primary, must be in the list, with `"path"
 
 - `id`: lowercase letters, digits and hyphens. `path`: relative to the primary, or absolute; `~` is your home directory. It must be a repository's top directory.
 - `access`: `read-only` (the default) or `read-write`. Write access to a repository other than the primary counts only from `.claude/areteloop.local.json`, never from a file the repository shares: a repository you clone cannot give itself write access to its neighbors. From the shared file it stays read-only, with a warning.
-- `visibility`: `public`, `private`, `internal` or `unknown` (the default, treated like public). It is what you declare, not something areteloop checks with the host. When a writable repository is public and another one is private, every agent is told not to copy the private repository's content into the public one's files or commit messages. This is an instruction, not a check.
+- `visibility`: `public`, `private`, `internal` or `unknown` (the default, treated like public). It is what you declare, not something areteloop checks with the host. When a writable repository is public and another one is private or internal, every agent is told not to copy the private repository's content into the public one's files or commit messages, and areteloop checks it: see Disclosure below.
+- `confidentialTerms`: optional, beside `repositories`, a list of words or phrases (product names, customer names, code names) that must never appear in what a run commits to a public repository. Terms from every configuration file count together; no file can remove another's.
 - `dependencies`: which repository uses which. Cycles are refused. A repository others use is built first.
 - `/areteloop:run` and the other commands stay the same.
 
@@ -361,6 +362,7 @@ areteloop refuses a registry it cannot use before it changes anything: a path th
   - commits made on a run branch outside the run are kept, and tested, reviewed and judged with the run's own changes;
   - a run branch reset or rewritten outside the run loses the work whose commits are gone: those tasks are built again, and in a roadmap the first passed milestone that lost a commit is built and verified again, with every milestone after it, since they were verified on top of it; everything else the run recorded still counts;
   - a read-only repository that moved since the run started is read as it is now.
+- **Disclosure.** A commit to a public repository, or one of unknown visibility, may not name a private or internal repository of the run: its path, its remote, its id or directory name, or one of your `confidentialTerms`. The guard checks the message and every line the commit adds, and refuses the commit before it is made. After each builder the plugin hook checks every commit the run made there, also those a script made; since areteloop never rewrites a commit, the builder can then only report failure, and the run stops for you to decide. A name the public repository already used before the run (a library whose README already says "app") does not count; paths, remotes and your terms always do. Matching is by whole word, ignoring case. This catches names, not paraphrased code or plans: reviewers are told to report such content as a blocking finding, and none of this is a guarantee.
 - **Plans.** A plan that changes a read-only repository stops before anything is built, with the reason `read_only_repository`; make that repository writable in `.claude/areteloop.local.json`, change it yourself, or narrow the requirement, then run again.
 - **Roadmaps.** With other writable repositories, each milestone lists the repositories it changes (`repos`), and its loop is told. The run's time and token limits count the whole run, whatever the number of repositories.
 
@@ -376,8 +378,13 @@ Claude Code itself limits working outside the session's directory: add the other
 Agents run `git -C <path> ...` in them, so allow those commands in your permission rules, or approve them as they come.
 Adding a directory gives Claude Code access, not areteloop permission to change it.
 The guard refuses any git command that changes a repository the run may not change, commits in a writable repository on anything but its run branch, and builders' Edit or Write outside the writable repositories.
+It also refuses shell commands that name a file in a read-only or unregistered repository to write: a redirection (`>`), or the files of `rm`, `cp`, `mv`, `tee`, `sed -i`, `touch`, `mkdir` and the like, also through a symbolic link.
+It reads commands that run other commands: `sh -c`, `eval`, `xargs`, `find -exec`, `parallel`, `watch`, `flock` and the usual wrappers. A directory or a subcommand that comes from their input, or from a variable, counts as unknown, and a git command that changes something there is refused.
 No agent may write `areteloop.json` or `areteloop.local.json`: the configuration that grants access is yours alone.
-That covers the commands the guard can read. A script or a test run by an agent can still write anywhere you can, as described in Permissions; after each builder, the plugin hook also refuses its report when a writable repository other than its own has new commits or uncommitted changes.
+That covers the commands the guard can read. A script or a test run by an agent can still write anywhere you can, as described in Permissions. So the plugin hook also checks afterwards:
+- after each builder, it refuses the report when a writable repository other than its own has new commits or uncommitted changes;
+- after each builder and simplifier, and before a judge's PASS, it refuses the answer when a read-only repository is not as the run found it (its HEAD, the files git shows as changed, and their content), compared with the run's start or its last resume. If the change was not the agent's, for example because you work in that repository yourself, the builder reports failure and the judge BLOCKED, and the run stops;
+- after the reviewer and the judge, it refuses the report when any writable repository has changes the tester did not see; they may undo them by name (`git -C <path> restore -- <file>`, or moving a new file into the scratch directory).
 
 ## Headless use
 

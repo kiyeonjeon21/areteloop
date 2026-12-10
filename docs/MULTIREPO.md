@@ -82,7 +82,11 @@ Each milestone is its own issue and pull requests, with mutation checks, a real 
   - A marker left by a run that is no longer running is replaced and reported. Stop and the end of a run remove the run's markers and keep its branches and commits.
   - With other writable repositories, each roadmap milestone lists the repositories it changes. Time and token limits already counted the whole run.
   - Status shows, per repository, whether the latest test pass ran with its run branch as it is now, and `--json` carries the same.
-- **M6. Hardening, runner and real runs.** Disclosure checks and adversarial guard tests, runner support, and three recorded real runs on synthetic repositories: library and application both writable, a read-only upstream where a needed upstream change is reported as blocked, and a failure followed by resume. User documentation.
+- **M6. Hardening, runner and real runs.** Disclosure checks and adversarial guard tests, runner support, and three recorded real runs on synthetic repositories: library and application both writable, a read-only upstream where a needed upstream change is reported as blocked, and a failure followed by resume. User documentation. Hardening is implemented: `tests/hardening.test.mjs`.
+  - The guard follows `find -exec`, `xargs` (its input is unknown), `parallel`, `watch`, `flock` and more wrappers in every run, and in a run with registered repositories refuses shell commands that name a file to write in a read-only or unregistered repository.
+  - Read-only repositories are snapshotted at the start and at each resume; the hook refuses a builder's or simplifier's answer, and a judge's PASS, while one differs. The reviewer and judge tree screen covers every writable repository, and they may undo their changes there by name.
+  - Disclosure (decision 7): the guard refuses a commit to a public or unknown repository whose message or added lines name a private or internal repository of the run, or a `confidentialTerms` entry; the hook checks every commit of the run afterwards. Agents are told that reviewers report such content as a blocking security finding.
+  - Not yet: runner support, the three recorded real runs, and the simplifier across several writable repositories.
 - **M7. Optional.** Parallel work across repositories and coordinated publishing, only after M6 has held up in real use.
 
 ## Not planned
