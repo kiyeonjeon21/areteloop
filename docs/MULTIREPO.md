@@ -89,7 +89,7 @@ Each milestone is its own issue and pull requests, with mutation checks, a real 
   - Runner: a builder runs in its repository (`codex exec -C`, `opencode --dir`, `claude` with `--add-dir` for the others), the tester and judge may write output in the other writable repositories, and `runner/invariants.mjs` compares every registered repository around each call: tested in `tests/runner.test.mjs`.
   - A real runner run with Codex across a private application, a public writable library and a read-only repository passed its gate (run 50 in RESEARCH.md), after two runs found that a check was counted as running wherever its command mentioned a path; the workflow now follows a check's `cd`s.
   - The three recorded runs through the plugin (runs 51 to 53 in RESEARCH.md): library and application both writable, passed; a read-only upstream that needed a change, stopped with `read_only_repository` before any build; a session killed after the library's commit, then resumed, passed without rebuilding the library.
-  - Not yet: the simplifier across several writable repositories.
+  - The simplifier across several writable repositories: one call per changed repository in dependency order, one re-test, and on a regression every simplification reverted, the last first; the hook checks each in the repository it names.
 - **M7. Optional.** Parallel work across repositories and coordinated publishing, only after M6 has held up in real use.
 
 ## Not planned

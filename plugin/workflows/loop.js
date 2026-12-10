@@ -476,13 +476,8 @@ async function loop() {
       log(`iteration ${it}: ${ev.failing.length} failing check(s); review skipped until checks pass`)
     }
 
-    if (ev.pass && !blocking.length && !S.simplify && !S.light && PARTS.length) {
-      // The simplifier works on one repository's diff; across several it is not run yet.
-      S.simplify = { changed: null, commitSha: '', outcome: 'skipped: several writable repositories', rationale: '' }
-      S.trace.push({ iteration: it, event: 'simplify_skipped', reason: 'several writable repositories' })
-    }
     if (ev.pass && !blocking.length && !S.simplify && !S.light) {
-      const s = await simplifyAndVerify(it)
+      const s = PARTS.length ? await simplifyAcross(it) : await simplifyAndVerify(it)
       ev = s.ev || ev
     }
 
@@ -759,9 +754,14 @@ function repositoryOrder() {
 
 // The builder schema for one repository: it names that repository, as a constant.
 function buildFor(repo) {
-  return Object.assign({}, BUILD, {
-    properties: Object.assign({}, BUILD.properties, { repo: { type: 'string', const: repo.id, description: 'the repository you worked in, exactly as given' } }),
-    required: BUILD.required.concat('repo'),
+  return withRepo(BUILD, repo)
+}
+
+// A writing agent's schema for one repository: it names that repository, as a constant.
+function withRepo(schema, repo) {
+  return Object.assign({}, schema, {
+    properties: Object.assign({}, schema.properties, { repo: { type: 'string', const: repo.id, description: 'the repository you worked in, exactly as given' } }),
+    required: schema.required.concat('repo'),
   })
 }
 
@@ -1039,6 +1039,58 @@ async function simplifyAndVerify(it) {
   S.trace.push({ iteration: it, event: 'simplify_regression_reverted', failing: ev.failing.map(f => f.name) })
   const again = await runTests('Test', it)
   return { s, ev: evaluate(again) }
+}
+
+// With several writable repositories: one simplifier per repository the run changed, a repository
+// others use first, each in its own repository. Then the checks run once, whatever changed: a
+// documentation-only change is not taken on trust across repositories. If they fail, every
+// simplification is reverted, last first; which one broke them is not guessed.
+async function simplifyAcross(it) {
+  const changed = changedRepos()
+  const targets = repositoryOrder().filter(id => changed.includes(id)).map(id => A.repos.find(r => r.id === id))
+  const kept = []
+  const repos = []
+  for (const repo of targets) {
+    const before = repo.primary ? S.head : S.heads[repo.id]
+    const s = await call('simplifier', 'Simplify', it, simplifyPrompt(repo), withRepo(SIMPLIFY, repo), { label: `simplify ${repo.id} #${it}` })
+    if (s.changed) {
+      if (!SHA.test(String(s.commitSha || ''))) throw halt('invalid_agent_output', `The simplifier changed ${repo.id} but reported an invalid commit sha.`)
+      if (repo.primary) setHead(s.commitSha)
+      else S.heads[repo.id] = s.commitSha
+      kept.push({ repo, before, s })
+    }
+    repos.push({ repo: repo.id, changed: s.changed, commitSha: s.commitSha, outcome: s.changed ? 'kept' : 'unchanged', rationale: s.rationale })
+  }
+  S.simplify = { changed: kept.length > 0, commitSha: '', outcome: kept.length ? 'kept' : 'unchanged', rationale: repos.map(r => `${r.repo}: ${r.rationale}`).join('\n'), repos }
+  if (!kept.length) return { ev: null }
+
+  const ev = evaluate(await runTests('Test', it))
+  if (ev.pass) return { ev }
+
+  log(`simplification broke ${ev.failing.length} check(s); reverting it in ${kept.map(k => k.repo.id).join(', ')}`)
+  for (const k of kept.slice().reverse()) {
+    const rv = await call('builder', 'Simplify', it, revertPrompt(k.s, k.before, k.repo), withRepo(REVERT, k.repo), { label: `revert simplify ${k.repo.id} #${it}` })
+    if (!rv.reverted) throw halt('revert_failed', `Simplification caused a regression and could not be reverted in ${k.repo.id}: ${rv.notes}`)
+    if (k.repo.primary) setHead(rv.headSha)
+    else S.heads[k.repo.id] = rv.headSha
+    repos.find(r => r.repo === k.repo.id).outcome = 'reverted'
+  }
+  S.simplify.outcome = 'reverted'
+  S.trace.push({ iteration: it, event: 'simplify_regression_reverted', failing: ev.failing.map(f => f.name), repos: kept.map(k => k.repo.id) })
+  return { ev: evaluate(await runTests('Test', it)) }
+}
+
+function simplifyPrompt(repo) {
+  const base = repo.primary ? REPO.baseSha : repo.baseSha
+  return [
+    repo.primary
+      ? `Simplify the changes between ${base} and HEAD in the main repository, on the run branch ${REPO.runBranch}, where it is clearly justified. Changing nothing is a valid outcome.`
+      : `Simplify the changes in repository "${repo.id}" at ${repo.root} between ${base} and its HEAD, on its run branch ${repo.runBranch}, which is checked out there, where it is clearly justified. Changing nothing is a valid outcome. Edit its files by absolute path, commit with \`git -C ${repo.root} add ...\` and \`git -C ${repo.root} commit ...\`, and run its own commands as \`cd ${repo.root} && <command>\`. Report commitSha as that repository's HEAD (\`git -C ${repo.root} rev-parse HEAD\`).`,
+    `Report "repo": "${repo.id}". Change no other repository: the plugin refuses your report if another one changed. The other repositories of this run are simplified separately.`,
+    S.spec ? section('Acceptance criteria that must keep holding', json(S.spec.acceptanceCriteria)) : '',
+    S.lastReview ? section('Non-blocking review findings you may address', json(S.lastReview.findings.filter(f => !isBlocking(f) && (f.repo || A.repos.find(r => r.primary).id) === repo.id))) : '',
+    ...checksForWorkers(),
+  ].join('\n')
 }
 
 async function judgeRun(it) {
@@ -1652,14 +1704,18 @@ function integratePrompt(usable, base) {
   ].join('\n')
 }
 
-function revertPrompt(s, before) {
+function revertPrompt(s, before, repo = null) {
+  const at = repo && !repo.primary ? `git -C ${repo.root} ` : 'git '
   return [
-    `A simplification broke verification. Undo it on the run branch ${REPO.runBranch} without rewriting history.`,
+    repo && !repo.primary
+      ? `A simplification broke verification. Undo it in repository "${repo.id}" at ${repo.root}, on its run branch ${repo.runBranch}, without rewriting history.`
+      : `A simplification broke verification. Undo it on the run branch ${REPO.runBranch} without rewriting history.`,
     s.commitSha && SHA.test(s.commitSha)
-      ? `Run \`git revert --no-edit ${s.commitSha}\`.`
-      : `Revert every commit after ${before} with \`git revert --no-edit ${before}..HEAD\`.`,
-    'Report reverted=true and the new HEAD sha, or reverted=false with the reason.',
-  ].join('\n')
+      ? `Run \`${at}revert --no-edit ${s.commitSha}\`.`
+      : `Revert every commit after ${before} with \`${at}revert --no-edit ${before}..HEAD\`.`,
+    repo ? `Report "repo": "${repo.id}". Change no other repository.` : '',
+    `Report reverted=true and the new HEAD sha${repo && !repo.primary ? ` of ${repo.root}` : ''}, or reverted=false with the reason.`,
+  ].filter(Boolean).join('\n')
 }
 
 // ---------------------------------------------------------------------------

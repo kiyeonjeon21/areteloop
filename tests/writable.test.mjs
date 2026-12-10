@@ -242,6 +242,37 @@ test('a builder\'s report is checked in its own repository, and refused when ano
   } finally { t.cleanup() }
 })
 
+test('a simplifier\'s report is checked in the repository it names, against the HEAD tested there', () => {
+  const t = trio()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Use the library' }, t.app)
+    const events = join(t.app, '.git', 'areteloop', 'runs', args.runId, 'events.jsonl')
+    const stamp = { runId: args.runId, phase: 'simplify', iteration: 1 }
+    // The library's builder committed a.txt and the tester ran there; then the simplifier changed it.
+    const built = commit(t.lib, 'a.txt')
+    writeFileSync(events, [
+      { role: 'builder', output: { repo: 'lib', headSha: built } },
+      { role: 'tester', output: { headSha: args.repo.baseSha, heads: { lib: built } } },
+    ].map(e => JSON.stringify(e)).join('\n') + '\n')
+    const simplified = commit(t.lib, 'a.txt', 'simpler')
+    const report = over => ({ run: stamp, changed: true, commitSha: simplified, filesChanged: ['a.txt'], rationale: 'inline', repo: 'lib', ...over })
+    assert.equal(output('simplifier', report(), t.app), null)
+    assert.match(reason(output('simplifier', report({ commitSha: args.repo.baseSha }), t.app)), new RegExp(`commitSha must be the HEAD of your working directory, ${simplified}`), 'the library\'s HEAD, not the application\'s')
+    assert.match(reason(output('simplifier', report({ filesChanged: [] }), t.app)), new RegExp(`between the tested commit ${built.slice(0, 10)} and HEAD\\. Missing: a\\.txt`))
+    assert.match(reason(output('simplifier', report({ repo: undefined }), t.app)), /a builder or simplifier reports the repository it worked in/)
+    assert.match(reason(output('simplifier', report({ changed: false, commitSha: '', filesChanged: [], repo: 'docs' }), t.app)), /repository "docs" is not one this run may change/)
+
+    // The application changed while the simplifier worked in the library.
+    writeFileSync(join(t.app, 'stray.txt'), 'x')
+    assert.match(reason(output('simplifier', report(), t.app)), /other repositories of the run changed:\n- app .*uncommitted changes in stray\.txt/)
+    rmSync(join(t.app, 'stray.txt'))
+
+    // A path to the application, committed by the library's simplifier, is refused.
+    const local = commit(t.lib, 'package.json', JSON.stringify({ dependencies: { app: `file:${t.app}` } }))
+    assert.match(reason(output('simplifier', report({ commitSha: local, filesChanged: ['a.txt', 'package.json'] }), t.app)), /commits in repository "lib" add a path to another repository of the run[\s\S]*package\.json.*points to repository app/)
+  } finally { t.cleanup() }
+})
+
 test('a commit that adds a path to another repository of the run is refused, wherever the builder worked', () => {
   // All public, so only the path rule applies (names of private repositories: tests/hardening.test.mjs).
   const t = trio({ app: 'public', docs: 'public' })
@@ -327,7 +358,7 @@ const byRepo = ({ opts }) => (opts.schema.properties.repo.const === 'lib' ? libB
 
 test('a run builds each repository with its own builder, providers first, and passes once every changed repository is tested', async () => {
   const { result, calls } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), happy({
-    planner: twoRepoPlan(), builder: byRepo, tester: tested(sha(3)), simplifier: () => { throw new Error('the simplifier is not run across several repositories') },
+    planner: twoRepoPlan(), builder: byRepo, tester: tested(sha(3)),
   }))
   assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
   const builds = calls.filter(c => c.role === 'builder')
@@ -341,10 +372,96 @@ test('a run builds each repository with its own builder, providers first, and pa
   assert.match(tester.prompt, new RegExp(`Also report heads: the HEAD of each other writable repository after the checks .*lib at ${LIB}`))
   for (const role of ['reviewer', 'judge']) assert.match(calls.find(c => c.role === role).prompt, new RegExp(`lib: \`git -C ${LIB} diff ${'b'.repeat(40)}\\.\\.\\.HEAD\``), role)
   assert.match(calls.find(c => c.role === 'shipper').prompt, new RegExp(`lib \\(${LIB}\\): areteloop/20261129-120000-ab12 at ${sha(3)}`))
-  assert.ok(result.trace.some(x => x.event === 'simplify_skipped'))
-  assert.equal(result.simplify.outcome, 'skipped: several writable repositories')
+  // One simplifier per changed repository, a repository others use first, each told where it works.
+  const simplifiers = calls.filter(c => c.role === 'simplifier')
+  assert.deepEqual(simplifiers.map(c => c.label), ['simplify lib #1', 'simplify app #1'])
+  assert.match(simplifiers[0].prompt, new RegExp(`Simplify the changes in repository "lib" at ${LIB} between ${'b'.repeat(40)} and its HEAD`))
+  assert.match(simplifiers[0].prompt, new RegExp(`git -C ${LIB} commit`))
+  assert.match(simplifiers[1].prompt, new RegExp(`Simplify the changes between ${BASE} and HEAD in the main repository`))
+  assert.equal(result.simplify.outcome, 'unchanged')
+  assert.deepEqual(result.simplify.repos.map(r => [r.repo, r.outcome]), [['lib', 'unchanged'], ['app', 'unchanged']])
+  assert.equal(calls.filter(c => c.role === 'tester').length, 2, 'nothing changed, so the checks are not run again')
   assert.ok(!calls.some(c => c.isolation === 'worktree'), 'no worktree lanes across repositories')
   assert.deepEqual(result.nextSteps, [`Review the commits on each repository's run branch and merge them yourself, a repository others use first: lib (${LIB}) areteloop/20261129-120000-ab12; app (/tmp/repo) areteloop/20261129-120000-ab12. Runs with several repositories do not open pull requests.`])
+})
+
+// A run across app and lib whose simplifiers change both repositories: lib to sha(7), app to sha(8).
+// The tester reports lib's HEAD as it is at each pass; `failAfterSimplify` makes the pass after the
+// simplifications fail, and `revert` answers each revert.
+function simplifiedRun({ failAfterSimplify = false, revert = () => ({ reverted: true, notes: '' }), only = null } = {}) {
+  let lib = 'b'.repeat(40)
+  let testers = 0
+  return happy({
+    planner: twoRepoPlan(),
+    builder: ctx => {
+      const repo = ctx.opts.schema.properties.repo.const
+      if (/^revert/.test(ctx.opts.label)) {
+        const r = revert(repo)
+        const head = repo === 'lib' ? sha(17) : sha(18)
+        if (r.reverted && repo === 'lib') lib = head
+        return { ...r, headSha: head, repo }
+      }
+      if (repo === 'lib') lib = sha(3)
+      return byRepo(ctx)
+    },
+    simplifier: ({ opts }) => {
+      const repo = opts.schema.properties.repo.const
+      if (only && repo !== only) return { changed: false, commitSha: '', filesChanged: [], rationale: 'already simple', repo }
+      if (only) return { changed: true, commitSha: sha(8), filesChanged: ['README.md'], rationale: 'clearer usage', repo }
+      const commit = repo === 'lib' ? sha(7) : sha(8)
+      if (repo === 'lib') lib = commit
+      return { changed: true, commitSha: commit, filesChanged: [repo === 'lib' ? 'src/slug.js' : 'src/main.js'], rationale: 'inline', repo }
+    },
+    tester: () => {
+      testers++
+      const failing = failAfterSimplify && testers === 3
+      return testOut([check('lib tests'), failing ? check('test', 'failed', [{ id: 'joined', message: 'boom' }]) : check('test')], { heads: { lib } })
+    },
+  })
+}
+
+test('the simplifier runs in each changed repository, and the checks run once after it', async () => {
+  const { result, calls } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), simplifiedRun())
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  const labels = calls.map(c => c.label)
+  assert.deepEqual(labels.slice(labels.indexOf('review #1')), ['review #1', 'simplify lib #1', 'simplify app #1', 'test #1', 'judge #1', 'ship'])
+  assert.deepEqual([result.head, result.heads], [sha(8), { lib: sha(7) }])
+  assert.equal(result.simplify.outcome, 'kept')
+  assert.deepEqual(result.simplify.repos.map(r => [r.repo, r.outcome, r.commitSha]), [['lib', 'kept', sha(7)], ['app', 'kept', sha(8)]])
+})
+
+test('across repositories, the checks run again after any simplification, even one of documentation only', async () => {
+  // In one repository a documentation-only simplification keeps the last test pass (#73); across
+  // several, the primary's tested HEAD is not tracked per repository, so the checks run again.
+  const { result, calls } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), simplifiedRun({ only: 'app' }))
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  const labels = calls.map(c => c.label)
+  assert.deepEqual(labels.slice(labels.indexOf('review #1')), ['review #1', 'simplify lib #1', 'simplify app #1', 'test #1', 'judge #1', 'ship'])
+  assert.deepEqual(result.simplify.repos.map(r => [r.repo, r.outcome]), [['lib', 'unchanged'], ['app', 'kept']])
+  assert.ok(!result.trace.some(t => t.event === 'simplify_docs_only'))
+})
+
+test('a simplification that breaks a check is reverted in every repository it changed, last first', async () => {
+  const { result, calls } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), simplifiedRun({ failAfterSimplify: true }))
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  const reverts = calls.filter(c => c.role === 'builder' && /^revert/.test(c.label))
+  assert.deepEqual(reverts.map(c => c.label), ['revert simplify app #1', 'revert simplify lib #1'])
+  assert.match(reverts[0].prompt, new RegExp(`Run \`git revert --no-edit ${sha(8)}\``))
+  assert.match(reverts[1].prompt, new RegExp(`Undo it in repository "lib" at ${LIB}.*\n.*git -C ${LIB} revert --no-edit ${sha(7)}`))
+  assert.deepEqual([result.head, result.heads], [sha(18), { lib: sha(17) }])
+  assert.equal(result.simplify.outcome, 'reverted')
+  assert.deepEqual(result.simplify.repos.map(r => r.outcome), ['reverted', 'reverted'])
+  assert.ok(result.trace.some(t => t.event === 'simplify_regression_reverted' && t.repos.join() === 'lib,app'))
+  // The checks ran again after the reverts, before the judge.
+  const labels = calls.map(c => c.label)
+  assert.deepEqual(labels.slice(labels.indexOf('review #1')), ['review #1', 'simplify lib #1', 'simplify app #1', 'test #1', 'revert simplify app #1', 'revert simplify lib #1', 'test #1', 'judge #1', 'ship'])
+})
+
+test('a simplification that cannot be reverted in one repository stops the run', async () => {
+  const { result } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), simplifiedRun({ failAfterSimplify: true, revert: repo => (repo === 'lib' ? { reverted: false, notes: 'conflict' } : { reverted: true, notes: '' }) }))
+  assert.equal(result.terminationReason, 'revert_failed')
+  assert.match(result.detail, /could not be reverted in lib: conflict/)
+  assert.ok(!result.gatePassed)
 })
 
 test('independent tasks in two repositories still build the repository others use first', async () => {
@@ -374,8 +491,9 @@ test('the gate stays closed while a changed repository is untested at its HEAD, 
 
 test('an unchanged writable repository needs no check of its own, and a check only names a repository by its exact root', async () => {
   const appOnly = twoRepoPlan({ tasks: [{ ...task('T2', ['src/main.js']), repo: 'app' }], checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'near', command: `cd ${LIB}rary && npm test`, kind: 'test', required: true }] })
-  const { result } = await runLoop(baseArgs({ repos: REPOS }), happy({ planner: appOnly, builder: appBuilt(sha(4)), tester: testOut([check('test'), check('near')], { heads: { lib: 'b'.repeat(40) } }) }))
+  const { result, calls } = await runLoop(baseArgs({ repos: REPOS }), happy({ planner: appOnly, builder: appBuilt(sha(4)), tester: testOut([check('test'), check('near')], { heads: { lib: 'b'.repeat(40) } }) }))
   assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  assert.deepEqual(calls.filter(c => c.role === 'simplifier').map(c => c.label), ['simplify app #1'], 'a repository the run did not change is not simplified')
   const near = await runLoop(baseArgs({ repos: REPOS }), happy({ planner: [twoRepoPlan({ checks: appOnly.checks }), { checks: appOnly.checks, notes: '' }], builder: byRepo }))
   assert.equal(near.result.terminationReason, 'no_verification_command', `${LIB}rary is not ${LIB}`)
 })

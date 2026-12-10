@@ -179,7 +179,8 @@ export function happy(over = {}) {
     tester: green(),
     builder: built(['T1']),
     reviewer: reviewOut(),
-    simplifier: noSimplify,
+    // Across several repositories each simplifier call names its repository, as the real one is told to.
+    simplifier: ({ opts }) => (opts.schema.properties.repo ? { ...noSimplify, repo: opts.schema.properties.repo.const } : noSimplify),
     judge: verdict('PASS'),
     shipper: shipped(),
     // The recorder returns the schema's constants, as the real one is forced to.
