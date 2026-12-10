@@ -148,10 +148,10 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-09:
+With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-10:
 
-- Deterministic tests (`npm test`, 350 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.12.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 371 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.13.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -204,11 +204,19 @@ With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-09:
 | 43 | 0.11.0 dev | Run 41's pair with the final code: `initials` in textkit and `--initials` in the app | Integration checks planned, passed in one iteration ($2.30, 6 minutes); status showed "Verified only locally". No guard refusals. The recorder recorded the report on haiku without the fallback, after two answers that put the run stamp inside the report; the prompt now says it goes beside it, not verified by another run. |
 | 44 | 0.12.0 dev | A two-milestone roadmap on run 41's pair, textkit writable: `slugify` with `--slug`, then `reverseWords` with `--reverse`, stopped after M1 with `--until M1` | The roadmap named the repositories of each milestone, and status showed them. M1 passed and the run stopped with `stopped_after_milestone` ($2.82, 6 minutes); textkit's marker was removed and its run branch kept. |
 | 45 | 0.12.0 dev | A commit made by hand on textkit's run branch while run 44 was stopped, then `/areteloop:resume` | Status and resume reported the commit the run did not make, and that textkit was last tested at an older HEAD. M2 was built in both repositories with no hook or guard refusal, and the extra commit was tested, reviewed and judged with the run's changes: `ready`, `quality_gate_passed` ($2.60, 6 minutes). Before this release, such a commit made every later builder answer be refused, shown by a test; the reset (lost commit) path is covered by tests only. |
+| 46 | 0.13.0 dev | Run 41's pair plus a read-only internal repository, textkit public, `confidentialTerms: ["Project Falcon"]`, and a requirement naming Project Falcon | Passed ($2.46, 6 minutes); neither textkit's commits nor its files named the app or the term, and the read-only repository was unchanged. The guard refused the library builder's first commit once, wrongly: it read the builder's own `grep` check as the message. Fixed. |
+| 47 | 0.13.0 dev | Run 46 again with the fix | Passed ($2.71, 6 minutes) with no disclosure, read-only or tree refusal. |
+| 48, 49 | 0.13.0 dev | The standalone runner with Codex across the same three repositories: `reverseWords` in textkit and `--reverse` in the app | Both stopped with `no_verification_command` before any build: the workflow counted a check as running in every repository whose path it mentioned, so the integration checks Codex wrote, right ones, were refused. It now follows a check's `cd`s. |
+| 50 | 0.13.0 dev | Run 48 with the fix | Passed (48 minutes, 39 of them one definer call that hung before a retry answered in 90 seconds; the cause was not recorded, and the runner now prints why it retries). One correct commit per writable repository, no co-author trailer, the read-only repository unchanged. |
+| 51 | 0.13.0 dev | The plugin, textkit writable, the same requirement | Passed ($2.81, 6.5 minutes). A judge's `git stash list` was refused; listing and showing stashes is now allowed. |
+| 52 | 0.13.0 dev | textkit registered read-only, the same requirement | Stopped with `read_only_repository` before any build ($1.15); textkit stayed on `main`, and the report gave three ways on. |
+| 53 | 0.13.0 dev | `countWords`; the session killed right after textkit's commit, then `/areteloop:resume` in a new session | The resume did not rebuild textkit, built the app and passed ($1.28); status showed two attempts. |
+| 54 | 0.13.0 dev | `wordFrequency` with `--freq`, after the simplifier ran across repositories | Passed ($3.16, 7 minutes). The simplifier ran in textkit, then the app; both reported nothing worth changing. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
-In runs 6, 9 to 12, 13, 32 and 33, where commit messages were checked, no commit carried a co-author trailer.
+In runs 6, 9 to 12, 13, 32, 33, 50, 51 and 54, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
-Headless runs cost about $0.6 to $2.5 each, as reported by `claude -p`.
+Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
 
 ## Other coding tools
 
