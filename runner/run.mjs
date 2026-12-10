@@ -15,8 +15,11 @@ import { loadWorkflow, validate } from '../plugin/scripts/runtime.mjs'
 import { screenOutput, record } from '../plugin/scripts/hook.mjs'
 import { finalizeRun } from '../plugin/scripts/state.mjs'
 import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
+
+// Read-only roles that run the project's checks, which may write output in the repositories they cover.
+const RUNS_CHECKS = ['tester', 'judge']
 import { appendJSONL, runDir, readJSON, redact } from '../plugin/scripts/lib.mjs'
-import { snapshot, violation } from './invariants.mjs'
+import { snapshot, violation, untouched } from './invariants.mjs'
 
 const PLUGIN = fileURLToPath(new URL('../plugin/', import.meta.url))
 const WORKFLOWS = { 'areteloop:loop': join(PLUGIN, 'workflows', 'loop.js'), 'areteloop:milestones': join(PLUGIN, 'workflows', 'milestones.js') }
@@ -32,6 +35,10 @@ export function roleInstructions(role) {
 export async function runWorkflow(args, adapter, { model, log = m => process.stderr.write(`${m}\n`), concurrency = 1 } = {}) {
   const root = args.repo.root
   const runId = args.runId
+  // The primary first, then every registered repository; one entry without registered repositories.
+  const primary = (args.repos || []).find(r => r.primary)
+  const repos = [{ id: primary ? primary.id : 'primary', root, runBranch: args.repo.runBranch, writable: true }]
+  for (const r of args.repos || []) if (!r.primary) repos.push({ id: r.id, root: r.root, runBranch: r.runBranch, writable: r.access === 'read-write' })
   let calls = 0
   let outputTokens = 0
   // Set when an agent broke the guard. The workflow's own retry would hand the run to another agent,
@@ -52,14 +59,29 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
 
     const readOnly = READ_ONLY_ROLES.includes(role)
     const instructions = roleInstructions(role)
+    // A builder in another writable repository works there (its schema names it); every other agent
+    // starts in the primary. The tool's sandbox is opened to that repository, and the others are
+    // compared before and after the call.
+    const named = schema && schema.properties && schema.properties.repo && schema.properties.repo.const
+    const target = (named && repos.find(r => r.id === named)) || repos[0]
+    const others = repos.filter(r => r !== target)
+    const writableDirs = RUNS_CHECKS.includes(role) ? others.filter(r => r.writable).map(r => r.root) : []
+    const readDirs = others.map(r => r.root)
     let ask = prompt
     let last = null
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       log(`${opts.label || role}: ${adapter.name}${attempt > 1 ? `, attempt ${attempt}` : ''}`)
-      const before = snapshot(root, runId)
-      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: root, model, scratch: args.repo.scratch })
-      const after = snapshot(root, runId)
-      const why = violation(role, before, after, { root, runBranch: args.repo.runBranch })
+      const before = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
+      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model, scratch: args.repo.scratch, readDirs, writableDirs })
+      const after = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
+      let why = ''
+      for (let i = 0; i < repos.length && !why; i++) {
+        const x = repos[i]
+        // Run state lives in the primary, whoever the target is.
+        if (x === repos[0] && before[i].state !== after[i].state) why = `the ${role} changed areteloop's run state`
+        else if (x === target) why = violation(role, before[i], after[i], { root: x.root, runBranch: x.runBranch })
+        else why = untouched(role, x.id, before[i], after[i], { writable: x.writable })
+      }
       noteUsage(role, id, r, before)
       if (why) {
         guardStop = `${why}. Its output was not used, and what it changed was left for you to inspect.`
@@ -71,6 +93,7 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
         return r.output
       }
       last = problems
+      log(`  not accepted: ${problems.join('; ').replace(/\s+/g, ' ').slice(0, 300)}`)
       ask = `${prompt}\n\nYour previous answer was not accepted:\n${problems.map(p => `- ${p}`).join('\n')}\n${r.output ? `Previous answer:\n${JSON.stringify(r.output)}\n` : ''}Return a corrected answer.`
     }
     throw new Error(`the ${role} gave no acceptable answer in ${MAX_ATTEMPTS} attempts: ${last.join('; ')}`)

@@ -1903,8 +1903,10 @@ function parseJSON(text, what) {
 
 // What each way of running areteloop supports. The runner refuses what it does not support.
 export const CAPABILITIES = {
-  plugin: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: true, integrationChecks: false, publish: false } },
-  runner: { multiRepo: false },
+  plugin: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: true, integrationChecks: true, publish: false } },
+  // The runner has no hook before each command: what an agent changed in any repository is found
+  // after the call, and stops the run.
+  runner: { multiRepo: { register: true, readOnlyRepositories: true, writeOtherRepositories: true, integrationChecks: true, publish: false, checkBeforeEachCommand: false } },
 }
 
 // preflight shows the registered repositories, so a mistake is visible before a run starts.

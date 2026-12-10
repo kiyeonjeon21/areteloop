@@ -322,11 +322,13 @@ test('review bypasses: read-only roles cannot write through shell tricks', () =>
   for (const role of ['tester', 'judge', 'reviewer', 'shipper']) for (const c of cases) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
 })
 
-test('every role may list tags, and no role may create, move or delete one', () => {
+test('every role may list tags and stashes, and no role may create, move or delete one', () => {
   // Found in a real run: a judge's `git -C textkit tag` was refused, although it only lists tags.
   for (const role of ['judge', 'builder']) {
     for (const c of ['git tag', 'git tag -l', "git tag --list 'v*'", 'git tag -n --sort=-creatordate', 'git tag --contains HEAD', 'git -C ../lib tag']) assert.equal(bash(role, c), null, `${role}: ${c}`)
     for (const c of ['git tag v1', 'git tag -a v1 -m x', 'git tag -d v1', 'git tag -f v1 HEAD', 'git tag v1 --list', 'git tag -l -d v1']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
+    for (const c of ['git stash list', 'git stash show', 'git stash show -p stash@{0}']) assert.equal(bash(role, c), null, `${role}: ${c}`)
+    for (const c of ['git stash', 'git stash push', 'git stash pop', 'git stash drop', 'git stash clear', 'git stash -- list', 'git stash save list', 'git stash apply']) assert.ok(denied(bash(role, c)), `${role}: ${c}`)
   }
 })
 

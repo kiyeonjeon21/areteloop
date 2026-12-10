@@ -380,6 +380,37 @@ test('an unchanged writable repository needs no check of its own, and a check on
   assert.equal(near.result.terminationReason, 'no_verification_command', `${LIB}rary is not ${LIB}`)
 })
 
+test('a check runs where it changes directory to, not in every repository whose path it mentions', async () => {
+  // A Codex planner's integration check (real run 48): it runs in the application and asserts that
+  // the library resolves to its local checkout, naming the library's root.
+  const asserts = { name: 'local lib', command: `test "$(node -e "console.log(require('fs').realpathSync('node_modules/lib'))")" = "${LIB}" && npm test`, kind: 'other', required: true, covers: ['app', 'lib'] }
+  const p = twoRepoPlan({ checks: [{ name: 'lib tests', command: `npm --prefix ${LIB} test`, kind: 'test', required: true }, asserts] })
+  const { result } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), happy({ planner: p, builder: byRepo, tester: testOut([check('lib tests'), check('local lib')], { heads: { lib: sha(3) } }) }))
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  // Only mentioned, the library has no check of its own.
+  const mentioned = twoRepoPlan({ checks: [{ name: 'lib tests', command: `npm test -- ${LIB}/test`, kind: 'test', required: true }, asserts] })
+  const none = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), happy({ planner: [mentioned, { checks: mentioned.checks, notes: '' }], builder: byRepo }))
+  assert.equal(none.result.terminationReason, 'no_verification_command')
+  assert.match(none.result.detail, /lib/)
+})
+
+test('a check is followed through its command to the repositories it runs in', async () => {
+  const deps = { repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }
+  const passes = async command => {
+    const p = twoRepoPlan({ checks: [{ name: 'lib tests', command: `cd ${LIB} && npm test`, kind: 'test', required: true }, { name: 'joint', command, kind: 'test', required: true, covers: ['app', 'lib'] }] })
+    const { result } = await runLoop(baseArgs(deps), happy({ planner: [p, { checks: p.checks, notes: '' }], builder: byRepo, tester: testOut([check('lib tests'), check('joint')], { heads: { lib: sha(3) } }) }))
+    return result.terminationReason
+  }
+  // Real run 49 (Codex): it asserts where the library resolves, tests the application, then the library.
+  assert.equal(await passes(`test "$(node --input-type=module -e "import fs from 'node:fs'; console.log(fs.realpathSync(new URL(import.meta.resolve('lib'))))")" = "$(realpath ${LIB}/src/index.js)" && npm test && cd ${LIB} && npm test`), 'quality_gate_passed')
+  assert.equal(await passes('cd ../lib && npm test && cd ../repo && npm test'), 'quality_gate_passed', 'relative cd, from the primary at /tmp/repo')
+  // Runs only in the library: the application, which uses it, does not run the check.
+  assert.equal(await passes(`cd ${LIB} && npm test`), 'no_verification_command')
+  assert.equal(await passes(`(cd ${LIB} && npm run build); npm --prefix ${LIB} test`), 'no_verification_command', 'a subshell cd ends with it, but nothing runs in the application')
+  assert.equal(await passes(`(cd ${LIB} && npm run build); npm test`), 'quality_gate_passed')
+  assert.equal(await passes(`cd ${LIB} && grep -q "x; cd /tmp/repo; y" README.md`), 'no_verification_command', 'a cd inside quotes is text')
+})
+
 test('a roadmap passes each writable repository\'s HEAD on to the next milestone', async () => {
   const noCheckpoint = { needed: false, showUser: '', question: '' }
   const ms = id => ({ id, title: id, goal: id, scope: [id], acceptanceOutline: [id], userOutcome: '', dependsOn: id === 'M2' ? ['M1'] : [], checksRiskiestAssumption: false, checkpoint: noCheckpoint, repos: ['lib', 'app'] })

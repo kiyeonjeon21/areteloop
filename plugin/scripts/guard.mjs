@@ -573,6 +573,8 @@ function checkGit(args, ctx) {
   // Destructive or out-of-scope for every role.
   // Listing tags reads; every other form of git tag creates, moves or deletes one.
   if (sub === 'tag' && listsTags(rest)) return ''
+  // Listing and showing stashes reads (a judge checked \`git stash list\` in a real run); every other form changes them.
+  if (sub === 'stash' && ['list', 'show'].includes(rest[0])) return ''
   if (['send-pack', 'receive-pack', 'filter-branch', 'filter-repo', 'replace', 'rebase', 'update-ref', 'fast-import', 'stash', 'tag', 'switch', 'request-pull', 'archive'].includes(sub)) {
     return `git ${sub} is not allowed`
   }

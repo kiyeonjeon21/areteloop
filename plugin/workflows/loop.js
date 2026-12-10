@@ -1204,11 +1204,6 @@ function isIntegration(c) {
   return PARTS.length > 0 && coversOf(c).length >= 2
 }
 
-// The primary's checks are the ones that cd into no other repository of the run.
-function runsInRepo(c, r) {
-  return r.primary ? !A.repos.some(x => !x.primary && runsIn(c, x)) : runsIn(c, r)
-}
-
 // What the required integration checks leave unproven when the repositories \`changed\` change
 // together: each pair where one uses the other needs a check covering both that runs in the one
 // that uses the other; repositories without a declared dependency need one check covering two of
@@ -1218,11 +1213,11 @@ function integrationGaps(changed) {
   const repo = id => A.repos.find(r => r.id === id)
   const checks = S.plan.checks.filter(c => c.required && isIntegration(c))
   const gaps = []
-  for (const c of checks) if (!coversOf(c).some(id => runsInRepo(c, repo(id)))) gaps.push(`check ${c.name} covers ${coversOf(c).join(', ')} but runs in none of them`)
-  const runs = checks.filter(c => coversOf(c).some(id => runsInRepo(c, repo(id))))
+  for (const c of checks) if (!coversOf(c).some(id => runsIn(c, repo(id)))) gaps.push(`check ${c.name} covers ${coversOf(c).join(', ')} but runs in none of them`)
+  const runs = checks.filter(c => coversOf(c).some(id => runsIn(c, repo(id))))
   const pairs = (A.dependencies || []).filter(d => changed.includes(d.consumer) && changed.includes(d.provider))
   for (const d of pairs) {
-    if (!runs.some(c => coversOf(c).includes(d.consumer) && coversOf(c).includes(d.provider) && runsInRepo(c, repo(d.consumer)))) {
+    if (!runs.some(c => coversOf(c).includes(d.consumer) && coversOf(c).includes(d.provider) && runsIn(c, repo(d.consumer)))) {
       gaps.push(`${d.consumer} uses ${d.provider} and both change, but no required check covers both and runs in ${d.consumer}`)
     }
   }
@@ -1238,9 +1233,66 @@ function sameSha(a, b) {
   return a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a))
 }
 
-// A check runs in a repository when its command names the repository's root (\`cd <root> && ...\`).
+// The repositories a check runs in, followed through its command: it starts in the primary, and each
+// part (split at &&, ||, ;, | and newlines outside quotes) runs where the last \`cd\` or \`pushd\`
+// before it went, or where its own directory option points (\`-C <root>\`, \`--prefix <root>\`,
+// \`--cwd=<root>\`). A subshell's cd ends with it. A path the check only mentions does not count: a
+// check in the application that asserts where the library resolves names the library's root without
+// running there. A directory in no registered repository counts as none.
+function placesOf(c) {
+  const primary = A.repos.find(r => r.primary)
+  const DIR_OPTIONS = ['-C', '--prefix', '--cwd', '--dir', '--directory']
+  const norm = path => {
+    const out = []
+    for (const part of path.split('/')) {
+      if (part === '..') out.pop()
+      else if (part && part !== '.') out.push(part)
+    }
+    return `/${out.join('/')}`
+  }
+  const repoAt = dir => A.repos.find(r => dir === r.root || dir.startsWith(`${r.root}/`)) || null
+  const parts = []
+  let cur = ''
+  let quote = ''
+  const text = String(c.command || '')
+  for (let k = 0; k < text.length; k++) {
+    const ch = text[k]
+    if (quote) { if (ch === quote) quote = ''; cur += ch; continue }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue }
+    if (ch === '&' && text[k + 1] === '&') { parts.push(cur); cur = ''; k++; continue }
+    if (ch === '|' && text[k + 1] === '|') { parts.push(cur); cur = ''; k++; continue }
+    if (ch === ';' || ch === '|' || ch === '\n') { parts.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  parts.push(cur)
+  const places = new Set()
+  let dir = primary.root
+  const stack = []
+  for (const raw of parts) {
+    let part = raw.trim()
+    while (part.startsWith('(')) { stack.push(dir); part = part.slice(1).trim() }
+    let closes = 0
+    while (part.endsWith(')') && closes < stack.length) { closes++; part = part.slice(0, -1).trim() }
+    const words = part.split(/\s+/).filter(Boolean).map(w => w.replace(/^['"]+|['"]+$/g, ''))
+    if ((words[0] === 'cd' || words[0] === 'pushd') && words[1]) {
+      dir = words[1].startsWith('/') ? norm(words[1]) : norm(`${dir}/${words[1]}`)
+    } else if (words.length) {
+      let at = dir
+      words.forEach((w, n) => {
+        if (DIR_OPTIONS.includes(w) && words[n + 1]) at = words[n + 1].startsWith('/') ? norm(words[n + 1]) : norm(`${dir}/${words[n + 1]}`)
+        const eq = /^--(prefix|cwd|dir|directory)=(.+)$/.exec(w)
+        if (eq) at = eq[2].startsWith('/') ? norm(eq[2]) : norm(`${dir}/${eq[2]}`)
+      })
+      const r = repoAt(at)
+      if (r) places.add(r.id)
+    }
+    for (let n = 0; n < closes; n++) dir = stack.pop()
+  }
+  return [...places]
+}
+
 function runsIn(c, r) {
-  return String(c.command || '').split(/[\s'"`;&|()=]+/).some(w => w === r.root || w.startsWith(`${r.root}/`))
+  return placesOf(c).includes(r.id)
 }
 
 // The writable repositories other than the primary that the plan changes without a required check

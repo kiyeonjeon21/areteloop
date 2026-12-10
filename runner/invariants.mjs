@@ -3,6 +3,9 @@
 // areteloop's run state before every agent call and compares it after. An agent that changed what its
 // role may not change has its output thrown away, and the run stops.
 //
+// In a run with several repositories every registered repository is compared: the one a builder or
+// simplifier works in by the rules below, and every other one must not change at all (untouched).
+//
 // Each tool's own sandbox is the first layer (read-only roles run without write access where the tool
 // supports it); this is the second, and it does not depend on the tool.
 
@@ -33,6 +36,7 @@ export function snapshot(root, runId) {
 
 // Names and sizes of the run's state files: the runner writes them, never an agent.
 function stateFingerprint(root, runId) {
+  if (!runId) return ''
   const dir = runDir(root, runId)
   try {
     return readdirSync(dir).sort().map(f => `${f}:${statSync(join(dir, f)).size}`).join(',')
@@ -69,6 +73,17 @@ export function violation(role, before, after, { root, runBranch }) {
   // A tester or judge runs the project's checks and the app, which may leave untracked files; the
   // gate's clean-tree condition reports those. Other read-only roles leave the tree as it was.
   if (!RUNS_CHECKS.includes(role) && before.status !== after.status) return `the ${role} is read-only but changed the working tree`
+  return ''
+}
+
+// A repository the agent was not working in must look exactly as before, for every role: its HEAD,
+// branches, tags, remotes, stash, tracked and untracked files. A tester's or judge's checks may leave
+// untracked files in another writable repository they cover; read-only repositories get nothing.
+export function untouched(role, id, before, after, { writable = false } = {}) {
+  for (const k of ['branch', 'head', 'heads', 'tags', 'remotes', 'stash', 'tracked']) {
+    if (before[k] !== after[k]) return `the ${role} changed repository "${id}", which it was not working in (${k === 'tracked' ? 'tracked files' : k})`
+  }
+  if (before.status !== after.status && !(writable && RUNS_CHECKS.includes(role))) return `the ${role} changed the working tree of repository "${id}", which it was not working in`
   return ''
 }
 

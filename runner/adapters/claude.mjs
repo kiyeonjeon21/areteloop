@@ -8,7 +8,7 @@ import { runProcess, extractJson, schemaInstruction } from './common.mjs'
 
 export const name = 'claude'
 
-export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch }) {
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, readDirs = [] }) {
   const tools = readOnly ? ['Bash', 'Read', 'Glob', 'Grep'] : ['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write']
   // Claude Code adds an AI co-author trailer to commits by default; areteloop does not allow one unless
   // configured (allowCoAuthorTrailer), and the runner stops a run that has one.
@@ -16,6 +16,8 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
   if (readOnly) args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit')
   else args.push('--permission-mode', 'acceptEdits')
   if (scratch) args.push('--add-dir', scratch)
+  // The run's other repositories, which Claude Code would otherwise not let the agent read.
+  for (const d of readDirs) args.push('--add-dir', d)
   if (model) args.push('--model', model)
   const r = await runProcess('claude', args, { cwd, input: `${prompt}\n\n${schemaInstruction(schema)}` })
   let res = null
