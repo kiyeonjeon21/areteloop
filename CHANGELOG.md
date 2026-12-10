@@ -4,6 +4,18 @@
 
 All notable changes to this project are listed here.
 
+## [0.13.0] - 2026-12-10
+
+### Features
+
+- Refuse what the guard can read, compare what it cannot, and keep private names out of public repositories (M6) (#96)
+- Run the standalone runner across several repositories, and record the real runs (M6) (#97)
+- Simplify across several writable repositories (M6) (#98)
+
+### Documentation
+
+- Record the 0.13.0 runs, and set version 0.13.0
+
 ## [0.12.0] - 2026-12-09
 
 ### Features
