@@ -101,8 +101,7 @@ export function lex(input) {
         if (s[i] === '\\' && i + 1 < s.length) { add(s[i + 1]); i += 2; continue }
         if (s[i] === '$' && s[i + 1] === '(') {
           // Command substitution inside quotes: lex its content as its own command.
-          const close = matchParen(s, i + 1)
-          for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
+          const close = substitution(s, i, segments)
           add('$(...)', true)
           i = close + 1
           continue
@@ -123,8 +122,7 @@ export function lex(input) {
       continue
     }
     if (c === '$' && s[i + 1] === '(') {
-      const close = matchParen(s, i + 1)
-      for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
+      const close = substitution(s, i, segments)
       add('$(...)', true)
       i = close + 1
       continue
@@ -198,6 +196,36 @@ export function lex(input) {
   return segments
 }
 
+// Lexes the `$(` at `i` into `segments` and returns where it closes. `$(( ))` is arithmetic, not a
+// command: only the command substitutions inside it run, so only they are lexed as commands
+// (`$(( $(date +%s) - 1 ))` runs date). `$( (cmd) )` stays a command substitution of a subshell.
+function substitution(s, i, segments) {
+  const close = matchParen(s, i + 1)
+  if (s[i + 2] === '(' && s[close - 1] === ')' && matchParen(s, i + 2) === close - 1) {
+    for (const sub of arithmeticCommands(s.slice(i + 3, close - 1))) segments.push(sub)
+  } else {
+    for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
+  }
+  return close
+}
+
+// The commands an arithmetic expression runs: its command substitutions and backquotes. Quotes are
+// rare there and would hide where one ends, so they are refused.
+function arithmeticCommands(t) {
+  const out = []
+  for (let j = 0; j < t.length; j++) {
+    if (t[j] === '"' || t[j] === "'" || t[j] === '\\') throw new Error('quotes inside arithmetic expansion')
+    if (t[j] === '$' && t[j + 1] === '(') { j = substitution(t, j, out); continue }
+    if (t[j] === '`') {
+      const end = t.indexOf('`', j + 1)
+      if (end < 0) throw new Error('unterminated backquote')
+      out.push(...lex(t.slice(j + 1, end)))
+      j = end
+    }
+  }
+  return out
+}
+
 // Finds the parenthesis that closes the one at `open`, the way the shell does:
 // a parenthesis that is escaped, or inside quotes or backquotes, does not count,
 // and a `$(` inside double quotes nests. The content is then lexed on its own, so
@@ -242,6 +270,180 @@ function matchParen(s, open) {
     j++
   }
   throw new Error('unterminated command substitution')
+}
+
+// ---------------------------------------------------------------------------
+// Literal variables
+// ---------------------------------------------------------------------------
+
+// Agents often name a directory once and use it after (`S=<scratch>; mkdir -p $S && cat > $S/log`).
+// The guard cannot read a variable, so it refused such a path as unknown. expandLiterals replaces
+// $NAME and ${NAME} with the value only where the shell certainly uses that value:
+// - the assignment is a statement of its own at the top level, before any compound command, and
+//   follows the start, `;` or a newline, or `&&` when everything after it runs only through `&&`;
+// - its value is one plain word (a literal path), after the names assigned before it;
+// - the name is not a shell variable with its own meaning (RANDOM, IFS);
+// - the name appears nowhere else in the command except as $NAME or ${NAME}, and nothing
+//   in the command can assign a variable it cannot see (eval, source, read, declare, trap and the like).
+// Everything else is left as it is, and stays unknown.
+// Shell variables whose value is not what was assigned (RANDOM, SECONDS) or that change how the shell
+// reads the rest of the command (IFS, PATH, CDPATH).
+const SHELL_VARIABLE = /^(IFS|PATH|path|CDPATH|cdpath|HOME|PWD|OLDPWD|ENV|BASH_ENV|ZDOTDIR|FPATH|fpath|SHELL|RANDOM|SRANDOM|SECONDS|LINENO|BASHPID|PPID|UID|EUID|GROUPS|HISTCMD|OPTIND|OPTARG|REPLY|EPOCHSECONDS|EPOCHREALTIME|PIPESTATUS|pipestatus|status|argv|ERRNO|TTYIDLE|FUNCNAME|GIT_.*|BASH.*|ZSH.*)$/
+const PLAIN_VALUE = /^[A-Za-z0-9_./+,@%-]+$/
+const ASSIGNS = new Set(['eval', 'source', '.', 'read', 'declare', 'typeset', 'export', 'local', 'readonly', 'let', 'mapfile', 'readarray', 'getopts', 'vared', 'unset', 'printf', 'trap'])
+const COMPOUND = /^(if|then|else|elif|fi|do|done|while|until|for|foreach|repeat|select|case|esac|function|coproc|time|!|\{|\}|\(|\[\[)(\s|$)/
+
+export function expandLiterals(command) {
+  const s = String(command)
+  let statements
+  try { statements = topLevelStatements(s) } catch { return s }
+  const assigned = []
+  const values = new Map()
+  for (let k = 0; k < statements.length; k++) {
+    const st = statements[k]
+    const text = st.text.trim()
+    if (!text) continue
+    if (COMPOUND.test(text)) break
+    const before = k === 0 ? '' : statements[k - 1].sep
+    const pairs = assignmentsOf(text)
+    if (!pairs) continue
+    const after = statements.slice(k).map(x => x.sep).filter(Boolean)
+    const unconditional = before === '' || before === ';' || before === '\n' || (before === '&&' && after.every(x => x === '&&'))
+    if (!unconditional || !(st.sep === '' || st.sep === ';' || st.sep === '\n' || st.sep === '&&')) break
+    let ok = true
+    const local = new Map(values)
+    for (const [name, raw] of pairs) {
+      const value = plainValue(raw, local)
+      if (value === null || SHELL_VARIABLE.test(name)) { ok = false; break }
+      local.set(name, value)
+      assigned.push({ name, value, at: st.start, end: st.end })
+    }
+    if (!ok) break
+    for (const [n, v] of local) values.set(n, v)
+  }
+  if (!assigned.length) return s
+  // Anything that may assign a variable the guard cannot see turns this off.
+  try {
+    for (const seg of lex(s)) {
+      const cmd = resolve(seg.words)
+      if (cmd && ASSIGNS.has(cmd.prog) && (cmd.prog !== 'printf' || cmd.args.some(a => /^-v/.test(a.text)))) return s
+    }
+  } catch { return s }
+  // Every other use of the name is $NAME or ${NAME} after its assignment, so a second assignment,
+  // a function or alias that sets it, or ${NAME::=x} (zsh) turns it off.
+  const usable = assigned.filter(a => onlyReadAfter(s, a))
+  if (!usable.length) return s
+  const start = Math.min(...usable.map(a => a.end))
+  return s.slice(0, start) + substitute(s.slice(start), new Map(usable.map(a => [a.name, a.value])))
+}
+
+// NAME=value pairs when the whole statement is assignments, else null.
+function assignmentsOf(text) {
+  const words = text.split(/[ \t]+/)
+  const pairs = []
+  for (const w of words) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(w)
+    if (!m) return null
+    pairs.push([m[1], m[2]])
+  }
+  return pairs.length ? pairs : null
+}
+
+// The value of an assignment as one plain word, with names assigned before it filled in; null when
+// it is anything else (a substitution, a glob, a space, an unknown variable).
+function plainValue(raw, known) {
+  let v = raw
+  if (/^'[^']*'$/.test(v)) v = v.slice(1, -1)
+  else {
+    if (/^"[^"\\`]*"$/.test(v)) v = v.slice(1, -1)
+    v = v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_[:])/g, (m, a, b) => (known.has(a || b) ? known.get(a || b) : m))
+  }
+  return PLAIN_VALUE.test(v) ? v : null
+}
+
+// True when NAME appears in the command only at its assignment and as $NAME or ${NAME} elsewhere: any
+// other form may assign it. A use before the assignment is not substituted, so it does not matter.
+function onlyReadAfter(s, a) {
+  const re = new RegExp(`(?<![A-Za-z0-9_])${a.name}(?![A-Za-z0-9_])`, 'g')
+  let m
+  while ((m = re.exec(s))) {
+    const i = m.index
+    if (i >= a.at && i < a.end) continue // the assignment's own statement
+    const plain = s[i - 1] === '$' && !/[[:]/.test(s[i + a.name.length] || '')
+    const braced = s.slice(i - 2, i) === '${' && s[i + a.name.length] === '}'
+    if (!plain && !braced) return false
+  }
+  return true
+}
+
+// Replaces $NAME and ${NAME} where the shell expands them: not inside single quotes or $'...', and
+// not after a backslash.
+function substitute(t, values) {
+  let out = ''
+  let dq = false
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    if (c === '\\') { out += t.slice(i, i + 2); i++; continue }
+    if (!dq && c === "'") {
+      const end = t.indexOf("'", i + 1)
+      if (end < 0) return out + t.slice(i)
+      out += t.slice(i, end + 1)
+      i = end
+      continue
+    }
+    if (!dq && c === '$' && t[i + 1] === "'") {
+      let j = i + 2
+      while (j < t.length && t[j] !== "'") j += t[j] === '\\' ? 2 : 1
+      out += t.slice(i, j + 1)
+      i = j
+      continue
+    }
+    if (c === '"') { dq = !dq; out += c; continue }
+    if (c === '$') {
+      const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(t.slice(i))
+      const name = m && (m[1] || m[2])
+      if (name && values.has(name)) { out += values.get(name); i += m[0].length - 1; continue }
+    }
+    out += c
+  }
+  return out
+}
+
+// Splits a command into its top-level statements, each with the separator that ends it
+// (';', '&&', '||', '|', '&', a newline, or '' at the end) and where it starts and ends. From a
+// heredoc on, the rest is one last statement, so nothing after it counts as an assignment.
+function topLevelStatements(s) {
+  const out = []
+  let start = 0
+  let depth = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') { i++; continue }
+    if (c === "'") { const e = s.indexOf("'", i + 1); if (e < 0) throw new Error('quote'); i = e; continue }
+    if (c === '"') {
+      i++
+      while (i < s.length && s[i] !== '"') { if (s[i] === '\\') i++; else if (s[i] === '$' && s[i + 1] === '(') i = matchParen(s, i + 1); i++ }
+      if (i >= s.length) throw new Error('quote')
+      continue
+    }
+    if (c === '`') { const e = s.indexOf('`', i + 1); if (e < 0) throw new Error('backquote'); i = e; continue }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') break // a heredoc: its body is not a statement
+    if (c === '(') { depth++; continue }
+    if (c === ')') { depth--; continue }
+    if (depth > 0) continue
+    let sep = ''
+    if (c === ';' || c === '\n') sep = c
+    else if (c === '&' && s[i + 1] === '&') sep = '&&'
+    else if (c === '|' && s[i + 1] === '|') sep = '||'
+    else if (c === '|') sep = '|'
+    else if (c === '&' && s[i + 1] !== '>' && s[i - 1] !== '>') sep = '&'
+    if (!sep) continue
+    out.push({ text: s.slice(start, i), sep, start, end: i })
+    i += sep.length - 1
+    start = i + 1
+  }
+  out.push({ text: s.slice(start), sep: '', start, end: s.length })
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +537,7 @@ export function decide(input) {
   }
   let why
   try {
-    why = checkCommand(String(ti.command || ''), ctx, 0)
+    why = checkCommand(expandLiterals(String(ti.command || '')), ctx, 0)
   } catch (e) {
     why = `the command could not be parsed safely (${e.message})`
   }
@@ -345,7 +547,8 @@ export function decide(input) {
 // In a run with registered repositories, a command a writing role runs must not write into a
 // repository the run may not change: a read-only one, or one not registered. git commands are
 // checked by checkGit; this covers files named on the command line (redirections, and the paths of
-// rm, cp, mv, tee, sed -i and the like). Paths from variables and scripts' own writes cannot be
+// rm, cp, mv, tee, sed -i and the like). Paths from variables (other than a literal one the command
+// sets itself, see expandLiterals) and scripts' own writes cannot be
 // read here: the hook compares the repositories after each answer (hook.mjs screenReadOnly).
 const FILE_WRITERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'ln', 'truncate', 'unlink', 'shred', 'dd', 'tee', 'install', 'rsync', 'chmod', 'chown', 'touch', 'mkdir', 'sed', 'perl', 'ruby', 'patch'])
 function writesElsewhere(seg, cmd, ctx) {

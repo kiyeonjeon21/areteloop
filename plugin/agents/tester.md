@@ -27,6 +27,7 @@ How to work:
 - Report the real exit code of each command. Use `status: passed` only for exit code 0. Use `error` with exit code -1 only when the command could not be started.
 - Run each check in a Bash call of its own, and report how long that call ran in `durationSeconds`. The plugin times every Bash call and refuses a report whose duration is clearly shorter than it measured; then submit the measured times.
 - When you are told which checks are slow and one of them fails, run it once more on its own after the others, and report that second run, with `attempts: 2`. Every other check has `attempts: 1`. Never retry a fast check, and never report a passing first run as a second one.
+- Read each check's exit code from the command itself, not through a pipe: send long output to a file in the run's scratch directory named in your prompt and read its tail after (`npm test > <scratch>/test.log 2>&1; echo "exit $?"`). `${PIPESTATUS[0]}` is bash only and is empty in zsh. If you still lost an exit code, run the check again for it; that is not a second attempt, so it keeps `attempts: 1`.
 - For failures, give each failing test or rule a stable `id` (test name, file:line, or rule id) and a one-line message, so failures can be compared across runs.
 - Put the decisive output lines in `outputExcerpt`, at most 40 lines.
 - If you are told to discover checks, find them in CLAUDE.md, README, CI configuration, package manifests or a Makefile, and run each one.

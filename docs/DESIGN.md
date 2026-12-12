@@ -437,6 +437,19 @@ Parallel worktree lanes and `pr` mode in the first version: both need the runner
 
 **Rejected.** Letting the judge use Claude in Chrome when the user turns it on: it found the same defects as Playwright but could not reach a phone-sized viewport, and it acts in the user's own browser profile. It may be worth adding later for apps that need the user's signed-in browser.
 
+## The guard reads a literal path the command names once
+
+**Choice.** When a command assigns a plain path to a variable as a statement of its own and then uses it (`S=<scratch>; mkdir -p $S && cat > $S/log`), the guard checks the command with the path in place of `$S`.
+It does so only where the shell certainly uses that value: the assignment is at the top level, before any compound command, reached through `;`, a newline, or `&&` when everything after it also runs only through `&&`; the value is one plain word; the name is not a shell variable with its own meaning (`RANDOM`, `IFS`); every other use of the name is `$NAME` or `${NAME}`; and nothing in the command can assign a variable unseen (`eval`, `source`, `read`, `declare`, `trap` and the like).
+Everywhere else the variable stays unknown, and is refused where a path must be known.
+Arithmetic expansion `$(( ))` is read as arithmetic: only the command substitutions inside it are checked as commands.
+
+**Why.** In the first runs of areteloop on its own repository, a reviewer and a judge lost several turns each to `S=<scratch>; cat > $S/x`, and a tester to `$(( $(date +%s) - S ))`, refused as a path or a program from a variable.
+Both refusals were safe but wrong, and every agent that hit one tried other forms until one passed.
+
+**Rejected.** Treating every variable assigned in the command as known.
+Each condition above has a counterexample in `tests/hook.test.mjs` where the shell would write outside the scratch directory, among them a loop body that never runs, a trap, an alias, zsh's `${S::=x}` and `$S:h`, and a quoted value holding `;`.
+
 ## The guard follows the directory a git command runs in
 
 **Choice.** Before judging a git command that changes something, the guard collects every directory the command may `cd` into and every `git -C`, and requires each to belong to the run's repository. It denies when it cannot tell (a `cd` from a variable, `GIT_DIR` and similar variables, `--git-dir`). Edit and Write by builders and the simplifier must resolve, after symbolic links, inside the repository.

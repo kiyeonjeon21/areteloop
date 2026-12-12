@@ -14,6 +14,7 @@ process.env.CLAUDE_CONFIG_DIR = '/nonexistent-areteloop-test'
 const HOOK = fileURLToPath(new URL('../plugin/scripts/hook.mjs', import.meta.url))
 const bash = (role, command, cwd = '/tmp') => decide({ agent_type: `areteloop:${role}`, tool_name: 'Bash', tool_input: { command }, cwd })
 const denied = d => d && d.hookSpecificOutput.permissionDecision === 'deny'
+const whyOf = d => (d ? d.hookSpecificOutput.permissionDecisionReason : '')
 
 test('the guard ignores the main session and other plugins', () => {
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'git reset --hard' } }), null)
@@ -791,6 +792,75 @@ test('read-only roles may write in the run\'s scratch directory, and nowhere els
     writeFileSync(runJson, JSON.stringify({ ...run, scratch: '/var/tmp' }))
     assert.ok(denied(bash('judge', 'node x.js > /var/tmp/out.txt', r.dir)))
   } finally { r.cleanup(); rmSync(dirname(S), { recursive: true, force: true }) }
+})
+
+test('arithmetic expansion is not a command, but the commands inside it are checked', () => {
+  // A tester's `$(( $(date +%s) - S ))` was refused as a program from a variable.
+  for (const cmd of ['echo $(( 1 + 2 ))', 'S=$(date +%s); npm test; echo "took $(( $(date +%s) - S ))s"', 'echo $(( `date +%s` - 1 ))', 'echo $((a)+(b))']) {
+    assert.equal(bash('tester', cmd), null, cmd)
+  }
+  for (const [cmd, why] of [
+    ['echo $(( $(git push origin main) + 1 ))', /only the shipper may push/],
+    ['echo "$(( `git push` + 1 ))"', /only the shipper may push/],
+    ['echo $(( $(( $(git commit -am x) )) ))', /cannot run git commit/],
+    ['echo $( (git reset --hard) )', /git reset --hard is not allowed/],
+    ['echo $(( "$(git push)" ))', /could not be parsed safely/],
+  ]) assert.match(whyOf(bash('tester', cmd)), why, cmd)
+})
+
+test('a literal path named once in a variable is checked as that path', () => {
+  // A reviewer's and a judge's `S=<scratch>; cat > $S/x` were refused as an unknown path.
+  const r = repoWithRun({ verdict: null })
+  const S = join(r.dir, '.claude', 'scratch', `areteloop-${r.runId}`)
+  try {
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S }))
+    for (const cmd of [
+      `S=${S}; mkdir -p $S && npm test > $S/check.log 2>&1; echo "exit $?"`,
+      `R=${r.dir}; S=$R/.claude/scratch/areteloop-${r.runId}; cat > \${S}/gc.mjs <<'EOF'\nconsole.log(1)\nEOF`,
+      `cd ${r.dir} && S=.claude/scratch/areteloop-${r.runId} && mkdir -p $S && node x.js > "$S/out.txt"`,
+      `S='${S}'; touch $S/a`,
+    ]) assert.equal(bash('reviewer', cmd, r.dir), null, cmd)
+    // Wherever the shell may not use that value, the path stays unknown and is refused.
+    for (const cmd of [
+      `false && S=${S}; cat > $S/y`,
+      `S=${S} || true; cat > $S/y`,
+      `S=${S} | cat; cat > $S/y`,
+      `S=${S} & cat > $S/y`,
+      `S=${S}; S=/etc; cat > $S/y`,
+      `S=${S}; read S; cat > $S/y`,
+      `S=${S}; eval "$X"; cat > $S/y`,
+      `S=${S}; . ./env.sh; cat > $S/y`,
+      `S=${S}; export S=/etc; cat > $S/y`,
+      `S=${S}; printf -v S %s /etc; cat > $S/y`,
+      `f() { S=/etc; }; S=${S}; f; cat > $S/y`,
+      `for i in 1; do S=${S}; done; cat > $S/y`,
+      `if true; then S=${S}; fi; cat > $S/y`,
+      `( S=${S} ); cat > $S/y`,
+      `S=${S}; ( S=/etc ); cat > $S/y`,
+      `S=${S}; cat > \${S:-/etc}/y`,
+      `S=${S}; cat > '$S/y'`,
+      `S=${S}; cat > \\$S/y`,
+      `S=${S}; sh -c 'cat > $S/y'`,
+      `S=$(mktemp -d); cat > $S/y`,
+      `S="${S} x"; cat > $S/y`,
+      `S=${S}*; cat > $S/y`,
+      `S=~/x; cat > $S/y`,
+      `IFS=/; cat > $IFS/y`,
+      `S=${S}; cat > $Sx/y`,
+      // Each of these would write outside the scratch directory if the guard read $S as the value.
+      `for i in $(seq 0); do\nS=${S}\ndone\ncat > $S/y`, // a loop body may never run
+      `S=${S}; trap "$X" DEBUG; cat > $S/y`, // a trap may set S before each command
+      `alias f='S=/etc'\nS=${S}\nf\ncat > $S/y`, // zsh expands an alias defined on an earlier line
+      `S=${S}; : \${S::=/etc}; cat > $S/y`, // zsh assigns with \${S::=...} whatever S was
+      `S=${S}/sub; cat > $S:h:h/y`, // zsh: $S:h is S's directory, so this is the scratch directory's parent
+      `S="${S}/a x"; cat > $S/y`, // zsh does not split $S, so the path has a space where the guard would see two words
+      `RANDOM=${S}; cat > $RANDOM/y`, // $RANDOM is a number, not what was assigned
+      `S='${S};x'; cat > $S/y`, // one word to the shell, a directory beside the scratch directory
+    ]) assert.ok(denied(bash('reviewer', cmd, r.dir)), cmd)
+    // The value is what is checked: a literal path outside the scratch directory is refused as that path.
+    assert.match(whyOf(bash('reviewer', 'S=/etc; cat > $S/y', r.dir)), /cannot redirect output into files/)
+  } finally { r.cleanup() }
 })
 
 test('builders and the simplifier may run a slow build, but not in a worktree lane; the judge may not', () => {
