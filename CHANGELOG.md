@@ -4,6 +4,20 @@
 
 All notable changes to this project are listed here.
 
+## [0.14.0] - 2026-12-12
+
+### Features
+
+- **runner:** Limit one agent call with --agent-timeout, and end the agent's whole process group (#99)
+
+### Bug fixes
+
+- Guard refusals and tester reports found by areteloop's first runs on itself (#100)
+
+### Documentation
+
+- Record the 0.14.0 runs, and set version 0.14.0
+
 ## [0.13.0] - 2026-12-10
 
 ### Features
