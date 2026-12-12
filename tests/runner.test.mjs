@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { spawn } from 'node:child_process'
 import { prepare, status } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
-import { extractJson, runProcess, KILL_GRACE_MS } from '../runner/adapters/common.mjs'
+import { extractJson, runProcess, KILL_GRACE_MS, CLOSE_WAIT_MS } from '../runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -308,11 +309,82 @@ setTimeout(() => {}, 60000)`)
     assert.equal(r.timedOut, true)
     assert.equal(r.code, -1)
     assert.ok(elapsed >= LIMIT + KILL_GRACE_MS - 100, `SIGTERM alone ended it after ${elapsed} ms`)
-    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + 3000, `ended after ${elapsed} ms`)
+    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + 1000, `ended after ${elapsed} ms`)
     assert.ok(pid > 0)
     assert.ok(await gone(pid), 'the process was killed')
   } finally {
     if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('a background child in a group of its own that holds the pipes open does not keep the call from ending', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'grandchild.pid')
+  const bin = fakeBin('escaper', `
+const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', detached: true })
+writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'escaper'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed >= LIMIT + KILL_GRACE_MS + CLOSE_WAIT_MS - 100, `the pipes closed after ${elapsed} ms`)
+    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + CLOSE_WAIT_MS + 1000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('the runner listens for SIGINT, SIGTERM and SIGHUP only while an agent call runs', async () => {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+  const count = () => signals.map(s => process.listenerCount(s))
+  const before = count()
+  const calls = [1, 2].map(() => runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { timeoutMs: 60000 }))
+  assert.deepEqual(count(), before.map(n => n + 1), 'one handler per signal, however many calls run')
+  const results = await Promise.all(calls)
+  assert.deepEqual(results.map(r => r.code), [0, 0])
+  assert.deepEqual(count(), before, 'the handlers are gone once no call runs')
+})
+
+test('a SIGINT to the runner ends every agent group, a child that ignores SIGTERM too, and exits with 130', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const cliPid = join(dir, 'cli.pid')
+  const childPid = join(dir, 'child.pid')
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(childPid)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const bin = fakeBin('agent', `
+const { spawn } = require('node:child_process')
+spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'inherit' })
+require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
+setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
+process.exit(0)
+`)
+  const pids = []
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!(existsSync(cliPid) && existsSync(childPid)) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    for (const f of [cliPid, childPid]) pids.push(Number(readFileSync(f, 'utf8')))
+    const exited = new Promise(resolve => proc.on('exit', (code, signal) => resolve({ code, signal })))
+    const started = Date.now()
+    proc.kill('SIGINT')
+    const { code, signal } = await exited
+    const elapsed = Date.now() - started
+    assert.deepEqual({ code, signal }, { code: 130, signal: null }, 'the runner handled the signal and exited with 128 + 2')
+    assert.ok(elapsed < KILL_GRACE_MS + 1000, `exited after ${elapsed} ms`)
+    assert.ok(await gone(pids[0]), 'the agent CLI was ended')
+    assert.ok(await gone(pids[1]), 'its child that ignores SIGTERM was killed')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    for (const pid of pids) if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
   }
 })
 

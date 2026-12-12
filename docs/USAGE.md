@@ -433,6 +433,7 @@ node /path/to/areteloop/runner/cli.mjs status
 `--agent-timeout MINUTES` limits how long one agent call may run; the default is 240 minutes (4 hours).
 A call still running at the limit is ended, and the run stops with `agent_timeout`: its detail names the role and the limit, the call is not retried, and no later agent runs.
 Raise the limit or split the work into smaller requirements, then resume.
+Stopping the runner with Ctrl-C, SIGTERM or SIGHUP also stops the agents it started: each gets SIGTERM, and SIGKILL after 2 seconds.
 
 What is different from the plugin:
 
