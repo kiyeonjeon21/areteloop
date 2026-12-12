@@ -857,9 +857,10 @@ function recordHead(out, repo) {
 // Runs the planned checks, or only the named ones, once.
 // `only` limits the run to those checks: a second run with longer limits, or (fresh) the checks a
 // reused baseline lacks.
-async function testOnce(phaseTitle, it, only, fresh) {
+// again: 'limits' runs checks again with longer limits, 'missing' asks for checks the last report left out.
+async function testOnce(phaseTitle, it, only, again) {
   const baseline = phaseTitle === 'Baseline'
-  const retry = !!only && !fresh
+  const retry = again === 'limits'
   const planned = S.plan ? S.plan.checks : []
   const checks = (baseline ? planned.filter(c => PROJECT_KINDS.includes(c.kind)) : planned)
     .filter(c => !only || only.includes(c.name))
@@ -871,6 +872,8 @@ async function testOnce(phaseTitle, it, only, fresh) {
   const prompt = [
     retry
       ? 'Run these verification checks again on the current code: they were still running at their time limit, which is now longer. Report exactly what happened.'
+      : again === 'missing'
+        ? 'Your last report left out these verification checks. Run them on the current code and report exactly what happened.'
       : baseline
         ? 'Run the verification checks on the unchanged code to record the baseline. Failures here are pre-existing.'
         : 'Run the verification checks on the current code and report exactly what happened.',
@@ -879,10 +882,11 @@ async function testOnce(phaseTitle, it, only, fresh) {
       : 'No checks were planned: discover the project\'s verification commands (CLAUDE.md, README, CI configuration, package manifests, Makefile) and run each of them.',
     checks.length ? `Run the checks one at a time, never two at once. Give each its timeoutSeconds: run it with the Bash tool's timeout set to that limit, at most ${BASH_TIMEOUT_MAX} seconds (in milliseconds: seconds x 1000). If the limit is longer and the tool moves the check to the background, wait for it to finish until its timeoutSeconds have passed in total. A check still running at its timeoutSeconds is status error, errorKind timeout: stop it with the TaskStop tool before the next check, and report durationSeconds as its limit.` : '',
     'Run each check in a Bash call of its own, so the plugin can time it, and report how long that call ran in durationSeconds. The plugin refuses a duration shorter than it measured.',
+    shellNote(),
     PARTS.length ? `Also report heads: the HEAD of each other writable repository after the checks (\`git -C <path> rev-parse HEAD\`): ${PARTS.map(r => `${r.id} at ${r.root}`).join(', ')}. workingTreeClean is true only when \`git status --porcelain\` is empty in the repository root and in each of them.` : '',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
-  const label = retry ? `${baseline ? 'baseline' : `test #${it}`}, longer limits` : baseline ? 'baseline' : `test #${it}`
+  const label = `${baseline ? 'baseline' : `test #${it}`}${retry ? ', longer limits' : again === 'missing' ? ', left out' : ''}`
   const out = await call('tester', phaseTitle, it, prompt, TEST_SCHEMA, { label })
   const normalized = normalizeTest(out, checks)
   // Judged against what was known before this run: a check that used to finish well within its
@@ -928,7 +932,19 @@ async function baselineOrReuse() {
 }
 
 async function runTests(phaseTitle, it, only) {
-  let { test, atLimit } = await testOnce(phaseTitle, it, only, true)
+  let { test, atLimit } = await testOnce(phaseTitle, it, only)
+  // A check the tester ran but left out of its report is asked for once more, before it counts as a
+  // failure: sending it to a builder only cost an iteration that found nothing to fix.
+  const left = test.checks.filter(c => c.failures.some(f => f.id === 'not-run')).map(c => c.name)
+  if (left.length) {
+    log(`${left.length} planned check(s) were left out of the tester's report; it runs them again (${left.join(', ')})`)
+    const more = await testOnce(phaseTitle, it, left, 'missing')
+    test = Object.assign({}, more.test, {
+      checks: test.checks.map(c => more.test.checks.find(x => x.name === c.name) || c),
+      workingTreeClean: test.workingTreeClean !== false && more.test.workingTreeClean !== false,
+    })
+    atLimit = atLimit.concat(more.atLimit)
+  }
   while (atLimit.length) {
     const capped = atLimit.filter(x => x.ranWith >= CHECK_TIMEOUT.max)
     if (capped.length) {
@@ -937,7 +953,7 @@ async function runTests(phaseTitle, it, only) {
     const raised = atLimit.map(x => ({ name: x.c.name, from: x.ranWith, to: limitOf(x.c.name) }))
     log(`${raised.length} required check(s) were still running at their time limit; they run again with longer limits (${raised.map(x => `${x.name}: ${x.from} s to ${x.to} s`).join(', ')})`)
     S.trace.push({ iteration: it, event: 'limits_raised', checks: raised })
-    const again = await testOnce(phaseTitle, it, raised.map(x => x.name))
+    const again = await testOnce(phaseTitle, it, raised.map(x => x.name), 'limits')
     test = Object.assign({}, again.test, {
       checks: test.checks.map(c => again.test.checks.find(x => x.name === c.name) || c),
       workingTreeClean: test.workingTreeClean !== false && again.test.workingTreeClean !== false,

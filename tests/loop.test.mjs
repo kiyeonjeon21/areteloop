@@ -285,11 +285,24 @@ test('a tester claiming pass with a non-zero exit code is not believed', async (
 
 test('a planned check the tester did not report counts as a failure', async () => {
   const missing = testOut([check('lint')])
-  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
-    tester: [green(), missing],
+  const { result, calls } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    tester: [green(), missing, testOut([])],
     shipper: never('shipper'),
   }))
   assert.ok(result.unresolved.some(r => /not-run/.test(r)))
+  assert.equal(calls.filter(c => c.label === 'test #1, left out').length, 1, 'asked once, not again')
+})
+
+test('a check the tester left out of its report is asked for once more before it counts as a failure', async () => {
+  // A tester ran every check but reported one fewer; a builder was sent to fix a check that passed.
+  const { result, calls } = await runLoop(baseArgs(), happy({ tester: [green(), testOut([check('lint')]), testOut([check('test')])] }))
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  assert.equal(result.iterations, 1)
+  const asked = calls.find(c => c.label === 'test #1, left out')
+  assert.match(asked.prompt, /Your last report left out these verification checks/)
+  assert.match(asked.prompt, /"name": "test"/)
+  assert.doesNotMatch(asked.prompt, /"name": "lint"/)
+  assert.equal(calls.filter(c => c.role === 'builder').length, 1, 'no builder was sent to fix it')
 })
 
 test('pre-existing failures from the baseline do not block, new ones do', async () => {
@@ -726,6 +739,8 @@ test('a check the shell rejects goes back to the planner, never to a builder, an
   assert.match(revise, /the shell rejected the command line/)
   assert.match(revise, /Checks run in zsh[\s\S]*no matches found/)
   assert.match(calls.find(c => c.role === 'planner').prompt, /Checks run in zsh, from the repository root\. Quote globs and patterns/)
+  // The tester is told too: in zsh, bash's ${PIPESTATUS[0]} lost two testers their exit codes.
+  assert.ok(calls.filter(c => c.role === 'tester').every(c => /Checks run in zsh/.test(c.prompt)))
   // A probe rejected after the build (not at baseline) takes the same path.
   let m = 0
   const probe = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
@@ -738,6 +753,7 @@ test('a check the shell rejects goes back to the planner, never to a builder, an
   // Without a known shell nothing is said about it.
   const plain = await runLoop(baseArgs(), happy({ planner: e2ePlan() }))
   assert.doesNotMatch(plain.calls.find(c => c.role === 'planner').prompt, /Checks run in/)
+  assert.doesNotMatch(plain.calls.find(c => c.role === 'tester').prompt, /Checks run in/)
 })
 
 test('guidance given on resume revises the stored checks, reaches the builder, and voids their stale baseline', async () => {
