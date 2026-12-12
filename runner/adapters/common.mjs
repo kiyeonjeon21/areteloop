@@ -35,7 +35,6 @@ function untrack(killGroup) {
 // a shell gives a process the signal ended. A group whose command already exited can still hold
 // processes it started, so every group seen at the signal gets both.
 function stopAll(signal) {
-  if (stopping) return
   stopping = true
   const groups = [...liveGroups]
   for (const kill of groups) kill('SIGTERM')
@@ -78,8 +77,8 @@ export function runProcess(command, args, { cwd, input, env, timeoutMs = DEFAULT
       timers.push(setTimeout(() => {
         killGroup('SIGKILL')
         timers.push(setTimeout(() => {
+          // Closing them ends the call: 'close' comes once the process has exited and its pipes are shut.
           for (const p of [child.stdout, child.stderr, child.stdin]) p.destroy()
-          finish(-1)
         }, CLOSE_WAIT_MS))
       }, KILL_GRACE_MS))
     }, timeoutMs))

@@ -341,6 +341,50 @@ setTimeout(() => {}, 60000)`)
   }
 })
 
+test('at the limit a child that ignores SIGTERM is killed even when the CLI itself ends on SIGTERM', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'child.pid')
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const bin = fakeBin('leaver', `
+require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore' })
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const r = await runProcess(join(bin, 'leaver'), [], { timeoutMs: LIMIT })
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.ok(pid > 0)
+    // The CLI ended on SIGTERM and its pipes closed before the grace was over; its child holds no pipe.
+    assert.ok(await gone(pid), 'the child that ignores SIGTERM was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('no agent call starts while the runner stops on a signal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const started = join(dir, 'started')
+  const late = join(dir, 'late')
+  const bin = fakeBin('agent', `require('node:fs').writeFileSync(process.argv[2], 'x'); setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  // The runner's own handler runs first; this one then tries to start another call, as a second lane would.
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(started)}], { timeoutMs: 60000 })
+process.on('SIGINT', () => { runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(late)}], { timeoutMs: 60000 }) })
+setTimeout(() => {}, 60000)
+`)
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!existsSync(started) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    const exited = new Promise(resolve => proc.on('exit', code => resolve(code)))
+    proc.kill('SIGINT')
+    assert.equal(await exited, 130)
+    assert.ok(!existsSync(late), 'a call started after the signal')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+  }
+})
+
 test('the runner listens for SIGINT, SIGTERM and SIGHUP only while an agent call runs', async () => {
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
   const count = () => signals.map(s => process.listenerCount(s))
@@ -357,10 +401,12 @@ test('a SIGINT to the runner ends every agent group, a child that ignores SIGTER
   const cliPid = join(dir, 'cli.pid')
   const childPid = join(dir, 'child.pid')
   const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(childPid)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const termed = join(dir, 'termed')
   const bin = fakeBin('agent', `
 const { spawn } = require('node:child_process')
 spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'inherit' })
 require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
+process.on('SIGTERM', () => { require('node:fs').writeFileSync(${JSON.stringify(termed)}, 'x'); process.exit(143) })
 setTimeout(() => {}, 60000)`)
   const runner = join(dir, 'runner.mjs')
   writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
@@ -381,6 +427,7 @@ process.exit(0)
     assert.deepEqual({ code, signal }, { code: 130, signal: null }, 'the runner handled the signal and exited with 128 + 2')
     assert.ok(elapsed < KILL_GRACE_MS + 1000, `exited after ${elapsed} ms`)
     assert.ok(await gone(pids[0]), 'the agent CLI was ended')
+    assert.ok(existsSync(termed), 'the agent CLI got SIGTERM first, so it could stop cleanly')
     assert.ok(await gone(pids[1]), 'its child that ignores SIGTERM was killed')
   } finally {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
