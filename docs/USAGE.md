@@ -430,6 +430,11 @@ node /path/to/areteloop/runner/cli.mjs status
 | OpenCode (`opencode run`) | one session per agent; needs `--harness-model` | asked for in the prompt, checked by the runner | none of its own: read-only roles use its `plan` agent |
 | Claude Code (`claude -p`) | one session per agent | asked for in the prompt, checked by the runner | read-only roles get no edit tools |
 
+`--agent-timeout MINUTES` limits how long one agent call may run; the default is 240 minutes (4 hours).
+A call still running at the limit is ended, and the run stops with `agent_timeout`: its detail names the role and the limit, the call is not retried, and no later agent runs.
+Raise the limit or split the work into smaller requirements, then resume.
+Stopping the runner with Ctrl-C, SIGTERM or SIGHUP also stops the agents it started: each gets SIGTERM, and SIGKILL after 2 seconds.
+
 What is different from the plugin:
 
 - There is no hook that sees each command before it runs. Each tool's sandbox is the first guard, and the runner compares git and run state before and after every agent call: a read-only role that moves HEAD or changes a tracked file, a builder that leaves the run branch, rewrites history, touches a tag or commits with an AI co-author trailer (unless `allowCoAuthorTrailer` is set), or any agent that touches areteloop's run state stops the run with `guard_violation`, and its output is not used.

@@ -4,11 +4,11 @@
 // This adapter exists to compare the runner with the plugin, which drives the same agents through
 // Claude Code's own workflow runtime and hooks; the plugin remains the way to use areteloop in Claude Code.
 
-import { runProcess, extractJson, schemaInstruction } from './common.mjs'
+import { runProcess, extractJson, schemaInstruction, timeoutError, DEFAULT_TIMEOUT_MS } from './common.mjs'
 
 export const name = 'claude'
 
-export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, readDirs = [] }) {
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, readDirs = [], timeoutMs = DEFAULT_TIMEOUT_MS }) {
   const tools = readOnly ? ['Bash', 'Read', 'Glob', 'Grep'] : ['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write']
   // Claude Code adds an AI co-author trailer to commits by default; areteloop does not allow one unless
   // configured (allowCoAuthorTrailer), and the runner stops a run that has one.
@@ -19,13 +19,14 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
   // The run's other repositories, which Claude Code would otherwise not let the agent read.
   for (const d of readDirs) args.push('--add-dir', d)
   if (model) args.push('--model', model)
-  const r = await runProcess('claude', args, { cwd, input: `${prompt}\n\n${schemaInstruction(schema)}` })
+  const r = await runProcess('claude', args, { cwd, input: `${prompt}\n\n${schemaInstruction(schema)}`, timeoutMs })
   let res = null
   try { res = JSON.parse(r.stdout) } catch {}
   const u = (res && res.usage) || {}
   const usage = { input: u.input_tokens || 0, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0, turns: (res && res.num_turns) || 0 }
   const text = res && typeof res.result === 'string' ? res.result : ''
   const output = extractJson(text)
+  if (r.timedOut) return { output: null, error: timeoutError('claude', timeoutMs), usage, text, timedOut: true }
   const error = output ? '' : res && res.is_error ? `claude reported an error: ${text.slice(0, 300)}` : r.code !== 0 ? `claude exited ${r.code}: ${r.stderr.trim().slice(-300)}` : 'claude returned no JSON answer'
   return { output, error, usage, text }
 }

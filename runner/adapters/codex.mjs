@@ -6,7 +6,7 @@
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runProcess, TOOL_NOTE } from './common.mjs'
+import { runProcess, TOOL_NOTE, timeoutError, DEFAULT_TIMEOUT_MS } from './common.mjs'
 import { git } from '../../plugin/scripts/lib.mjs'
 
 export const name = 'codex'
@@ -18,7 +18,7 @@ export const name = 'codex'
 const COMMITS = ['builder', 'simplifier']
 const RUNS_THINGS = ['tester', 'judge']
 
-export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, writableDirs = [] }) {
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, scratch, writableDirs = [], timeoutMs = DEFAULT_TIMEOUT_MS }) {
   const dir = mkdtempSync(join(tmpdir(), 'areteloop-codex-'))
   try {
     const schemaFile = join(dir, 'schema.json')
@@ -39,7 +39,7 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
     if (model) args.push('-m', model)
     args.push('-')
     const input = [`# Your role: areteloop ${role}`, instructions, TOOL_NOTE, '', prompt].join('\n')
-    const r = await runProcess('codex', args, { cwd, input })
+    const r = await runProcess('codex', args, { cwd, input, timeoutMs })
     const events = r.stdout.split('\n').map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 }
     let error = ''
@@ -56,6 +56,7 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
     }
     let text = ''
     try { text = readFileSync(lastFile, 'utf8') } catch {}
+    if (r.timedOut) return { output: null, error: timeoutError('codex', timeoutMs), usage, text, timedOut: true }
     let output = null
     try { output = dropNulls(JSON.parse(text), schema) } catch {}
     if (!output && !error) error = r.code !== 0 ? `codex exited ${r.code}: ${r.stderr.trim().split('\n').slice(-3).join(' ')}` : 'codex returned no JSON answer'

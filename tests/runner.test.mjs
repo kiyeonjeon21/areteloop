@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { prepare } from '../plugin/scripts/state.mjs'
+import { spawn } from 'node:child_process'
+import { prepare, status } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
-import { extractJson } from '../runner/adapters/common.mjs'
+import { extractJson, runProcess, KILL_GRACE_MS, CLOSE_WAIT_MS } from '../runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -52,6 +53,7 @@ function fakeAdapter(over = {}) {
       if (!f) return { output: null, error: `no fake for ${req.role}`, usage: {} }
       const v = await f(req)
       if (v && v.raw) return { output: v.raw, error: '', usage: { output: 10, turns: 1 } }
+      if (v && v.timedOut) return { output: null, error: 'fake timed out', usage: { input: 50, output: 3, turns: 1 }, timedOut: true }
       return { output: v ? stamped(req.schema, v) : null, error: v ? '' : 'nothing', usage: { input: 100, output: 10, cacheRead: 5, cacheWrite: 1, turns: 1 } }
     },
   }
@@ -201,6 +203,308 @@ function fakeBin(name, script) {
   chmodSync(join(dir, name), 0o755)
   return dir
 }
+
+test('the CLI passes --agent-timeout to every agent call in minutes, 240 by default, and refuses an invalid value', async () => {
+  for (const [flags, minutes] of [[[], 240], [['--agent-timeout', '30'], 30], [['--agent-timeout=45'], 45]]) {
+    const r = tempRepo()
+    try {
+      const adapter = fakeAdapter()
+      const code = await main(['plan', 'Add a sum function', '--full', '--harness', 'codex', ...flags], { cwd: r.dir, out: () => {}, err: () => {}, adapters: { codex: adapter } })
+      assert.equal(code, 0, flags.join(' '))
+      assert.deepEqual(adapter.calls.map(c => c.timeoutMs), [minutes * 60000, minutes * 60000], flags.join(' '))
+    } finally { r.cleanup() }
+  }
+  const r = tempRepo()
+  try {
+    for (const flags of [['--agent-timeout', '0'], ['--agent-timeout', '-5'], ['--agent-timeout', '1.5'], ['--agent-timeout', 'ten'], ['--agent-timeout='], ['--agent-timeout', '99999999'], ['--agent-timeout']]) {
+      let err = ''
+      const adapter = fakeAdapter()
+      const code = await main(['plan', 'Add a sum function', '--harness', 'codex', ...flags], { cwd: r.dir, out: () => {}, err: s => { err += s }, adapters: { codex: adapter } })
+      assert.equal(code, 2, flags.join(' '))
+      assert.match(err, flags.length === 1 && flags[0] === '--agent-timeout' ? /--agent-timeout needs a value/ : /--agent-timeout must be a whole number of minutes from 1 to 35791/, flags.join(' '))
+      assert.equal(adapter.calls.length, 0, 'no agent ran')
+    }
+    assert.ok(!existsSync(join(r.dir, '.git', 'areteloop', 'current')), 'no run was started')
+  } finally { r.cleanup() }
+})
+
+test('a process its time limit ends is reported as timed out, and each adapter passes its limit through', async () => {
+  const sleeper = 'setTimeout(() => {}, 30000)'
+  const bin = fakeBin('sleeper', sleeper)
+  const started = Date.now()
+  const slow = await runProcess(join(bin, 'sleeper'), [], { timeoutMs: 200 })
+  assert.equal(slow.timedOut, true)
+  assert.equal(slow.code, -1)
+  assert.ok(Date.now() - started < 10000, 'the limit ended it, not the script')
+  const fast = await runProcess(process.execPath, ['-e', 'process.exit(3)'], { timeoutMs: 60000 })
+  assert.deepEqual([fast.code, fast.timedOut], [3, false])
+  for (const name of ['claude', 'codex', 'opencode']) {
+    const dir = fakeBin(name, sleeper)
+    const saved = process.env.PATH
+    process.env.PATH = `${dir}:${saved}`
+    try {
+      const adapter = await import(`../runner/adapters/${name}.mjs`)
+      const res = await adapter.run({ role: 'reviewer', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: tmpdir(), model: 'p/m', timeoutMs: 200 })
+      assert.equal(res.timedOut, true, name)
+      assert.equal(res.output, null, name)
+      assert.match(res.error, new RegExp(`^${name} timed out after \\d+ minutes$`), name)
+    } finally { process.env.PATH = saved }
+  }
+})
+
+// The limit for the fake CLIs below: long enough for node to start them and run their setup.
+const LIMIT = 2000
+
+// True while a process with this pid exists.
+function alive(pid) {
+  try { process.kill(pid, 0); return true } catch (e) { return e.code !== 'ESRCH' }
+}
+
+// Waits briefly for a process to go away; true when it did.
+async function gone(pid, ms = 2000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (!alive(pid)) return true
+    await new Promise(r => setTimeout(r, 50))
+  }
+  return !alive(pid)
+}
+
+test('at the limit the whole process group ends, even a background child that holds the pipes open', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'grandchild.pid')
+  const bin = fakeBin('spawner', `
+const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' })
+writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'spawner'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed < LIMIT + 3000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+    assert.ok(await gone(pid), 'the background child was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('a process that ignores SIGTERM is killed after the grace', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'cli.pid')
+  const bin = fakeBin('stubborn', `
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+process.on('SIGTERM', () => {})
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'stubborn'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed >= LIMIT + KILL_GRACE_MS - 100, `SIGTERM alone ended it after ${elapsed} ms`)
+    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + 1000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+    assert.ok(await gone(pid), 'the process was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('a background child in a group of its own that holds the pipes open does not keep the call from ending', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'grandchild.pid')
+  const bin = fakeBin('escaper', `
+const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', detached: true })
+writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'escaper'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed >= LIMIT + KILL_GRACE_MS + CLOSE_WAIT_MS - 100, `the pipes closed after ${elapsed} ms`)
+    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + CLOSE_WAIT_MS + 1000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('at the limit a child that ignores SIGTERM is killed even when the CLI itself ends on SIGTERM', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'child.pid')
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const bin = fakeBin('leaver', `
+require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore' })
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const r = await runProcess(join(bin, 'leaver'), [], { timeoutMs: LIMIT })
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.ok(pid > 0)
+    // The CLI ended on SIGTERM and its pipes closed before the grace was over; its child holds no pipe.
+    assert.ok(await gone(pid), 'the child that ignores SIGTERM was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('no agent call starts while the runner stops on a signal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const started = join(dir, 'started')
+  const late = join(dir, 'late')
+  const bin = fakeBin('agent', `require('node:fs').writeFileSync(process.argv[2], 'x'); setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  // The runner's own handler runs first; this one then tries to start another call, as a second lane would.
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(started)}], { timeoutMs: 60000 })
+process.on('SIGINT', () => { runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(late)}], { timeoutMs: 60000 }) })
+setTimeout(() => {}, 60000)
+`)
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!existsSync(started) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    const exited = new Promise(resolve => proc.on('exit', code => resolve(code)))
+    proc.kill('SIGINT')
+    assert.equal(await exited, 130)
+    assert.ok(!existsSync(late), 'a call started after the signal')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+  }
+})
+
+test('the runner listens for SIGINT, SIGTERM and SIGHUP only while an agent call runs', async () => {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+  const count = () => signals.map(s => process.listenerCount(s))
+  const before = count()
+  const calls = [1, 2].map(() => runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { timeoutMs: 60000 }))
+  assert.deepEqual(count(), before.map(n => n + 1), 'one handler per signal, however many calls run')
+  const results = await Promise.all(calls)
+  assert.deepEqual(results.map(r => r.code), [0, 0])
+  assert.deepEqual(count(), before, 'the handlers are gone once no call runs')
+})
+
+test('a SIGINT to the runner ends every agent group, a child that ignores SIGTERM too, and exits with 130', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const cliPid = join(dir, 'cli.pid')
+  const childPid = join(dir, 'child.pid')
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(childPid)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const termed = join(dir, 'termed')
+  const bin = fakeBin('agent', `
+const { spawn } = require('node:child_process')
+spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'inherit' })
+require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
+process.on('SIGTERM', () => { require('node:fs').writeFileSync(${JSON.stringify(termed)}, 'x'); process.exit(143) })
+setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
+process.exit(0)
+`)
+  const pids = []
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!(existsSync(cliPid) && existsSync(childPid)) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    for (const f of [cliPid, childPid]) pids.push(Number(readFileSync(f, 'utf8')))
+    const exited = new Promise(resolve => proc.on('exit', (code, signal) => resolve({ code, signal })))
+    const started = Date.now()
+    proc.kill('SIGINT')
+    const { code, signal } = await exited
+    const elapsed = Date.now() - started
+    assert.deepEqual({ code, signal }, { code: 130, signal: null }, 'the runner handled the signal and exited with 128 + 2')
+    assert.ok(elapsed < KILL_GRACE_MS + 1000, `exited after ${elapsed} ms`)
+    assert.ok(await gone(pids[0]), 'the agent CLI was ended')
+    assert.ok(existsSync(termed), 'the agent CLI got SIGTERM first, so it could stop cleanly')
+    assert.ok(await gone(pids[1]), 'its child that ignores SIGTERM was killed')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    for (const pid of pids) if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('a second SIGINT while the runner stops does not end it before the SIGKILL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const cliPid = join(dir, 'cli.pid')
+  const childPid = join(dir, 'child.pid')
+  // The CLI ends on SIGTERM, so its call finishes while the runner still waits to send SIGKILL; its
+  // child ignores SIGTERM and holds no pipe, so only the SIGKILL ends it.
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(childPid)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const bin = fakeBin('agent', `
+const { spawn } = require('node:child_process')
+spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore' })
+require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
+setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
+process.exit(0)
+`)
+  const pids = []
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!(existsSync(cliPid) && existsSync(childPid)) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    for (const f of [cliPid, childPid]) pids.push(Number(readFileSync(f, 'utf8')))
+    const exited = new Promise(resolve => proc.on('exit', (code, signal) => resolve({ code, signal })))
+    proc.kill('SIGINT')
+    assert.ok(await gone(pids[0]), 'the agent CLI ended on SIGTERM')
+    await new Promise(r => setTimeout(r, 300))
+    proc.kill('SIGINT')
+    const { code, signal } = await exited
+    assert.deepEqual({ code, signal }, { code: 130, signal: null }, 'the second SIGINT was ignored and the runner exited with 128 + 2')
+    assert.ok(await gone(pids[1]), 'the child that ignores SIGTERM was killed')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    for (const pid of pids) if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('an agent call that runs past its limit stops the run with agent_timeout, without a retry or a later call', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: FULL }, r.dir)
+    const adapter = fakeAdapter({ builder: () => ({ timedOut: true }) })
+    const lines = []
+    const result = await runWorkflow(args, adapter, { log: l => lines.push(l), timeoutMs: 30 * 60000 })
+    assert.equal(result.status, 'stopped')
+    assert.equal(result.terminationReason, 'agent_timeout')
+    assert.match(result.detail, /^the builder was still working at the limit for one agent call, 30 minutes, and was stopped/)
+    assert.equal(result.gatePassed, false)
+    assert.match(result.nextSteps.join(' '), /--agent-timeout \(now 30 minutes\)/)
+    assert.deepEqual(adapter.calls.map(c => c.role), ['definer', 'planner', 'tester', 'builder'], 'no retry, and nothing ran after it')
+    assert.ok(lines.includes('  timed out after 30 minutes'), lines.join('\n'))
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', args.runId)
+    assert.equal(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).terminationReason, 'agent_timeout')
+    assert.equal(readLines(join(dir, 'usage.jsonl')).filter(u => u.role === 'builder').length, 1, 'its usage is still recorded')
+    const text = status(args.runId, r.dir)
+    assert.match(text, /Status: stopped \(agent_timeout\)/)
+    assert.match(text, /Detail: the builder was still working at the limit/)
+  } finally { r.cleanup() }
+})
+
+test('a timed-out agent that also broke the guard stops the run with guard_violation', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: FULL }, r.dir)
+    const adapter = fakeAdapter({ reviewer: ({ cwd }) => { writeFileSync(join(cwd, 'README.md'), 'edited\n'); return { timedOut: true } } })
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.terminationReason, 'guard_violation', result.detail)
+    assert.deepEqual(adapter.calls.map(c => c.role).slice(-1), ['reviewer'])
+  } finally { r.cleanup() }
+})
 
 test('the Codex adapter gives each role the sandbox it needs, and .git only to the roles that commit', async () => {
   const log = join(mkdtempSync(join(tmpdir(), 'areteloop-log-')), 'argv.jsonl')
