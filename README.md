@@ -148,10 +148,10 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-10:
+With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-13:
 
-- Deterministic tests (`npm test`, 371 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.13.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 386 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.14.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -212,9 +212,13 @@ With Claude Code 2.1.332 to 2.1.340 on macOS, between 2026-11-29 and 2026-12-10:
 | 52 | 0.13.0 dev | textkit registered read-only, the same requirement | Stopped with `read_only_repository` before any build ($1.15); textkit stayed on `main`, and the report gave three ways on. |
 | 53 | 0.13.0 dev | `countWords`; the session killed right after textkit's commit, then `/areteloop:resume` in a new session | The resume did not rebuild textkit, built the app and passed ($1.28); status showed two attempts. |
 | 54 | 0.13.0 dev | `wordFrequency` with `--freq`, after the simplifier ran across repositories | Passed ($3.16, 7 minutes). The simplifier ran in textkit, then the app; both reported nothing worth changing. |
+| 55 | 0.13.0 | areteloop on its own repository, from the installed plugin: fix a stale line in `docs/MULTIREPO.md` | Light path passed (3 minutes, 7 agent calls). A tester's `$(( $(date +%s) - S ))` was refused as a program from a variable; fixed. |
+| 56 | 0.13.0 | The same: `--agent-timeout` for the standalone runner | Passed in two iterations (9.5 minutes). A tester left a check it ran out of its report and a builder was sent to fix it; a reviewer's and a judge's `S=<scratch>; cat > $S/x` were refused. Both fixed. |
+| 57 | 0.13.0 | The same: end the agent's whole process group at the limit | Passed (13 minutes) with a regression found only by hand: Ctrl-C to the runner left the agent running. The report called a check flaky that never failed; fixed. |
+| 58 | 0.13.0 | The same: stop every agent group when the runner gets a signal | Passed in two iterations (19 minutes); the regression was gone. Five of its mutations survived and were fixed by hand. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
-In runs 6, 9 to 12, 13, 32, 33, 50, 51 and 54, where commit messages were checked, no commit carried a co-author trailer.
+In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 58, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
 

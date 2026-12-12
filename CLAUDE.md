@@ -48,6 +48,12 @@ It syntax-checks the scripts, runs all tests, and validates the plugin (`--stric
 - Before a mutation in gate or guard logic is considered covered, break it on purpose and confirm a test fails.
 - Real Claude Code runs (installation, end-to-end) are manual; record what was run and its outcome in the release notes. Never mark something verified that was not run.
 
+## Using areteloop on this repository
+
+- Feature, runner and documentation work may go through `/areteloop:run` in local mode. Run it from the installed plugin, never in a session started with `--plugin-dir plugin`: there the guard and hook a builder edits would judge that same builder.
+- Changes to the rules of the gate, the guard, the hook or the workflow (`gateOf()`, `ship()`, `publishBlocker()`, `guard.mjs`, `hook.mjs`, `loop.js` transitions) are made by hand.
+- A passing gate is not the end. Before merging a run's branch, read its diff, run `npm run check`, break each new branch on purpose as the testing requirements ask, and reproduce any behavior the reviewer questioned (runs 55 to 58 in `docs/RESEARCH.md`: one passed with a regression its reviewer had named).
+
 ## Documentation conventions
 
 - English only. One sentence per line in Markdown.
