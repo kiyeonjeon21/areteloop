@@ -112,12 +112,14 @@ test('shell commands may not write into a read-only or unregistered repository, 
       `echo x > ${t.docs}/a.txt`, `echo x >> ${t.docs}/README.md`, `tee ${t.docs}/a.txt < a.txt`, `sed -i '' s/a/b/ ${t.docs}/README.md`,
       `touch ${t.docs}/a`, `mkdir ${t.docs}/new`, `ln -s /etc ${t.docs}/etc`, `dd if=a.txt of=${t.docs}/a.txt`, `chmod +x ${t.docs}/README.md`,
       `cd ${t.docs} && echo x > a.txt`, `echo x > ${join(links, 'docs')}/a.txt`, `echo x > ${stranger.dir}/a.txt`, `rm ${stranger.dir}/README.md`,
+      // A path named once in a variable is checked as that path.
+      `D=${t.docs}; echo x > $D/a.txt`, `D=${t.docs} && rm -rf \${D}/src`, `R=${t.docs}; D=$R/src; mkdir -p $D/new`,
     ]) assert.ok(denied(bash('builder', c, t.app)), c)
     assert.match(reason(bash('builder', `echo x > ${t.docs}/a.txt`, t.app)), /repository "docs" is read-only for this run/)
     for (const c of [
       `echo x > ${t.lib}/a.txt`, `cp ${t.docs}/README.md notes.md`, `cp ${t.docs}/README.md ${t.lib}/NOTES.md`, 'echo x > a.txt',
       `echo x > ${scratch}/out.txt`, 'echo x > /dev/null', 'npm test 2>&1 | tee /dev/stderr', `echo x > ${links}/plain.txt`,
-      `cat ${t.docs}/README.md > copy.md`, 'echo x > "$TMPDIR/out.txt"',
+      `cat ${t.docs}/README.md > copy.md`, 'echo x > "$TMPDIR/out.txt"', `L=${t.lib}; echo x > $L/a.txt`,
     ]) assert.equal(bash('builder', c, t.app), null, c)
   } finally { t.cleanup(); stranger.cleanup(); rmSync(links, { recursive: true, force: true }) }
 })
