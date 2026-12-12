@@ -15,10 +15,12 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseUserArgs, prepare, status, stop } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from './run.mjs'
+import { DEFAULT_TIMEOUT_MS } from './adapters/common.mjs'
 
 const HARNESSES = ['codex', 'opencode', 'claude']
+const MAX_TIMEOUT_MINUTES = Math.floor((2 ** 31 - 1) / 60000)
 const PHASES = { run: 'all', define: 'define', plan: 'plan', roadmap: 'roadmap', resume: 'resume' }
-const USAGE = `usage: areteloop <run|plan|define|roadmap|resume> <text> --harness ${HARNESSES.join('|')} [--harness-model MODEL] [areteloop flags]
+const USAGE = `usage: areteloop <run|plan|define|roadmap|resume> <text> --harness ${HARNESSES.join('|')} [--harness-model MODEL] [--agent-timeout MINUTES] [areteloop flags]
        areteloop status [run id] [--json]
        areteloop stop [run id] [--after-milestone]`
 
@@ -37,19 +39,26 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   // The runner's own flags; everything else is the plugin's own argument text, parsed by state.mjs.
   let harness = process.env.ARETELOOP_HARNESS || ''
   let model = process.env.ARETELOOP_HARNESS_MODEL || ''
+  // The limit for one agent call, in minutes.
+  let timeout = String(DEFAULT_TIMEOUT_MS / 60000)
   const words = []
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]
-    if (a === '--harness' || a === '--harness-model') {
+    if (a === '--harness' || a === '--harness-model' || a === '--agent-timeout') {
       const v = rest[++i]
       if (v === undefined) { err(`${a} needs a value\n`); return 2 }
       if (a === '--harness') harness = v
-      else model = v
+      else if (a === '--harness-model') model = v
+      else timeout = v
     } else if (a.startsWith('--harness=')) harness = a.slice('--harness='.length)
     else if (a.startsWith('--harness-model=')) model = a.slice('--harness-model='.length)
+    else if (a.startsWith('--agent-timeout=')) timeout = a.slice('--agent-timeout='.length)
     else words.push(a)
   }
   if (!HARNESSES.includes(harness)) { err(`--harness must be one of ${HARNESSES.join(', ')}\n${USAGE}\n`); return 2 }
+  // Node's timers fire at once for delays past 2^31-1 ms, so the limit stops there (about 24 days).
+  if (!/^[1-9][0-9]*$/.test(timeout) || Number(timeout) > MAX_TIMEOUT_MINUTES) { err(`--agent-timeout must be a whole number of minutes from 1 to ${MAX_TIMEOUT_MINUTES} (got ${JSON.stringify(timeout)})\n${USAGE}\n`); return 2 }
+  const timeoutMs = Number(timeout) * 60000
 
   const input = parseUserArgs(PHASES[command], words.map(w => (/\s/.test(w) ? JSON.stringify(w) : w)).join(' '))
   const args = prepare(input, cwd)
@@ -62,7 +71,7 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   args.limits = Object.assign({}, args.limits, { maxParallel: 1 })
   const adapter = (adapters || await loadAdapters())[harness]
   err(`areteloop run ${args.runId} on ${harness}${model ? ` (${model})` : ''}${args.repo.runBranch ? `, branch ${args.repo.runBranch}` : ''}\n`)
-  const result = await runWorkflow(args, adapter, { model: model || undefined, log: m => err(`  ${m}\n`) })
+  const result = await runWorkflow(args, adapter, { model: model || undefined, log: m => err(`  ${m}\n`), timeoutMs })
   out(`${status(args.runId, cwd)}\n`)
   return result && (result.status === 'ready' || result.status === 'shipped' || result.status === 'planned') ? 0 : 1
 }

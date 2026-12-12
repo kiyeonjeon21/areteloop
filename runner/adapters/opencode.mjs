@@ -5,15 +5,15 @@
 // OpenCode has no OS sandbox: read-only roles use its `plan` agent, which denies edits, and the
 // runner's before-and-after check is what enforces the rest.
 
-import { runProcess, extractJson, TOOL_NOTE, schemaInstruction } from './common.mjs'
+import { runProcess, extractJson, TOOL_NOTE, schemaInstruction, timeoutError, DEFAULT_TIMEOUT_MS } from './common.mjs'
 
 export const name = 'opencode'
 
-export async function run({ role, instructions, prompt, schema, readOnly, cwd, model }) {
+export async function run({ role, instructions, prompt, schema, readOnly, cwd, model, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   if (!model) return { output: null, error: 'OpenCode needs a model: pass --harness-model provider/model', usage: emptyUsage(), text: '' }
   const message = [`# Your role: areteloop ${role}`, instructions, TOOL_NOTE, '', prompt, '', schemaInstruction(schema)].join('\n')
   const args = ['run', '--format', 'json', '--dir', cwd, '-m', model, '--agent', readOnly ? 'plan' : 'build', message]
-  const r = await runProcess('opencode', args, { cwd })
+  const r = await runProcess('opencode', args, { cwd, timeoutMs })
   const usage = emptyUsage()
   const texts = []
   let error = ''
@@ -31,6 +31,7 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
     if (e.type === 'error') error = String((e.error && e.error.data && e.error.data.message) || (e.error && e.error.name) || 'opencode reported an error')
   }
   const text = texts.length ? texts[texts.length - 1] : ''
+  if (r.timedOut) return { output: null, error: timeoutError('opencode', timeoutMs), usage, text, timedOut: true }
   const output = extractJson(text)
   if (!output && !error) error = r.code !== 0 ? `opencode exited ${r.code}` : 'opencode returned no JSON answer'
   return { output, error: output ? '' : error, usage, text }

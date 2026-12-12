@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { prepare } from '../plugin/scripts/state.mjs'
+import { prepare, status } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
-import { extractJson } from '../runner/adapters/common.mjs'
+import { extractJson, runProcess } from '../runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -52,6 +52,7 @@ function fakeAdapter(over = {}) {
       if (!f) return { output: null, error: `no fake for ${req.role}`, usage: {} }
       const v = await f(req)
       if (v && v.raw) return { output: v.raw, error: '', usage: { output: 10, turns: 1 } }
+      if (v && v.timedOut) return { output: null, error: 'fake timed out', usage: { input: 50, output: 3, turns: 1 }, timedOut: true }
       return { output: v ? stamped(req.schema, v) : null, error: v ? '' : 'nothing', usage: { input: 100, output: 10, cacheRead: 5, cacheWrite: 1, turns: 1 } }
     },
   }
@@ -201,6 +202,88 @@ function fakeBin(name, script) {
   chmodSync(join(dir, name), 0o755)
   return dir
 }
+
+test('the CLI passes --agent-timeout to every agent call in minutes, 240 by default, and refuses an invalid value', async () => {
+  for (const [flags, minutes] of [[[], 240], [['--agent-timeout', '30'], 30], [['--agent-timeout=45'], 45]]) {
+    const r = tempRepo()
+    try {
+      const adapter = fakeAdapter()
+      const code = await main(['plan', 'Add a sum function', '--full', '--harness', 'codex', ...flags], { cwd: r.dir, out: () => {}, err: () => {}, adapters: { codex: adapter } })
+      assert.equal(code, 0, flags.join(' '))
+      assert.deepEqual(adapter.calls.map(c => c.timeoutMs), [minutes * 60000, minutes * 60000], flags.join(' '))
+    } finally { r.cleanup() }
+  }
+  const r = tempRepo()
+  try {
+    for (const flags of [['--agent-timeout', '0'], ['--agent-timeout', '-5'], ['--agent-timeout', '1.5'], ['--agent-timeout', 'ten'], ['--agent-timeout='], ['--agent-timeout', '99999999'], ['--agent-timeout']]) {
+      let err = ''
+      const adapter = fakeAdapter()
+      const code = await main(['plan', 'Add a sum function', '--harness', 'codex', ...flags], { cwd: r.dir, out: () => {}, err: s => { err += s }, adapters: { codex: adapter } })
+      assert.equal(code, 2, flags.join(' '))
+      assert.match(err, flags.length === 1 && flags[0] === '--agent-timeout' ? /--agent-timeout needs a value/ : /--agent-timeout must be a whole number of minutes from 1 to 35791/, flags.join(' '))
+      assert.equal(adapter.calls.length, 0, 'no agent ran')
+    }
+    assert.ok(!existsSync(join(r.dir, '.git', 'areteloop', 'current')), 'no run was started')
+  } finally { r.cleanup() }
+})
+
+test('a process its time limit ends is reported as timed out, and each adapter passes its limit through', async () => {
+  const sleeper = 'setTimeout(() => {}, 30000)'
+  const bin = fakeBin('sleeper', sleeper)
+  const started = Date.now()
+  const slow = await runProcess(join(bin, 'sleeper'), [], { timeoutMs: 200 })
+  assert.equal(slow.timedOut, true)
+  assert.equal(slow.code, -1)
+  assert.ok(Date.now() - started < 10000, 'the limit ended it, not the script')
+  const fast = await runProcess(process.execPath, ['-e', 'process.exit(3)'], { timeoutMs: 60000 })
+  assert.deepEqual([fast.code, fast.timedOut], [3, false])
+  for (const name of ['claude', 'codex', 'opencode']) {
+    const dir = fakeBin(name, sleeper)
+    const saved = process.env.PATH
+    process.env.PATH = `${dir}:${saved}`
+    try {
+      const adapter = await import(`../runner/adapters/${name}.mjs`)
+      const res = await adapter.run({ role: 'reviewer', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: tmpdir(), model: 'p/m', timeoutMs: 200 })
+      assert.equal(res.timedOut, true, name)
+      assert.equal(res.output, null, name)
+      assert.match(res.error, new RegExp(`^${name} timed out after \\d+ minutes$`), name)
+    } finally { process.env.PATH = saved }
+  }
+})
+
+test('an agent call that runs past its limit stops the run with agent_timeout, without a retry or a later call', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: FULL }, r.dir)
+    const adapter = fakeAdapter({ builder: () => ({ timedOut: true }) })
+    const lines = []
+    const result = await runWorkflow(args, adapter, { log: l => lines.push(l), timeoutMs: 30 * 60000 })
+    assert.equal(result.status, 'stopped')
+    assert.equal(result.terminationReason, 'agent_timeout')
+    assert.match(result.detail, /^the builder was still working at the limit for one agent call, 30 minutes, and was stopped/)
+    assert.equal(result.gatePassed, false)
+    assert.match(result.nextSteps.join(' '), /--agent-timeout \(now 30 minutes\)/)
+    assert.deepEqual(adapter.calls.map(c => c.role), ['definer', 'planner', 'tester', 'builder'], 'no retry, and nothing ran after it')
+    assert.ok(lines.includes('  timed out after 30 minutes'), lines.join('\n'))
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', args.runId)
+    assert.equal(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).terminationReason, 'agent_timeout')
+    assert.equal(readLines(join(dir, 'usage.jsonl')).filter(u => u.role === 'builder').length, 1, 'its usage is still recorded')
+    const text = status(args.runId, r.dir)
+    assert.match(text, /Status: stopped \(agent_timeout\)/)
+    assert.match(text, /Detail: the builder was still working at the limit/)
+  } finally { r.cleanup() }
+})
+
+test('a timed-out agent that also broke the guard stops the run with guard_violation', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: FULL }, r.dir)
+    const adapter = fakeAdapter({ reviewer: ({ cwd }) => { writeFileSync(join(cwd, 'README.md'), 'edited\n'); return { timedOut: true } } })
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.terminationReason, 'guard_violation', result.detail)
+    assert.deepEqual(adapter.calls.map(c => c.role).slice(-1), ['reviewer'])
+  } finally { r.cleanup() }
+})
 
 test('the Codex adapter gives each role the sandbox it needs, and .git only to the roles that commit', async () => {
   const log = join(mkdtempSync(join(tmpdir(), 'areteloop-log-')), 'argv.jsonl')

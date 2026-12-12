@@ -20,6 +20,7 @@ import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
 const RUNS_CHECKS = ['tester', 'judge']
 import { appendJSONL, runDir, readJSON, redact } from '../plugin/scripts/lib.mjs'
 import { snapshot, violation, untouched } from './invariants.mjs'
+import { DEFAULT_TIMEOUT_MS } from './adapters/common.mjs'
 
 const PLUGIN = fileURLToPath(new URL('../plugin/', import.meta.url))
 const WORKFLOWS = { 'areteloop:loop': join(PLUGIN, 'workflows', 'loop.js'), 'areteloop:milestones': join(PLUGIN, 'workflows', 'milestones.js') }
@@ -32,7 +33,7 @@ export function roleInstructions(role) {
 }
 
 // args: what state.mjs prepare() returned. adapter: { name, run() }. Returns the workflow's result.
-export async function runWorkflow(args, adapter, { model, log = m => process.stderr.write(`${m}\n`), concurrency = 1 } = {}) {
+export async function runWorkflow(args, adapter, { model, log = m => process.stderr.write(`${m}\n`), concurrency = 1, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const root = args.repo.root
   const runId = args.runId
   // The primary first, then every registered repository; one entry without registered repositories.
@@ -41,17 +42,22 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
   for (const r of args.repos || []) if (!r.primary) repos.push({ id: r.id, root: r.root, runBranch: r.runBranch, writable: r.access === 'read-write' })
   let calls = 0
   let outputTokens = 0
-  // Set when an agent broke the guard. The workflow's own retry would hand the run to another agent,
-  // so every later call fails at once and the runner records the stop itself.
-  let guardStop = ''
+  // Set when an agent broke the guard or ran past its time limit. The workflow's own retry would hand
+  // the run to another agent, so every later call fails at once and the runner records the stop itself.
+  // A guard violation outranks a timeout.
+  let stop = null
+  const stopFor = (reason, detail, nextSteps) => {
+    if (!stop || (reason === 'guard_violation' && stop.reason !== 'guard_violation')) stop = { reason, detail, nextSteps }
+    return new Error(detail)
+  }
 
   const agent = async (prompt, opts = {}) => {
     const role = String(opts.agentType || '').replace(/^areteloop:/, '')
     if (!role || role === opts.agentType) throw new Error(`the runner only runs areteloop's own agents (got ${opts.agentType || 'none'})`)
     if (opts.isolation === 'worktree') throw new Error('the runner builds in one working tree; parallel worktree lanes are not supported')
-    if (guardStop) {
+    if (stop) {
       if (role === 'recorder') return null
-      throw new Error(guardStop)
+      throw new Error(stop.detail)
     }
     const id = `runner-${++calls}`
     const schema = opts.schema
@@ -72,7 +78,7 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       log(`${opts.label || role}: ${adapter.name}${attempt > 1 ? `, attempt ${attempt}` : ''}`)
       const before = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
-      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model, scratch: args.repo.scratch, readDirs, writableDirs })
+      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model, scratch: args.repo.scratch, readDirs, writableDirs, timeoutMs })
       const after = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
       let why = ''
       for (let i = 0; i < repos.length && !why; i++) {
@@ -83,9 +89,11 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
         else why = untouched(role, x.id, before[i], after[i], { writable: x.writable })
       }
       noteUsage(role, id, r, before)
-      if (why) {
-        guardStop = `${why}. Its output was not used, and what it changed was left for you to inspect.`
-        throw new Error(guardStop)
+      if (why) throw stopFor('guard_violation', `${why}. Its output was not used, and what it changed was left for you to inspect.`, ['An agent changed something its role may not change (see detail). Inspect the repository and the run branch by hand before resuming.'])
+      if (r.timedOut) {
+        const minutes = Math.round(timeoutMs / 60000)
+        log(`  timed out after ${minutes} minutes`)
+        throw stopFor('agent_timeout', `the ${role} was still working at the limit for one agent call, ${minutes} minutes, and was stopped. Its output was not used, and what it changed was left for you to inspect.`, [`Raise the limit with --agent-timeout (now ${minutes} minutes), or split the work into smaller requirements, then resume.`])
       }
       const problems = r.output ? check(role, id, schema, r.output) : [r.error || 'no answer']
       if (!problems.length) {
@@ -176,11 +184,11 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
   } catch (e) {
     result = { status: 'stopped', terminationReason: 'unrecoverable_error', detail: String((e && e.message) || e) }
   }
-  if (guardStop) {
-    result = { ...(result || {}), status: 'stopped', terminationReason: 'guard_violation', detail: guardStop, gatePassed: false, shipped: false, nextSteps: ['An agent changed something its role may not change (see detail). Inspect the repository and the run branch by hand before resuming.'] }
+  if (stop) {
+    result = { ...(result || {}), status: 'stopped', terminationReason: stop.reason, detail: stop.detail, gatePassed: false, shipped: false, nextSteps: stop.nextSteps }
   }
   // The scripts record their own report through the recorder; this covers a script that failed before
-  // it could, and a guard stop, whose report the runner does not let the script write.
+  // it could, and a guard or timeout stop, whose report the runner does not let the script write.
   if (result && result.recorded !== true) finalizeRun(root, runId, result)
   return result
 }
