@@ -44,10 +44,10 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
   let outputTokens = 0
   // Set when an agent broke the guard or ran past its time limit. The workflow's own retry would hand
   // the run to another agent, so every later call fails at once and the runner records the stop itself.
-  // A guard violation outranks a timeout.
+  // The first reason is kept; a call checks the guard before its time limit, so a guard violation wins there.
   let stop = null
   const stopFor = (reason, detail, nextSteps) => {
-    if (!stop || (reason === 'guard_violation' && stop.reason !== 'guard_violation')) stop = { reason, detail, nextSteps }
+    if (!stop) stop = { reason, detail, nextSteps }
     return new Error(detail)
   }
 

@@ -7,7 +7,7 @@ import { prepare, status } from '../plugin/scripts/state.mjs'
 import { runWorkflow } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
-import { extractJson, runProcess } from '../runner/adapters/common.mjs'
+import { extractJson, runProcess, KILL_GRACE_MS } from '../runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
@@ -248,6 +248,71 @@ test('a process its time limit ends is reported as timed out, and each adapter p
       assert.equal(res.output, null, name)
       assert.match(res.error, new RegExp(`^${name} timed out after \\d+ minutes$`), name)
     } finally { process.env.PATH = saved }
+  }
+})
+
+// The limit for the fake CLIs below: long enough for node to start them and run their setup.
+const LIMIT = 2000
+
+// True while a process with this pid exists.
+function alive(pid) {
+  try { process.kill(pid, 0); return true } catch (e) { return e.code !== 'ESRCH' }
+}
+
+// Waits briefly for a process to go away; true when it did.
+async function gone(pid, ms = 2000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (!alive(pid)) return true
+    await new Promise(r => setTimeout(r, 50))
+  }
+  return !alive(pid)
+}
+
+test('at the limit the whole process group ends, even a background child that holds the pipes open', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'grandchild.pid')
+  const bin = fakeBin('spawner', `
+const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' })
+writeFileSync(${JSON.stringify(pidFile)}, String(c.pid))
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'spawner'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed < LIMIT + 3000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+    assert.ok(await gone(pid), 'the background child was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
+test('a process that ignores SIGTERM is killed after the grace', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'areteloop-pid-')), 'cli.pid')
+  const bin = fakeBin('stubborn', `
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+process.on('SIGTERM', () => {})
+setTimeout(() => {}, 60000)`)
+  let pid = 0
+  try {
+    const started = Date.now()
+    const r = await runProcess(join(bin, 'stubborn'), [], { timeoutMs: LIMIT })
+    const elapsed = Date.now() - started
+    pid = Number(readFileSync(pidFile, 'utf8'))
+    assert.equal(r.timedOut, true)
+    assert.equal(r.code, -1)
+    assert.ok(elapsed >= LIMIT + KILL_GRACE_MS - 100, `SIGTERM alone ended it after ${elapsed} ms`)
+    assert.ok(elapsed < LIMIT + KILL_GRACE_MS + 3000, `ended after ${elapsed} ms`)
+    assert.ok(pid > 0)
+    assert.ok(await gone(pid), 'the process was killed')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
   }
 })
 
