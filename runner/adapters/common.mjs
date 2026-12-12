@@ -24,8 +24,10 @@ function track(killGroup) {
   if (liveGroups.size === 1) for (const s of STOP_SIGNALS) process.on(s, stopAll)
 }
 
+// Once the runner is stopping, the handlers stay until it exits: without them a second Ctrl-C would
+// end the runner on the spot, before the SIGKILL reaches what is left of the groups.
 function untrack(killGroup) {
-  if (!liveGroups.delete(killGroup) || liveGroups.size > 0) return
+  if (!liveGroups.delete(killGroup) || liveGroups.size > 0 || stopping) return
   for (const s of STOP_SIGNALS) process.off(s, stopAll)
 }
 

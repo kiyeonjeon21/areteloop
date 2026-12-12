@@ -388,6 +388,43 @@ process.exit(0)
   }
 })
 
+test('a second SIGINT while the runner stops does not end it before the SIGKILL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'areteloop-pid-'))
+  const cliPid = join(dir, 'cli.pid')
+  const childPid = join(dir, 'child.pid')
+  // The CLI ends on SIGTERM, so its call finishes while the runner still waits to send SIGKILL; its
+  // child ignores SIGTERM and holds no pipe, so only the SIGKILL ends it.
+  const child = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(childPid)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const bin = fakeBin('agent', `
+const { spawn } = require('node:child_process')
+spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore' })
+require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
+setTimeout(() => {}, 60000)`)
+  const runner = join(dir, 'runner.mjs')
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
+process.exit(0)
+`)
+  const pids = []
+  const proc = spawn(process.execPath, [runner], { stdio: 'ignore' })
+  try {
+    const until = Date.now() + 10000
+    while (!(existsSync(cliPid) && existsSync(childPid)) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    for (const f of [cliPid, childPid]) pids.push(Number(readFileSync(f, 'utf8')))
+    const exited = new Promise(resolve => proc.on('exit', (code, signal) => resolve({ code, signal })))
+    proc.kill('SIGINT')
+    assert.ok(await gone(pids[0]), 'the agent CLI ended on SIGTERM')
+    await new Promise(r => setTimeout(r, 300))
+    proc.kill('SIGINT')
+    const { code, signal } = await exited
+    assert.deepEqual({ code, signal }, { code: 130, signal: null }, 'the second SIGINT was ignored and the runner exited with 128 + 2')
+    assert.ok(await gone(pids[1]), 'the child that ignores SIGTERM was killed')
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    for (const pid of pids) if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+})
+
 test('an agent call that runs past its limit stops the run with agent_timeout, without a retry or a later call', async () => {
   const r = tempRepo()
   try {
