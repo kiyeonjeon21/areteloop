@@ -158,7 +158,7 @@ test('the start line offers "display" by default, and says the display stays on 
     const d = startOne()
     if (['darwin', 'linux'].includes(process.platform)) {
       assert.match(d.line, base)
-      assert.match(d.line, /Set "keepAwake": "display" to keep the display on as well/)
+      assert.match(d.line, /The screen may still turn off and the session may lock; for checks that open a GUI, set "keepAwake": "display"\./)
     }
     assert.ok(await waitFor(() => existsSync(d.marker)))
     started.add(JSON.parse(readFileSync(d.marker, 'utf8')).pid)
@@ -167,7 +167,8 @@ test('the start line offers "display" by default, and says the display stays on 
     const s = startOne()
     if (['darwin', 'linux'].includes(process.platform)) {
       assert.match(s.line, base)
-      assert.doesNotMatch(s.line, /Set "keepAwake": "display"/)
+      assert.doesNotMatch(s.line, /The screen may still turn off and the session may lock/)
+      assert.doesNotMatch(s.line, /set "keepAwake": "display"/i)
     }
     if (process.platform === 'darwin') assert.match(s.line, /caffeinate keeps the machine from idle sleep[\s\S]*keeps the display on as well \("keepAwake": "display"\)/)
     if (process.platform === 'linux') assert.match(s.line, /"keepAwake": "display" is set, but whether it keeps the screen on here is unverified/)

@@ -1259,7 +1259,7 @@ export function startKeepAwake(root, runId, { script = AWAKE_SCRIPT, extraArgs =
     return `Could not start the keep-awake watcher, so the machine may sleep and stop the run: ${manual}.`
   }
   if (!how) return `The machine is not kept awake on this platform: ${manual}.`
-  const hint = !display ? ' Set "keepAwake": "display" to keep the display on as well, for checks that need an unlocked screen.'
+  const hint = !display ? ' The screen may still turn off and the session may lock; for checks that open a GUI, set "keepAwake": "display".'
     : how === 'caffeinate' ? ' It keeps the display on as well ("keepAwake": "display"), so checks that need an unlocked screen can run.'
     : ' "keepAwake": "display" is set, but whether it keeps the screen on here is unverified.'
   return `While the run works, ${how} keeps the machine from idle sleep; a closed laptop lid still sleeps it, so keep it open.${hint} Set "keepAwake": false in the areteloop configuration to turn this off.`
