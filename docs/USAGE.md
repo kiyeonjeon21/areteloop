@@ -48,7 +48,7 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `/areteloop:test` | Run the verification commands and report exit codes | no |
 | `/areteloop:review` | Independent review of the branch's changes | no |
 | `/areteloop:simplify` | Simplify the branch's changes, re-verify, revert on regression | yes, one commit at most |
-| `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS | only with `--mode pr` (push) |
+| `/areteloop:ship` | Test, review and judge; prepare or open a draft PR only on PASS. On a roadmap's run branch, once every milestone has passed, the last milestone is verified again and shipped | only with `--mode pr` (push) |
 | `/areteloop:status` | Report of the active or latest run | no |
 | `/areteloop:stop [run id] [--after-milestone]` | Mark a run stopped when its workflow is no longer running, and remove its leftover build worktrees; with `--after-milestone`, let a running roadmap finish the milestone in progress and stop there | no |
 | `/areteloop:roadmap <spec file \| requirement>` | Split larger work into milestones; stops after the list unless `--auto` | not until resumed or `--auto` |

@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
+import { runRoadmap, happy, spec as specOut, plan as planOut, verdict } from './harness.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
 // A user configuration that turns the keep-awake watcher off, so `state.mjs prepare` in these tests
@@ -555,6 +556,96 @@ test('a roadmap that stopped at its last milestone\'s checkpoint resumes to ship
     addEvent(r.dir, a.runId, { role: 'shipper', phase: 'ship', iteration: 1, milestone: 'M2', output: { status: 'prepared' } })
     finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
     assert.equal(prepare({ phase: 'resume' }, r.dir).finalMilestone, undefined)
+  } finally { r.cleanup() }
+})
+
+// A roadmap started from a specification file whose two milestones passed in local mode: the last
+// one's ship step ran and opened no pull request (#105).
+function finishedRoadmap({ passM2 = true } = {}) {
+  const r = tempRepo()
+  mkdirSync(join(r.dir, 'docs'))
+  writeFileSync(join(r.dir, 'docs', 'SPEC.md'), '# Build it\n')
+  sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'spec'])
+  const cwd = process.cwd()
+  process.chdir(r.dir)
+  let a
+  try { a = prepare(parseUserArgs('roadmap', 'docs/SPEC.md --mode local'), r.dir) } finally { process.chdir(cwd) }
+  const runJson = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+  const run = JSON.parse(readFileSync(runJson, 'utf8'))
+  run.repo.runBranch = `areteloop/${a.runId}`
+  writeFileSync(runJson, JSON.stringify(run))
+  sh(r.dir, 'git', ['switch', '-qc', run.repo.runBranch])
+  const ms = ['M1', 'M2'].map((id, i) => ({ id, title: `title ${id}`, goal: `goal ${id}`, scope: [`scope ${id}`], acceptanceOutline: [`done ${id}`], userOutcome: '', dependsOn: i ? ['M1'] : [], checksRiskiestAssumption: false, checkpoint: { needed: false, showUser: '', question: '' } }))
+  addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', milestones: ms, questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] } })
+  for (const id of passM2 ? ['M1', 'M2'] : ['M1']) {
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: id, output: specOut({ summary: `spec ${id}` }) })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: id, output: planOut({ approach: `plan ${id}` }) })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: id, gatePassed: true, requiredChecks: [] } } })
+  }
+  if (passM2) addEvent(r.dir, a.runId, { role: 'shipper', phase: 'ship', iteration: 1, milestone: 'M2', output: { status: 'prepared' } })
+  finish(a.runId, passM2 ? { status: 'ready', terminationReason: 'quality_gate_passed' } : { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+  return { ...r, runId: a.runId, runJson }
+}
+
+test('shipping a finished roadmap verifies its last milestone again at HEAD, then ships it (#105)', async () => {
+  const r = finishedRoadmap()
+  try {
+    const args = prepare({ phase: 'ship', flags: { mode: 'pr' } }, r.dir)
+    assert.equal(args.workflow, 'areteloop:milestones')
+    assert.equal(args.mode, 'pr')
+    assert.equal(args.specPath, 'docs/SPEC.md')
+    assert.deepEqual(args.roadmap.milestones.map(m => m.id), ['M1', 'M2'])
+    assert.deepEqual(args.passedMilestones, [{ id: 'M1' }, { id: 'M2' }])
+    assert.equal(args.finalMilestone.id, 'M2', 'given although the local-mode ship step already ran')
+    assert.equal(args.finalMilestone.spec.summary, 'spec M2')
+    assert.equal(args.finalMilestone.plan.approach, 'plan M2')
+    // The roadmap workflow accepts these arguments and runs the gate again before its ship step.
+    const { workflow, ...wargs } = args
+    wargs.repo = { ...wargs.repo, hasRemote: true, ghAuth: true }
+    const ok = await runRoadmap(wargs, happy())
+    assert.deepEqual(ok.roles, ['tester', 'reviewer', 'judge', 'shipper'])
+    // A judge that fails at HEAD keeps it from shipping.
+    const failed = await runRoadmap(wargs, happy({ judge: verdict('FAIL'), shipper: () => { throw new Error('shipper must not be called') } }))
+    assert.ok(!failed.roles.includes('shipper'))
+    assert.notEqual(failed.result.terminationReason, 'quality_gate_passed')
+  } finally { r.cleanup() }
+})
+
+test('a roadmap with a milestone not passed, or one that opened a pull request, is refused before anything changes (#105)', () => {
+  const r = finishedRoadmap({ passM2: false })
+  try {
+    const before = readFileSync(r.runJson, 'utf8')
+    assert.throws(() => prepare({ phase: 'ship', flags: { mode: 'pr' } }, r.dir), /whose milestones M2 have not passed\. Run \/areteloop:resume/)
+    assert.equal(readFileSync(r.runJson, 'utf8'), before, 'run.json is unchanged')
+  } finally { r.cleanup() }
+  const s = finishedRoadmap()
+  try {
+    addEvent(s.dir, s.runId, { role: 'shipper', phase: 'ship', iteration: 1, milestone: 'M2', output: { status: 'shipped', prUrl: 'https://github.com/o/r/pull/9' } })
+    const before = readFileSync(s.runJson, 'utf8')
+    assert.throws(() => prepare({ phase: 'ship', flags: { mode: 'pr' } }, s.dir), /already opened a pull request \(https:\/\/github\.com\/o\/r\/pull\/9\)/)
+    assert.equal(readFileSync(s.runJson, 'utf8'), before)
+  } finally { s.cleanup() }
+})
+
+test('an attempt whose workflow refused its arguments leaves the run as it was (#105)', () => {
+  const r = finishedRoadmap()
+  try {
+    prepare({ phase: 'ship', flags: { mode: 'pr' } }, r.dir)
+    assert.equal(JSON.parse(readFileSync(r.runJson, 'utf8')).status, 'running')
+    finish(r.runId, { status: 'stopped', terminationReason: 'invalid_args', detail: 'a specification path or requirement is required' }, r.dir)
+    const run = JSON.parse(readFileSync(r.runJson, 'utf8'))
+    assert.equal(run.status, 'ready')
+    assert.equal(run.terminationReason, 'quality_gate_passed')
+    assert.equal(run.history.at(-1).terminationReason, 'invalid_args', 'the attempt stays in the history')
+    // Any other ending is the run's new state.
+    prepare({ phase: 'ship', flags: { mode: 'pr' } }, r.dir)
+    finish(r.runId, { status: 'stopped', terminationReason: 'missing_remote' }, r.dir)
+    assert.equal(JSON.parse(readFileSync(r.runJson, 'utf8')).status, 'stopped')
+    // A resume that ends with invalid_args goes back to where it was too.
+    prepare({ phase: 'resume' }, r.dir)
+    finish(r.runId, { status: 'stopped', terminationReason: 'invalid_args' }, r.dir)
+    const resumed = JSON.parse(readFileSync(r.runJson, 'utf8'))
+    assert.deepEqual([resumed.status, resumed.terminationReason], ['stopped', 'missing_remote'])
   } finally { r.cleanup() }
 })
 
