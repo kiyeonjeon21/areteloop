@@ -40,6 +40,9 @@ const PROJECT_KINDS = ['test', 'lint', 'typecheck', 'build']
 // background by Claude Code and waited for; background commands may run 30 minutes in unattended
 // runs by default, which is the longest limit (see docs/RESEARCH.md).
 const CHECK_TIMEOUT = { default: 300, min: 10, max: 1800 }
+// A check that has taken more than this no longer fits twice its time within the longest limit: it
+// is split before anything is built, or a growing suite ends the run with check_timeout (#112).
+const NEAR_LIMIT = CHECK_TIMEOUT.max / 2
 const BASH_TIMEOUT_MAX = 600
 // A check that took this long is slow: builders, the simplifier and the judge leave it to the
 // tester, and a failing run of it is retried once on its own before it counts.
@@ -106,6 +109,8 @@ const CHECK = obj({
   required: bool,
 })
 CHECK.properties.timeoutSeconds = { type: 'integer', description: 'how long the check may run before it counts as hung; default 300, at most 1800. areteloop raises it to twice the longest time the check has taken' }
+CHECK.properties.replaces = { type: 'string', description: 'only to split a check your prompt lists as near the time limit: that check\'s name, on each part and on the check that proves the parts cover it' }
+CHECK.properties.coverage = { type: 'boolean', description: 'true on the one check that proves the parts together run everything the check they replace ran, for example that every test class is in exactly one part' }
 CHECK.properties.slow = { type: 'boolean', description: 'true when the check takes more than a minute (an end-to-end or browser suite, a full integration run). Only the tester runs slow checks in full' }
 
 const PLAN = obj({
@@ -340,6 +345,9 @@ const S = {
   light: A.light === true,
   withinBudget: true,
   mergedChecks: [],
+  // Checks near the time limit the planner was asked to split in this invocation, and splits
+  // already logged (`split <name>`, `kept <name>`).
+  splitAsked: [],
   // Names of planned checks that could not fail, moved to plan.readFirst.
   readOnlyChecks: [],
   // Commands any plan in this loop called a build (issue #64).
@@ -348,6 +356,7 @@ const S = {
 
 for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) noteDuration(c.name, c.durationSeconds, true)
 noteDurations(A.baseline, [])
+for (const d of Array.isArray(A.durations) ? A.durations : []) noteDuration(d.name, d.seconds, d.finished === true)
 
 let RESULT
 try {
@@ -405,6 +414,8 @@ async function main() {
     return single('build', { head: S.head, completedTaskIds: S.completedTaskIds })
   }
 
+  // A check an earlier milestone or attempt measured near the time limit is split before it runs again.
+  await splitNearLimit(S.iteration)
   if (!S.baseline) {
     S.baseline = await baselineOrReuse()
     const bad = unrunnable(S.baseline, ['blocked', 'usage', 'shell'])
@@ -415,6 +426,8 @@ async function main() {
       const still = unrunnable(S.baseline, ['blocked'])
       if (still.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard even after revision:\n${describeChecks(still)}`)
     }
+    // One the baseline measured near the limit is split before any task is built.
+    await splitNearLimit(0)
   }
   return loop()
 }
@@ -591,7 +604,7 @@ async function scope() {
     section('Requirement (from the user)', A.requirement),
     A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
     `If the work is small (one task, at most ${LIGHT_MAX_FILES} files, one behavior), set size to small and plan it as one task. Otherwise set size to larger; the full path will then plan it again.`,
-    measuredTimes(),
+    measuredTimes(true),
     shellNote(),
   ].join('\n')
   const sc = await call('scoper', 'Define', S.iteration, prompt, SCOPE_SCHEMA, { label: 'scope' })
@@ -644,7 +657,7 @@ async function makePlan(feedback) {
     feedback ? section('The independent judge rejected the previous approach', json({ rationale: feedback.rationale, requiredFixes: feedback.requiredFixes })) : '',
     feedback ? `The code already contains the previous attempt (HEAD ${S.head}). Plan only the changes still needed on top of it.` : '',
     shellNote(),
-    measuredTimes(),
+    measuredTimes(true),
   ].join('\n')
   let plan = await call('planner', 'Plan', S.iteration, prompt, PLAN_SCHEMA)
   const issue = planIssue(plan)
@@ -1876,7 +1889,62 @@ function withCarriedChecks(checks) {
       log(`check "${c.name}" runs the same command as "${prev.name}"; it runs once, as "${prev.name}"`)
     }
   }
-  return expandComposites(out)
+  return expandComposites(withSplits(out))
+}
+
+// A required check near the time limit, carried or planned, gives way to the parts that replace it:
+// at least two required parts and one required check that proves they cover it. Any other check
+// stays, whatever names it, so `replaces` can never drop a required check that is not too slow.
+function withSplits(checks) {
+  const parts = name => checks.filter(x => x.required && x.replaces === name && x.name !== name)
+  return checks.filter(c => {
+    const p = parts(c.name)
+    if (!p.length) return true
+    const runs = p.filter(x => x.coverage !== true)
+    const proof = p.filter(x => x.coverage === true)
+    const near = nearLimit(c)
+    if (near && runs.length >= 2 && proof.length) {
+      const note = `split ${c.name}`
+      if (!S.splitAsked.includes(note)) {
+        S.splitAsked.push(note)
+        log(`check "${c.name}" took ${S.measured.get(c.name)} s; it runs as ${runs.length} parts instead (${runs.map(x => x.name).join(', ')}), and "${proof[0].name}" proves they cover it`)
+      }
+      return false
+    }
+    const note = `kept ${c.name}`
+    if (!S.splitAsked.includes(note)) {
+      S.splitAsked.push(note)
+      log(`check "${c.name}" stays: ${near ? 'a split needs at least two required parts and one required check with coverage: true' : `it is not near the time limit (more than ${NEAR_LIMIT} s)`}`)
+    }
+    return true
+  })
+}
+
+function nearLimit(c) {
+  return (S.measured.get(c.name) || 0) > NEAR_LIMIT
+}
+
+// Required checks near the time limit are split before any task is built, when the work may make
+// them longer. The planner is asked once per check; one it keeps whole is recorded and still runs.
+async function splitNearLimit(it) {
+  const near = S.plan.checks.filter(c => c.required && nearLimit(c) && !S.splitAsked.includes(c.name))
+  if (!near.length) return
+  S.splitAsked.push(...near.map(c => c.name))
+  log(`${near.length} required check(s) took more than half of the longest time limit; the planner splits them or keeps them (${near.map(c => `${c.name}: ${S.measured.get(c.name)} s`).join(', ')})`)
+  await reviseChecks([], `${splitHow(near)} Keep every other check unchanged.`, it)
+  const kept = near.filter(n => S.plan.checks.some(c => c.name === n.name))
+  const split = near.filter(n => !kept.includes(n))
+  if (kept.length) S.trace.push({ iteration: it, event: 'checks_near_limit', checks: kept.map(c => ({ name: c.name, seconds: S.measured.get(c.name) })) })
+  const named = (n, coverage) => S.plan.checks.filter(c => c.replaces === n.name && (c.coverage === true) === coverage).map(c => c.name)
+  if (split.length) S.trace.push({ iteration: it, event: 'checks_split', splits: split.map(n => ({ check: n.name, parts: named(n, false), coverage: named(n, true) })) })
+}
+
+function splitHow(near) {
+  return [
+    `These required checks took more than half of the longest time limit areteloop allows (${CHECK_TIMEOUT.max} s), so twice their time no longer fits: ${near.map(c => `"${c.name}" (${S.measured.get(c.name)} s)`).join(', ')}.`,
+    'A check still running at that limit ends the run with check_timeout after every task is built. If this work adds to what such a check runs, or it may take longer for another reason, split it now: add at least two required checks that each run a part of it and fit the limit (for example one group of test classes or directories each), and one more required check with `coverage: true` that fails unless the parts together run everything the single check ran (for example that every test class is in exactly one group). Set `replaces` to the check\'s name on all of them; the check itself is then dropped.',
+    'If it cannot grow and cannot be split, keep it unchanged.',
+  ].join(' ')
 }
 
 // Two commands are the same when they read the same after spacing is normalized, or when both run
@@ -1986,7 +2054,7 @@ function shellNote() {
 // How long each check took so far in this run and in earlier milestones, so the definer and planner
 // can size time limits without running whole suites themselves (#70). Without any, they are told
 // that the baseline measures them.
-function measuredTimes() {
+function measuredTimes(forChecks = false) {
   const known = [...S.measured.entries()]
   const commandOf = name => {
     const c = (S.plan && S.plan.checks.find(x => x.name === name)) || (Array.isArray(A.carriedChecks) ? A.carriedChecks.find(x => x.name === name) : null)
@@ -1994,7 +2062,8 @@ function measuredTimes() {
   }
   const intro = 'Do not run a whole test suite to measure it: the baseline runs the project-wide checks and measures them, and slow suites belong to the tester.'
   if (!known.length) return intro
-  return section('How long checks took so far (seconds)', `${intro}\n${json(known.map(([name, seconds]) => ({ name, command: commandOf(name), seconds })))}`)
+  const near = known.filter(([, seconds]) => seconds > NEAR_LIMIT).map(([name]) => ({ name }))
+  return section('How long checks took so far (seconds)', `${intro}\n${json(known.map(([name, seconds]) => ({ name, command: commandOf(name), seconds })))}${near.length && forChecks ? `\n${splitHow(near)}` : ''}`)
 }
 
 // Documentation files no check reads: Markdown and plain text outside test and fixture directories.
@@ -2243,7 +2312,7 @@ function nextSteps(status, reason) {
     budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). If the detail says the session\'s working directory moved, run `cd` back to where the run started, in the session that started it, then /areteloop:resume. Otherwise run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
     check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
-    check_timeout: [`A required check was still running after ${CHECK_TIMEOUT.max / 60} minutes (see detail). Run it by hand to see how long it takes, then run /areteloop:resume with a split command in your answer, for example one end-to-end project or test directory per check.`],
+    check_timeout: [`A required check was still running after ${CHECK_TIMEOUT.max / 60} minutes (see detail). Run /areteloop:resume: the planner then splits it into parts that each fit, with a check that they cover it. Name the groups in your answer if you know them, for example one end-to-end project or test directory per check.`],
     pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
   }
   return steps[reason] || steps[status] || []
@@ -2315,6 +2384,7 @@ function validateArgs(a) {
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
+  if (a.durations !== undefined && (!Array.isArray(a.durations) || !a.durations.every(d => d && typeof d.name === 'string' && Number.isInteger(d.seconds) && d.seconds > 0))) p.push('durations must be a list of {name, seconds}')
   if (a.carriedChecks !== undefined) {
     if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string' && (c.covers === undefined || (Array.isArray(c.covers) && c.covers.every(id => typeof id === 'string'))))) p.push('carriedChecks must be a list of {name, command}')
   }

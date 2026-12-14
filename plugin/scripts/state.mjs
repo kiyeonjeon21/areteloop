@@ -864,7 +864,22 @@ function loopResume(evs, kept = () => true) {
   if (since.some(e => e.role === 'simplifier' && kept(e))) extra.simplifyDone = true
   const used = evs.filter(e => e.role === 'tester' && e.phase === 'test').reduce((m, e) => Math.max(m, e.iteration), 0)
   if (used) extra.iterationsUsed = used
+  // How long each check took at most, so a check that ran into the time limit is split on resume (#112).
+  const durations = checkDurations(evs.filter(e => e.role === 'tester' && e.output && Array.isArray(e.output.checks)).flatMap(e => e.output.checks))
+  if (durations.length) extra.durations = durations
   return extra
+}
+
+function checkDurations(checks) {
+  const most = new Map()
+  for (const c of checks) {
+    if (!c || typeof c.name !== 'string' || !Number.isInteger(c.durationSeconds) || c.durationSeconds <= 0) continue
+    const finished = c.status !== 'error'
+    if (c.status === 'error' && c.errorKind !== 'timeout') continue
+    const prev = most.get(c.name)
+    if (!prev || prev.seconds < c.durationSeconds) most.set(c.name, { name: c.name, seconds: c.durationSeconds, finished })
+  }
+  return [...most.values()]
 }
 
 // A roadmap resumes after its last passed milestone. Passed milestones are never rebuilt,

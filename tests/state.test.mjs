@@ -1694,3 +1694,19 @@ test('an answer given before any milestone started concerns every milestone; a s
     assert.deepEqual(prepare({ phase: 'resume', clarifications: 'only P1' }, road.dir).answers.map(a => a.milestone), [undefined])
   } finally { road.cleanup() }
 })
+
+test('a resume carries how long each check took at most, so one that ran into the limit is split first (#112)', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Add UI tests' }, r.dir)
+    const checks = [{ name: 'ui', command: 'xcodebuild test', kind: 'test', required: true }, { name: 'unit', command: 'npm test', kind: 'test', required: true }]
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: specOut() })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, output: planOut({ checks }) })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'baseline', iteration: 0, output: { headSha: 'x', checks: [{ name: 'ui', status: 'passed', exitCode: 0, durationSeconds: 1605 }, { name: 'unit', status: 'passed', exitCode: 0, durationSeconds: 12 }] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, output: { headSha: 'y', checks: [{ name: 'ui', status: 'error', errorKind: 'timeout', exitCode: -1, durationSeconds: 1800 }, { name: 'unit', status: 'error', errorKind: 'other', exitCode: -1, durationSeconds: 400 }] } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'check_timeout' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    // The longest time per check; a timeout counts as unfinished, any other error not at all.
+    assert.deepEqual(res.durations, [{ name: 'ui', seconds: 1800, finished: false }, { name: 'unit', seconds: 12, finished: true }])
+  } finally { r.cleanup() }
+})

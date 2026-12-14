@@ -283,6 +283,16 @@ In a live run, a tester reported 1 second for a 320-second suite; it had no way 
 Asking the planner for a new limit: the evidence already gives one, and an agent call adds nothing to it.
 A limit above 30 minutes: that is how long Claude Code lets a background command run in an unattended session by default.
 
+## A check near the time limit is split before anything is built
+
+**Choice.** A required check that has taken more than half of the 30-minute limit, in an earlier milestone, at baseline or in an earlier attempt, goes back to the planner once before any task is built (and before the baseline, when its time is already known). The planner may split it: at least two required parts that each fit, and one required check with `coverage: true` that fails unless the parts together run everything the single check ran, all naming it in `replaces`. The check itself is then dropped, even a carried one. A check the planner keeps whole still runs, and the trace records it (`checks_near_limit`). A resume carries the longest time each check took, a timeout included, so a check that ended a run with `check_timeout` is split first.
+
+**Why.** A carried UI suite had taken 1605 seconds; the next milestone added UI tests to it, planned it as one check again, built nine tasks, and ended with `check_timeout` at the gate. The plugin knew the time, the planner knew the suite would grow, and nothing connected the two (#112).
+
+**Rules.** `replaces` drops only a required check near the limit, and only for two required parts and a required coverage check, so a plan cannot use it to drop a check that guards earlier milestones. The coverage check is evidence like any other: its exit code, not the planner's word, proves the parts cover the suite.
+
+**Rejected.** Stopping before the build when a check is near the limit: it may still pass, and the planner can split it without the user. A setting that raises the 30-minute limit: Claude Code stops a background command there in unattended runs.
+
 ## A composite check is replaced by its parts
 
 **Choice.** `state.mjs` passes the root `package.json` scripts to the workflow.
