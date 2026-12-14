@@ -297,8 +297,11 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
 }
 ```
 
-`keepAwake` (default `true`, in either file): while a run works, a small watcher keeps the machine from idle sleep with `caffeinate -i` on macOS or `systemd-inhibit` on Linux, tied to the watcher's own process.
-The run's start line says so.
+`keepAwake` (default `true`, in either file) takes `true`, `false` or `"display"`.
+With `true`, while a run works, a small watcher keeps the machine from idle sleep with `caffeinate -i` on macOS or `systemd-inhibit` on Linux, tied to the watcher's own process.
+With `"display"`, it also keeps the display on: on macOS the watcher runs `caffeinate -d -i`, so the display does not sleep and a screen lock that follows display sleep does not start, which checks that drive a GUI need.
+On Linux `"display"` runs the same `systemd-inhibit` command as `true`; whether that keeps the screen on is unverified.
+The run's start line says which applies.
 It ends when the run ends, is stopped or stops for you (a checkpoint, `needs_review`, `budget_reached`), when the run's state is gone, or after three hours with nothing recorded.
 Closing a laptop lid still sleeps the machine; keep the lid open while a run works.
 If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.

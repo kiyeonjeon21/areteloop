@@ -1246,10 +1246,12 @@ const AWAKE_SCRIPT = fileURLToPath(new URL('./awake.mjs', import.meta.url))
 // Starts the run's watcher unless the configuration turns it off or one is already running.
 // Returns a line for the user: what keeps the machine awake, or how to do it by hand.
 export function startKeepAwake(root, runId, { script = AWAKE_SCRIPT, extraArgs = [] } = {}) {
-  if (loadConfig(root).config.keepAwake === false) return ''
+  const keepAwake = loadConfig(root).config.keepAwake
+  if (keepAwake === false) return ''
   if (watcherPid(root, runId)) return ''
+  const display = keepAwake === 'display'
   const how = process.platform === 'darwin' ? 'caffeinate' : process.platform === 'linux' ? 'systemd-inhibit' : ''
-  const manual = process.platform === 'darwin' ? 'run `caffeinate -i` in a terminal while the run works' : 'keep the machine from sleeping while the run works'
+  const manual = process.platform === 'darwin' ? `run \`caffeinate ${display ? '-d -i' : '-i'}\` in a terminal while the run works` : 'keep the machine from sleeping while the run works'
   try {
     const child = spawn(process.execPath, [script, root, runId, ...extraArgs], { detached: true, stdio: 'ignore' })
     child.unref()
@@ -1257,7 +1259,10 @@ export function startKeepAwake(root, runId, { script = AWAKE_SCRIPT, extraArgs =
     return `Could not start the keep-awake watcher, so the machine may sleep and stop the run: ${manual}.`
   }
   if (!how) return `The machine is not kept awake on this platform: ${manual}.`
-  return `While the run works, ${how} keeps the machine from idle sleep; a closed laptop lid still sleeps it, so keep it open. Set "keepAwake": false in the areteloop configuration to turn this off.`
+  const hint = !display ? ' Set "keepAwake": "display" to keep the display on as well, for checks that need an unlocked screen.'
+    : how === 'caffeinate' ? ' It keeps the display on as well ("keepAwake": "display"), so checks that need an unlocked screen can run.'
+    : ' "keepAwake": "display" is set, but whether it keeps the screen on here is unverified.'
+  return `While the run works, ${how} keeps the machine from idle sleep; a closed laptop lid still sleeps it, so keep it open.${hint} Set "keepAwake": false in the areteloop configuration to turn this off.`
 }
 
 // The watcher's pid, when it is running for this run.

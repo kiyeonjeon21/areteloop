@@ -260,7 +260,7 @@ export function validateConfig(c, source) {
   if (c.notifyCommand !== undefined && (typeof c.notifyCommand !== 'string' || !c.notifyCommand.trim() || c.notifyCommand.length > 1000)) errors.push(`${source}: notifyCommand must be a non-empty command of at most 1000 characters`)
   if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
   if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
-  if (c.keepAwake !== undefined && typeof c.keepAwake !== 'boolean') errors.push(`${source}: keepAwake must be true or false`)
+  if (c.keepAwake !== undefined && typeof c.keepAwake !== 'boolean' && c.keepAwake !== 'display') errors.push(`${source}: keepAwake must be true, false or "display"`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
   if (c.limits !== undefined) {
     for (const [k, v] of Object.entries(c.limits || {})) {
@@ -304,7 +304,7 @@ export function loadConfig(root, flags = {}) {
     if (c.mode) merged.mode = c.mode
     if (c.path) merged.path = c.path
     if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
-    if (typeof c.keepAwake === 'boolean') merged.keepAwake = c.keepAwake
+    if (c.keepAwake !== undefined) merged.keepAwake = c.keepAwake
     Object.assign(merged.limits, c.limits || {})
     Object.assign(merged.models, c.models || {})
   }

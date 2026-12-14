@@ -3,8 +3,10 @@
 //
 // state.mjs starts one detached watcher per run when the run is prepared or resumed. The watcher
 // runs the platform's sleep inhibitor as its child, tied to its own process id, so the inhibitor
-// cannot outlive it: `caffeinate -i -w <pid>` on macOS, and on Linux `systemd-inhibit` around
-// `tail --pid=<pid>`. Once a minute it checks the run and ends itself when the run is no longer
+// cannot outlive it: `caffeinate -i -w <pid>` on macOS (`caffeinate -d -i -w <pid>` when keepAwake
+// is "display", so the display stays on and the session unlocked for GUI checks, #111), and on
+// Linux `systemd-inhibit` around `tail --pid=<pid>` for either value. The watcher reads keepAwake
+// from the configuration itself. Once a minute it checks the run and ends itself when the run is no longer
 // running, its state is gone, or nothing was recorded for three hours (a session that died without
 // ending the run). A clock that jumped far past the minute means the machine slept regardless (a
 // closed lid, or no inhibitor); that stretch goes to sleep.jsonl and is not counted as working time.
@@ -16,7 +18,7 @@ import { spawn } from 'node:child_process'
 import { accessSync, constants, statSync, writeFileSync, rmSync, readFileSync, realpathSync } from 'node:fs'
 import { join, delimiter } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runDir, readJSON, appendJSONL, SAFE_ID } from './lib.mjs'
+import { runDir, readJSON, appendJSONL, SAFE_ID, loadConfig } from './lib.mjs'
 
 export const TICK_MS = 60 * 1000
 export const IDLE_MS = 3 * 60 * 60 * 1000
@@ -26,8 +28,9 @@ export const SLEEP_GAP_MS = 90 * 1000
 const ACTIVITY_FILES = ['run.json', 'events.jsonl', 'usage.jsonl', 'timings.jsonl', 'results.jsonl', 'args.json']
 
 // The command that keeps the machine awake while process `pid` lives, or null where there is none.
-export function inhibitor(platform, pid, onPath) {
-  if (platform === 'darwin' && onPath('caffeinate')) return { command: 'caffeinate', args: ['-i', '-w', String(pid)] }
+// keepAwake "display" also keeps the display on where the platform has a flag for it (macOS).
+export function inhibitor(platform, pid, onPath, keepAwake = true) {
+  if (platform === 'darwin' && onPath('caffeinate')) return { command: 'caffeinate', args: [...(keepAwake === 'display' ? ['-d'] : []), '-i', '-w', String(pid)] }
   if (platform === 'linux' && onPath('systemd-inhibit') && onPath('tail')) {
     return { command: 'systemd-inhibit', args: ['--what=idle:sleep', '--who=areteloop', '--why=an areteloop run is working', '--mode=block', 'tail', `--pid=${pid}`, '-f', '/dev/null'] }
   }
@@ -72,10 +75,10 @@ export function lastActivity(dir) {
   return last
 }
 
-export function watch(root, runId, { tickMs = TICK_MS, idleMs = IDLE_MS, platform = process.platform, path = process.env.PATH } = {}) {
+export function watch(root, runId, { tickMs = TICK_MS, idleMs = IDLE_MS, platform = process.platform, path = process.env.PATH, keepAwake = true } = {}) {
   const dir = runDir(root, runId)
   const marker = join(dir, 'awake.json')
-  const how = inhibitor(platform, process.pid, name => onPath(name, path))
+  const how = inhibitor(platform, process.pid, name => onPath(name, path), keepAwake)
   let child = null
   if (how) {
     child = spawn(how.command, how.args, { stdio: 'ignore' })
@@ -111,5 +114,6 @@ if (invoked) {
   const opts = {}
   if (/^\d+$/.test(String(tick || ''))) opts.tickMs = Number(tick)
   if (/^\d+$/.test(String(idle || ''))) opts.idleMs = Number(idle)
+  opts.keepAwake = loadConfig(root).config.keepAwake
   watch(root, runId, opts)
 }

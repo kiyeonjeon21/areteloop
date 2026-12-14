@@ -10,13 +10,16 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { inhibitor, endReason, slept, onPath, SLEEP_GAP_MS, lastActivity } from '../plugin/scripts/awake.mjs'
 import { prepare, statusData, startKeepAwake, stopKeepAwake, activeMs, elapsedMs, finish, stop } from '../plugin/scripts/state.mjs'
+import { validateConfig } from '../plugin/scripts/lib.mjs'
 import { tempRepo } from './helpers.mjs'
 
 const AWAKE = fileURLToPath(new URL('../plugin/scripts/awake.mjs', import.meta.url))
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
 const CONFIG_ON = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
 const CONFIG_OFF = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
+const CONFIG_DISPLAY = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
 writeFileSync(join(CONFIG_OFF, 'areteloop.json'), '{"keepAwake": false}\n')
+writeFileSync(join(CONFIG_DISPLAY, 'areteloop.json'), '{"keepAwake": "display"}\n')
 process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
 
 // A bin directory whose caffeinate and systemd-inhibit log their arguments and then wait.
@@ -27,13 +30,13 @@ for (const name of ['caffeinate', 'systemd-inhibit']) {
   chmodSync(join(BIN, name), 0o755)
 }
 const PATH = `${BIN}:${process.env.PATH}`
-process.on('exit', () => { for (const d of [CONFIG_ON, CONFIG_OFF, BIN]) rmSync(d, { recursive: true, force: true }) })
+process.on('exit', () => { for (const d of [CONFIG_ON, CONFIG_OFF, CONFIG_DISPLAY, BIN]) rmSync(d, { recursive: true, force: true }) })
 
 // Every watcher a test starts is killed when the test ends, so a watcher that never ends fails its
 // test instead of keeping the test process alive.
 const started = new Set()
-const watcher = args => {
-  const w = spawn(process.execPath, [AWAKE, ...args], { stdio: 'ignore', env: { ...process.env, PATH } })
+const watcher = (args, env = {}) => {
+  const w = spawn(process.execPath, [AWAKE, ...args], { stdio: 'ignore', env: { ...process.env, PATH, ...env } })
   started.add(w.pid)
   return w
 }
@@ -58,6 +61,22 @@ test('the inhibitor is caffeinate tied to the watcher on macOS, systemd-inhibit 
   assert.equal(inhibitor('win32', 42, all), null)
   assert.equal(onPath('caffeinate', BIN), true)
   assert.equal(onPath('no-such-tool-areteloop', BIN), false)
+})
+
+test('keepAwake "display" also keeps the display on with caffeinate -d, and changes nothing on Linux', () => {
+  const all = () => true
+  assert.deepEqual(inhibitor('darwin', 42, all, 'display'), { command: 'caffeinate', args: ['-d', '-i', '-w', '42'] })
+  assert.deepEqual(inhibitor('darwin', 42, all, true), { command: 'caffeinate', args: ['-i', '-w', '42'] })
+  assert.deepEqual(inhibitor('linux', 42, all, 'display'), inhibitor('linux', 42, all, true))
+  assert.deepEqual(inhibitor('linux', 42, all, 'display'), inhibitor('linux', 42, all))
+  assert.equal(inhibitor('win32', 42, all, 'display'), null)
+})
+
+test('keepAwake takes true, false or "display", and nothing else', () => {
+  for (const v of [true, false, 'display']) assert.deepEqual(validateConfig({ keepAwake: v }, 'f'), [], String(v))
+  for (const v of ['screen', 'Display', 'true', '', 1, 0, null, {}, []]) {
+    assert.deepEqual(validateConfig({ keepAwake: v }, 'f'), ['f: keepAwake must be true, false or "display"'], JSON.stringify(v))
+  }
 })
 
 test('the watcher ends when the run stops, its state is gone, or nothing was recorded for its idle limit', () => {
@@ -110,6 +129,74 @@ test('a running watcher keeps its inhibitor while the run works, and ends with i
     const inhibitorGone = spawnSync('pgrep', ['-f', `${BIN}/caffeinate|${BIN}/systemd-inhibit`]).stdout.toString().trim()
     assert.equal(inhibitorGone, '', 'the inhibitor ended with it')
   } finally { killAll(); r.cleanup() }
+})
+
+test('a watcher reads keepAwake from the configuration, and "display" keeps the display on as well', async () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+    writeFileSync(LOG, '')
+    const w = watcher([r.dir, a.runId, '60000'], { CLAUDE_CONFIG_DIR: CONFIG_DISPLAY })
+    const marker = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'awake.json')
+    assert.ok(await waitFor(() => existsSync(marker) && readFileSync(LOG, 'utf8').length > 0))
+    if (process.platform === 'darwin') assert.match(readFileSync(LOG, 'utf8'), new RegExp(`caffeinate -d -i -w ${w.pid}`))
+    if (process.platform === 'linux') assert.match(readFileSync(LOG, 'utf8'), /systemd-inhibit --what=idle:sleep/)
+  } finally { killAll(); r.cleanup() }
+})
+
+test('the start line offers "display" by default, and says the display stays on when it is set', async () => {
+  const r = tempRepo()
+  const savedPath = process.env.PATH
+  process.env.PATH = PATH
+  try {
+    const startOne = () => {
+      const a = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+      const line = startKeepAwake(r.dir, a.runId, { extraArgs: ['60000'] })
+      return { line, marker: join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'awake.json') }
+    }
+    const base = /keeps the machine from idle sleep; a closed laptop lid still sleeps it[\s\S]*"keepAwake": false/
+    const d = startOne()
+    if (['darwin', 'linux'].includes(process.platform)) {
+      assert.match(d.line, base)
+      assert.match(d.line, /Set "keepAwake": "display" to keep the display on as well/)
+    }
+    assert.ok(await waitFor(() => existsSync(d.marker)))
+    started.add(JSON.parse(readFileSync(d.marker, 'utf8')).pid)
+
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_DISPLAY
+    const s = startOne()
+    if (['darwin', 'linux'].includes(process.platform)) {
+      assert.match(s.line, base)
+      assert.doesNotMatch(s.line, /Set "keepAwake": "display"/)
+    }
+    if (process.platform === 'darwin') assert.match(s.line, /caffeinate keeps the machine from idle sleep[\s\S]*keeps the display on as well \("keepAwake": "display"\)/)
+    if (process.platform === 'linux') assert.match(s.line, /"keepAwake": "display" is set, but whether it keeps the screen on here is unverified/)
+    assert.ok(await waitFor(() => existsSync(s.marker)))
+    started.add(JSON.parse(readFileSync(s.marker, 'utf8')).pid)
+
+  } finally {
+    process.env.PATH = savedPath
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
+    killAll()
+    r.cleanup()
+  }
+})
+
+test('when the watcher cannot start on macOS, the line names the caffeinate command to run by hand', () => {
+  const r = tempRepo()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  try {
+    // An argument with a NUL byte makes spawn throw before any process starts.
+    const fail = () => startKeepAwake(r.dir, prepare({ phase: 'plan', requirement: 'x' }, r.dir).runId, { extraArgs: ['\0'] })
+    assert.match(fail(), /^Could not start the keep-awake watcher[\s\S]*run `caffeinate -i` in a terminal/)
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_DISPLAY
+    assert.match(fail(), /^Could not start the keep-awake watcher[\s\S]*run `caffeinate -d -i` in a terminal/)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
+    r.cleanup()
+  }
 })
 
 test('a watcher whose run went quiet for the idle limit, or whose state is gone, ends by itself', async () => {
