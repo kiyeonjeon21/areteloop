@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { spawn } from 'node:child_process'
 import { prepare, status } from '../plugin/scripts/state.mjs'
-import { runWorkflow } from '../runner/run.mjs'
+import { runWorkflow, resolveModel } from '../runner/run.mjs'
 import { main } from '../runner/cli.mjs'
 import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
 import { extractJson, runProcess, KILL_GRACE_MS, CLOSE_WAIT_MS } from '../runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
+import { ROLES } from '../plugin/scripts/lib.mjs'
 
 // The run stamp's constants, filled in as a tool that honours the schema would.
 function stamped(schema, value) {
@@ -24,7 +25,8 @@ function stamped(schema, value) {
 }
 
 // A fake tool: answers by role, and its builder really commits, so the git checks see real work.
-function fakeAdapter(over = {}) {
+// reported, when given, is the model the tool says it used (a value, or a function of the request).
+function fakeAdapter(over = {}, { reported } = {}) {
   const calls = []
   return {
     calls,
@@ -50,11 +52,12 @@ function fakeAdapter(over = {}) {
         ...over,
       }
       const f = by[req.role]
-      if (!f) return { output: null, error: `no fake for ${req.role}`, usage: {} }
+      const used = reported === undefined ? {} : { model: typeof reported === 'function' ? reported(req) : reported }
+      if (!f) return { output: null, error: `no fake for ${req.role}`, usage: {}, ...used }
       const v = await f(req)
-      if (v && v.raw) return { output: v.raw, error: '', usage: { output: 10, turns: 1 } }
-      if (v && v.timedOut) return { output: null, error: 'fake timed out', usage: { input: 50, output: 3, turns: 1 }, timedOut: true }
-      return { output: v ? stamped(req.schema, v) : null, error: v ? '' : 'nothing', usage: { input: 100, output: 10, cacheRead: 5, cacheWrite: 1, turns: 1 } }
+      if (v && v.raw) return { output: v.raw, error: '', usage: { output: 10, turns: 1 }, ...used }
+      if (v && v.timedOut) return { output: null, error: 'fake timed out', usage: { input: 50, output: 3, turns: 1 }, timedOut: true, ...used }
+      return { output: v ? stamped(req.schema, v) : null, error: v ? '' : 'nothing', usage: { input: 100, output: 10, cacheRead: 5, cacheWrite: 1, turns: 1 }, ...used }
     },
   }
 }
@@ -680,4 +683,201 @@ console.log(JSON.stringify({ result: '{"ok": true}', usage: { input_tokens: 1, o
     const argv = JSON.parse(readFileSync(log, 'utf8').trim())
     assert.ok(argv.join(' ').includes('--add-dir /work/app --add-dir /work/docs'), argv.join(' '))
   } finally { process.env.PATH = saved }
+})
+
+// Per-role models in the runner (issue #102).
+const usageOf = (dir, runId) => readLines(join(dir, '.git', 'areteloop', 'runs', runId, 'usage.jsonl'))
+
+test('a call\'s model is the role\'s own, else the run\'s, else the tool default; inherit means no role model', () => {
+  assert.deepEqual(resolveModel('m-1', 'run-m'), { model: 'm-1', source: 'role' })
+  for (const none of [null, undefined, '', 'inherit']) {
+    assert.deepEqual(resolveModel(none, 'run-m'), { model: 'run-m', source: 'run' }, String(none))
+    assert.deepEqual(resolveModel(none, undefined), { model: undefined, source: 'default' }, String(none))
+    assert.deepEqual(resolveModel(none, ''), { model: undefined, source: 'default' }, String(none))
+  }
+})
+
+test('the builder and the tester are called with their own models, and usage.jsonl says so', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: { ...FULL, models: { builder: 'model-x', tester: 'model-y' } } }, r.dir)
+    const adapter = fakeAdapter()
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.status, 'ready')
+    const of = role => adapter.calls.filter(c => c.role === role).map(c => c.model)
+    assert.deepEqual(of('builder'), ['model-x'])
+    assert.deepEqual(of('tester'), ['model-y', 'model-y'])
+    const usage = usageOf(r.dir, args.runId)
+    for (const [role, m] of [['builder', 'model-x'], ['tester', 'model-y']]) {
+      const lines = usage.filter(u => u.role === role)
+      assert.ok(lines.length > 0, role)
+      for (const u of lines) assert.deepEqual([u.model.requested, u.model.source], [m, 'role'], role)
+    }
+  } finally { r.cleanup() }
+})
+
+test('a role without its own model uses the run model, and without one the tool default; inherit is no role model', async () => {
+  for (const [models, runModel, model, requested, source] of [
+    [{}, 'run-m', 'run-m', 'run-m', 'run'],
+    [{}, undefined, undefined, null, 'default'],
+    [{ builder: 'inherit' }, 'run-m', 'run-m', 'run-m', 'run'],
+    [{ builder: 'inherit' }, undefined, undefined, null, 'default'],
+  ]) {
+    const name = `${JSON.stringify(models)} ${runModel}`
+    const r = tempRepo()
+    try {
+      const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: { ...FULL, models } }, r.dir)
+      const adapter = fakeAdapter()
+      const result = await runWorkflow(args, adapter, { model: runModel, log: () => {} })
+      assert.equal(result.status, 'ready', name)
+      for (const c of adapter.calls) assert.equal(c.model, model, `${name}: ${c.role}`)
+      const lines = usageOf(r.dir, args.runId).filter(u => u.harness === 'fake')
+      assert.equal(lines.length, adapter.calls.length, name)
+      for (const u of lines) assert.deepEqual([u.model.requested, u.model.source], [requested, source], `${name}: ${u.role}`)
+    } finally { r.cleanup() }
+  }
+})
+
+test('when the role\'s model gives no answer, the workflow\'s next call for that role uses the run model or the default', async () => {
+  for (const [runModel, next] of [['run-m', 'run'], [undefined, 'default']]) {
+    const r = tempRepo()
+    try {
+      const args = prepare({ phase: 'plan', requirement: 'Add a sum function', flags: { ...FULL, models: { definer: 'bad-m' } } }, r.dir)
+      const adapter = fakeAdapter({ definer: req => (req.model === 'bad-m' ? null : spec()) })
+      const lines = []
+      const result = await runWorkflow(args, adapter, { model: runModel, log: l => lines.push(l) })
+      assert.equal(result.status, 'planned', next)
+      assert.deepEqual(adapter.calls.filter(c => c.role === 'definer').map(c => c.model), ['bad-m', 'bad-m', 'bad-m', runModel], next)
+      const usage = usageOf(r.dir, args.runId).filter(u => u.role === 'definer')
+      assert.deepEqual(usage.map(u => u.model.source), ['role', 'role', 'role', next])
+      assert.deepEqual(usage.map(u => u.model.requested), ['bad-m', 'bad-m', 'bad-m', runModel ?? null])
+      // Each attempt's log line names the model and where it came from.
+      assert.ok(lines.includes('definer: fake, bad-m (role)'), lines.join('\n'))
+      assert.ok(lines.includes('definer: fake, bad-m (role), attempt 3'), lines.join('\n'))
+      assert.ok(lines.includes(`definer: fake, ${runModel || 'harness default'} (${next})`), lines.join('\n'))
+    } finally { r.cleanup() }
+  }
+})
+
+test('an answer sent back inside one call is asked again of the same model', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'plan', requirement: 'Add a sum function', flags: { ...FULL, models: { definer: 'def-m' } } }, r.dir)
+    let n = 0
+    const adapter = fakeAdapter({ definer: () => (++n === 1 ? { raw: { summary: 'missing everything' } } : spec()) })
+    const result = await runWorkflow(args, adapter, { model: 'run-m', log: () => {} })
+    assert.equal(result.status, 'planned')
+    assert.deepEqual(adapter.calls.filter(c => c.role === 'definer').map(c => c.model), ['def-m', 'def-m'])
+    const [a, b] = usageOf(r.dir, args.runId).filter(u => u.role === 'definer')
+    assert.ok(a && b)
+    assert.equal(a.agentId, b.agentId)
+    assert.deepEqual(a.model, { requested: 'def-m', source: 'role', reported: 'unknown' })
+    assert.deepEqual(b.model, a.model)
+  } finally { r.cleanup() }
+})
+
+test('a resumed run calls each role with the models it was started with', async () => {
+  const r = tempRepo()
+  try {
+    const models = { builder: 'model-x', tester: 'model-y' }
+    const first = prepare({ phase: 'plan', requirement: 'Add a sum function', flags: { ...FULL, models } }, r.dir)
+    assert.equal((await runWorkflow(first, fakeAdapter(), { log: () => {} })).status, 'planned')
+    const args = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(args.runId, first.runId)
+    const adapter = fakeAdapter()
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    assert.equal(result.status, 'ready')
+    assert.ok(adapter.calls.some(c => c.role === 'builder'))
+    for (const c of adapter.calls) assert.equal(c.model, models[c.role], c.role)
+    assert.deepEqual(JSON.parse(readFileSync(join(r.dir, '.git', 'areteloop', 'runs', args.runId, 'run.json'), 'utf8')).models, models)
+  } finally { r.cleanup() }
+})
+
+test('every usage line of an agent call says the model asked for, where it came from, and the one the tool reported', async () => {
+  for (const [reported, expected] of [['claude-real-1', 'claude-real-1'], [undefined, 'unknown'], ['', 'unknown'], [42, 'unknown'], [null, 'unknown']]) {
+    const r = tempRepo()
+    try {
+      const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: { ...FULL, models: { builder: 'model-x' } } }, r.dir)
+      const adapter = fakeAdapter({}, { reported })
+      assert.equal((await runWorkflow(args, adapter, { model: 'run-m', log: () => {} })).status, 'ready')
+      const usage = usageOf(r.dir, args.runId)
+      const calls = usage.filter(u => u.harness !== 'runner')
+      assert.equal(calls.length, adapter.calls.length)
+      for (const u of calls) {
+        assert.deepEqual(Object.keys(u.model).sort(), ['reported', 'requested', 'source'], u.role)
+        assert.equal(u.model.reported, expected, `${String(reported)}: ${u.role}`)
+        assert.deepEqual([u.model.requested, u.model.source], u.role === 'builder' ? ['model-x', 'role'] : ['run-m', 'run'], u.role)
+      }
+      const own = usage.filter(u => u.harness === 'runner')
+      assert.equal(own.length, 1)
+      assert.ok(own[0].model == null, 'no model ran for the recorder')
+    } finally { r.cleanup() }
+  }
+})
+
+test('the CLI prints one line with every role\'s model and its source, on start and on resume', async () => {
+  const saved = process.env.ARETELOOP_HARNESS_MODEL
+  delete process.env.ARETELOOP_HARNESS_MODEL
+  const modelLines = err => err.split('\n').filter(l => l.startsWith('models: '))
+  const expect = (role, other) => `models: ${ROLES.map(x => (x === 'builder' ? `${x}=${role} (role)` : `${x}=${other}`)).join(', ')}`
+  try {
+    for (const [flags, other] of [[['--harness-model', 'run-m'], 'run-m (run)'], [[], 'harness default (default)']]) {
+      const r = tempRepo()
+      try {
+        let err = ''
+        const adapter = fakeAdapter()
+        const code = await main(['plan', 'Add a sum function', '--full', '--model', 'builder=model-x', ...flags, '--harness', 'codex'], { cwd: r.dir, out: () => {}, err: s => { err += s }, adapters: { codex: adapter } })
+        assert.equal(code, 0, err)
+        assert.deepEqual(modelLines(err), [expect('model-x', other)])
+        // The resume reads the role models from run.json; nothing is passed again.
+        err = ''
+        const resumed = await main(['resume', ...flags, '--harness', 'codex'], { cwd: r.dir, out: () => {}, err: s => { err += s }, adapters: { codex: adapter } })
+        assert.equal(resumed, 0, err)
+        assert.deepEqual(modelLines(err), [expect('model-x', other)])
+        assert.deepEqual(adapter.calls.filter(c => c.role === 'builder').map(c => c.model), ['model-x'])
+      } finally { r.cleanup() }
+    }
+  } finally {
+    if (saved !== undefined) process.env.ARETELOOP_HARNESS_MODEL = saved
+  }
+})
+
+test('the Claude adapter reports the models its session used from modelUsage, and nothing without it', async () => {
+  for (const [modelUsage, expected] of [
+    [{ 'claude-haiku-5-5': { outputTokens: 1 } }, 'claude-haiku-5-5'],
+    [{ 'claude-opus-5-5': { outputTokens: 1 }, 'claude-haiku-5-5': { outputTokens: 1 } }, 'claude-opus-5-5,claude-haiku-5-5'],
+    [undefined, undefined],
+    [{}, undefined],
+  ]) {
+    const answer = { result: '{"ok": true}', usage: { input_tokens: 1, output_tokens: 1 }, num_turns: 1, model: 'not-this-field' }
+    if (modelUsage) answer.modelUsage = modelUsage
+    const bin = fakeBin('claude', `console.log(${JSON.stringify(JSON.stringify(answer))})`)
+    const saved = process.env.PATH
+    process.env.PATH = `${bin}:${saved}`
+    try {
+      const claude = await import('../runner/adapters/claude.mjs')
+      const res = await claude.run({ role: 'planner', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: bin, model: 'haiku' })
+      assert.deepEqual(res.output, { ok: true })
+      assert.equal(res.model, expected, JSON.stringify(modelUsage))
+    } finally { process.env.PATH = saved }
+  }
+})
+
+test('the Codex adapter reports no model, because none of its events names one', async () => {
+  const bin = fakeBin('codex', `
+const fs = require('fs'); const a = process.argv.slice(2)
+fs.writeFileSync(a[a.indexOf('-o') + 1], JSON.stringify({ ok: true }))
+for (const e of [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.started' }, { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '{"ok":true}' } }, { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } }]) console.log(JSON.stringify(e))`)
+  const r = tempRepo()
+  const saved = process.env.PATH
+  process.env.PATH = `${bin}:${saved}`
+  try {
+    const codex = await import('../runner/adapters/codex.mjs')
+    const res = await codex.run({ role: 'planner', instructions: 'x', prompt: 'y', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }, readOnly: true, cwd: r.dir, model: 'gpt-x' })
+    assert.deepEqual(res.output, { ok: true })
+    assert.ok(res.model === undefined || res.model === 'unknown', String(res.model))
+  } finally {
+    process.env.PATH = saved
+    r.cleanup()
+  }
 })

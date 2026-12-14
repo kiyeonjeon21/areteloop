@@ -26,7 +26,12 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
   const usage = { input: u.input_tokens || 0, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0, turns: (res && res.num_turns) || 0 }
   const text = res && typeof res.result === 'string' ? res.result : ''
   const output = extractJson(text)
-  if (r.timedOut) return { output: null, error: timeoutError('claude', timeoutMs), usage, text, timedOut: true }
+  // The models the session used: modelUsage is keyed by the real model ID (docs/RESEARCH.md), one key
+  // per model, so a session that also ran a helper model names both.
+  const mu = res && res.modelUsage
+  const ids = mu && typeof mu === 'object' && !Array.isArray(mu) ? Object.keys(mu) : []
+  const used = ids.length > 0 ? { model: ids.join(',') } : {}
+  if (r.timedOut) return { output: null, error: timeoutError('claude', timeoutMs), usage, text, timedOut: true, ...used }
   const error = output ? '' : res && res.is_error ? `claude reported an error: ${text.slice(0, 300)}` : r.code !== 0 ? `claude exited ${r.code}: ${r.stderr.trim().slice(-300)}` : 'claude returned no JSON answer'
-  return { output, error, usage, text }
+  return { output, error, usage, text, ...used }
 }

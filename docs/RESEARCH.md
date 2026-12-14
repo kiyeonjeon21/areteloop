@@ -281,6 +281,13 @@ Each run was in local mode; its branch was reviewed by hand, checked with `npm r
 - **verified** Run 59, with the installed 0.14.1, counting documentation apart in status (#107): the light path passed in one iteration (7 agent calls, about 7 minutes). No tester read `PIPESTATUS`, no check was left out of a report, and no agent was refused for where its shell started. The hand check found that a change of documentation only lost its Change line, and an unreachable `-diff` rule; both were fixed by hand, and 21 of 21 mutations were then caught.
 - **verified** In run 59 a judge's `S=<scratch>; cat > $S/observe.mjs <<'EOF'` was refused because the script named its own `const S`. Finding out why showed that the guard's lexer skipped every heredoc body and read `<<` as a heredoc after a comment, in `(( ))` and in `${ }`, so commands the shell runs passed the guard for every role (fixed in 0.14.2, see `docs/DESIGN.md`). The same judge's write of `areteloop.json` inside the scratch directory stays refused.
 
+## Learned while recording each runner call's model (#102)
+
+Checked by the user on their machine on 2026-12-15, not run by the builder of #102.
+
+- **verified** Codex CLI 0.177.3, `codex exec --json`, emits only `thread.started`, `item.completed`, `turn.started` and `turn.completed` events, and none of them carries a model ID. The runner therefore records the model Codex used as `"unknown"`.
+- **verified** `claude -p --output-format json` returns `modelUsage`, keyed by the real model ID: `--model haiku` gave `claude-haiku-5-5`. The runner's Claude Code adapter reports the keys of `modelUsage` and reads no other field for the model.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
@@ -289,3 +296,4 @@ Each run was in local mode; its branch was reviewed by hand, checked with `npm r
 - That, after a plugin update and `/reload-plugins`, a running workflow keeps its old script while the plugin's hooks run the new version. The docs say `/reload-plugins` applies changes in a running session, and the issue that led to #69 saw the workflow keep its version; the hook's side was not observed. areteloop's notice of a newer plugin (run.json and `notifyCommand`) depends on it; the status line does not, since `/areteloop:status` always runs the installed version.
 - Whether a hook's `systemMessage`, returned for an agent inside a workflow, reaches the user's conversation. Not tested; areteloop does not use it.
 - Windows and Linux. Scripts use Node.js and git only, but only macOS was tested.
+- Whether any of OpenCode's `run --format json` events carries the ID of the model that answered. The runner reads none and records `"unknown"`.
