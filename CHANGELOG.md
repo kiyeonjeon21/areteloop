@@ -4,6 +4,18 @@
 
 All notable changes to this project are listed here.
 
+## [0.14.1] - 2026-12-14
+
+### Bug fixes
+
+- **hook:** Read an attribution line only in a commit the run made (#108)
+- **state:** Ship a finished roadmap behind its gate, and keep a run's state when its workflow refuses its arguments (#109)
+- **guard:** Refuse an agent that starts anywhere but where its run started (#110)
+
+### Documentation
+
+- Set version 0.14.1
+
 ## [0.14.0] - 2026-12-12
 
 ### Features
