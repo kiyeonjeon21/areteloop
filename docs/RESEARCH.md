@@ -265,7 +265,7 @@ Claude Code on macOS, headless (`claude -p --plugin-dir --add-dir ../textkit --a
 - **verified** Run 53, `textkit` writable: a watcher killed the `claude -p` process five seconds after `textkit`'s builder recorded its commit, leaving the run `running` with `app` unbuilt. `/areteloop:resume` in a new session did not rebuild `textkit`, built `app`, and passed its gate ($1.28, 149 seconds); status reported two attempts. The keep-awake watcher of the killed session was still alive when the resume started, as designed (it ends after three idle hours or when the run ends), and no watcher was left after the resumed run ended.
 - **verified** Run 54, after the simplifier ran across repositories, `textkit` writable: `quality_gate_passed` in one iteration ($3.16, 7 minutes). The simplifier ran in `textkit`, then in `app`, and both reported nothing worth changing, so the checks were not run again. A simplifier that changes code in another repository, and the revert of a regression across repositories, were exercised only by the tests.
 
-## areteloop on its own repository (runs 55 to 58)
+## areteloop on its own repository (runs 55 to 59)
 
 Claude Code on macOS, in an interactive session started without `--plugin-dir`, so every run used the installed 0.13.0 while it changed the repository's own `plugin/` and `runner/` sources.
 Each run was in local mode; its branch was reviewed by hand, checked with `npm run check` and with mutations, and only then merged.
@@ -278,6 +278,8 @@ Each run was in local mode; its branch was reviewed by hand, checked with `npm r
 - **verified** Two testers read bash's `${PIPESTATUS[0]}` in zsh and lost exit codes. One ran a check again that had not failed, and the report called it flaky. Another left a check it had run out of its report, and a builder spent an iteration finding nothing to fix. The tester now hears the shell, reads exit codes without a pipe, and is asked once more for a check it left out.
 - **decision** Feature and runner work goes through areteloop, run from the installed version. Changes to the rules of the gate, the guard, the hook and the workflow are made by hand. A passing gate is not the end: run 57 passed with a regression its reviewer had named, so the diff and the mutations are still checked by a person.
 - **unverified** `--agent-timeout` against a real Codex, Claude or OpenCode call that hangs: only fake CLIs were timed out.
+- **verified** Run 59, with the installed 0.14.1, counting documentation apart in status (#107): the light path passed in one iteration (7 agent calls, about 7 minutes). No tester read `PIPESTATUS`, no check was left out of a report, and no agent was refused for where its shell started. The hand check found that a change of documentation only lost its Change line, and an unreachable `-diff` rule; both were fixed by hand, and 21 of 21 mutations were then caught.
+- **verified** In run 59 a judge's `S=<scratch>; cat > $S/observe.mjs <<'EOF'` was refused because the script named its own `const S`. Finding out why showed that the guard's lexer skipped every heredoc body and read `<<` as a heredoc after a comment, in `(( ))` and in `${ }`, so commands the shell runs passed the guard for every role (fixed in 0.14.2, see `docs/DESIGN.md`). The same judge's write of `areteloop.json` inside the scratch directory stays refused.
 
 ## Unverified
 

@@ -150,8 +150,8 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-14:
 
-- Deterministic tests (`npm test`, 393 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.14.1 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 401 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.14.2 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -216,9 +216,10 @@ With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-14:
 | 56 | 0.13.0 | The same: `--agent-timeout` for the standalone runner | Passed in two iterations (9.5 minutes). A tester left a check it ran out of its report and a builder was sent to fix it; a reviewer's and a judge's `S=<scratch>; cat > $S/x` were refused. Both fixed. |
 | 57 | 0.13.0 | The same: end the agent's whole process group at the limit | Passed (13 minutes) with a regression found only by hand: Ctrl-C to the runner left the agent running. The report called a check flaky that never failed; fixed. |
 | 58 | 0.13.0 | The same: stop every agent group when the runner gets a signal | Passed in two iterations (19 minutes); the regression was gone. Five of its mutations survived and were fixed by hand. |
+| 59 | 0.14.1 | The same: count documentation apart in status (#107) | Light path passed (7 minutes, 7 agent calls). The hand check added a Change line for documentation-only changes. A judge's refusal led to a guard fix: heredocs hid commands the shell runs. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
-In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 58, where commit messages were checked, no commit carried a co-author trailer.
+In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 59, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
 Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
 
