@@ -785,8 +785,13 @@ function resumeRun(input, facts, config) {
     // Never let the switch replace the user's ignored files.
     git(['switch', '--no-overwrite-ignore', run.repo.runBranch], root)
   }
+  // Each answer is kept apart, with when it was given and, in a roadmap, the milestone it was given
+  // for, so later milestones get only the answers that still concern them (#113).
   if (input.clarifications) {
-    run.clarifications = [run.clarifications, redact(String(input.clarifications))].filter(Boolean).join('\n')
+    const answer = { at: new Date().toISOString(), text: redact(String(input.clarifications)) }
+    const milestone = run.kind === 'roadmap' ? answerMilestone(run, events(root, id)) : null
+    if (milestone) answer.milestone = milestone
+    run.answers = [...(Array.isArray(run.answers) ? run.answers : []), answer]
   }
   // Resuming a plan-only run means implementing that plan, in the configured mode.
   if (input.flags && input.flags.mode) run.mode = input.flags.mode
@@ -912,6 +917,35 @@ function roadmapResume(run, evs) {
   return extra
 }
 
+// The milestone an answer given on this resume is for: the one the roadmap continues with. None
+// while no milestone has started: such an answer shapes the whole roadmap. A checkpoint's answer
+// is for the next milestone: the replan turns it into the goals of every milestone after it.
+function answerMilestone(run, evs) {
+  const r = roadmapResume(run, evs)
+  if (!r.roadmap) return null
+  if (!r.passedMilestones.length && !r.resumeMilestone) return null
+  const passed = new Set(r.passedMilestones.map(m => m.id))
+  const next = r.roadmap.milestones.find(m => !passed.has(m.id))
+  if (next) return next.id
+  return r.finalMilestone ? r.finalMilestone.id : null
+}
+
+// Every answer of the run, oldest first. Runs from before 0.15.0 kept them joined in one text.
+function answersOf(run) {
+  return [...(run.clarifications ? [{ text: run.clarifications }] : []), ...(Array.isArray(run.answers) ? run.answers : [])]
+}
+
+// The answers as agents read them. One answer is its own text; several are a dated list, oldest
+// first, that says the later one holds. plugin/workflows/milestones.js formats them the same way.
+export function answersText(list) {
+  if (!list.length) return ''
+  if (list.length === 1) return list[0].text
+  return ['Oldest first. Where a later answer differs from an earlier one, follow the later one.', ...list.map((a, i) => {
+    const when = [a.at ? `${a.at.slice(0, 16).replace('T', ' ')} UTC` : 'earlier', a.milestone ? `resuming milestone ${a.milestone}` : ''].filter(Boolean).join(', ')
+    return `${i + 1}. ${when}:\n${String(a.text).replace(/^/gm, '   ')}`
+  })].join('\n')
+}
+
 // The last milestone's specification, plan and baseline, for verifying it again before ship.
 function finalMilestoneOf(m, evs, kept) {
   const mx = loopResume(evs.filter(e => e.milestone === m.id), kept)
@@ -958,7 +992,8 @@ function workflowArgs(run, phase, facts, extra) {
     workflow: run.kind === 'roadmap' ? 'areteloop:milestones' : 'areteloop:loop',
     runId: run.runId,
     requirement: run.requirement,
-    clarifications: run.clarifications || undefined,
+    // A roadmap picks the answers for each milestone itself; a single run gets them all.
+    ...(run.kind === 'roadmap' ? { answers: answersOf(run).length ? answersOf(run) : undefined } : { clarifications: answersText(answersOf(run)) || undefined }),
     mode: run.mode,
     phase,
     limits: run.limits,

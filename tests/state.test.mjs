@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs, answersText } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 import { runRoadmap, happy, spec as specOut, plan as planOut, verdict } from './harness.mjs'
 
@@ -1645,4 +1645,52 @@ test('status shows the command an agent is running now, and the last activity af
     assert.doesNotMatch(text(), /Nothing has been recorded/)
     assert.match(text(), /Running now: judge, `make e2e` for 45 min/)
   } finally { r.cleanup() }
+})
+
+test('each answer is kept apart, with when it was given and the milestone it was for (#113)', () => {
+  const r = finishedRoadmap({ passM2: false })
+  try {
+    // A run from before 0.15.0 kept its answers joined in one text: it stays, as the oldest answer.
+    const run = JSON.parse(readFileSync(r.runJson, 'utf8'))
+    writeFileSync(r.runJson, JSON.stringify({ ...run, clarifications: 'an old answer' }))
+    // M1 passed, so an answer now is for M2, the milestone the roadmap continues with.
+    const first = prepare({ phase: 'resume', clarifications: 'retry M2 with a smaller check' }, r.dir)
+    assert.equal(first.workflow, 'areteloop:milestones')
+    assert.equal(first.clarifications, undefined, 'a roadmap gets the list, not one text')
+    assert.deepEqual(first.answers.map(a => [a.milestone, a.text]), [[undefined, 'an old answer'], ['M2', 'retry M2 with a smaller check']])
+    assert.match(first.answers[1].at, /^\d{4}-\d\d-\d\dT/)
+    assert.equal(first.guidance, 'retry M2 with a smaller check', 'the newest answer still goes apart')
+    finish(r.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+    // A resume without an answer adds none; secrets are redacted as before.
+    assert.equal(prepare({ phase: 'resume' }, r.dir).answers.length, 2)
+    finish(r.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+    const third = prepare({ phase: 'resume', clarifications: 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789' }, r.dir)
+    assert.equal(third.answers.length, 3)
+    assert.doesNotMatch(third.answers[2].text, /ghp_abcdefghijklmnopqrstuvwxyz0123456789/)
+    // A checkpoint's answer is for the milestone after it as well.
+    finish(r.runId, { status: 'stopped', terminationReason: 'needs_review' }, r.dir)
+    assert.equal(prepare({ phase: 'resume', clarifications: 'looks good' }, r.dir).answers[3].milestone, 'M2')
+  } finally { r.cleanup() }
+})
+
+test('an answer given before any milestone started concerns every milestone; a single run gets every answer (#113)', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Add a cache' }, r.dir)
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, output: { blockingQuestions: ['Which store?'] } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'needs_clarification' }, r.dir)
+    assert.equal(prepare({ phase: 'resume', clarifications: 'Redis' }, r.dir).clarifications, 'Redis', 'one answer is its own text')
+    finish(a.runId, { status: 'stopped', terminationReason: 'needs_clarification' }, r.dir)
+    const res = prepare({ phase: 'resume', clarifications: 'Memcached after all' }, r.dir)
+    assert.equal(res.answers, undefined)
+    assert.match(res.clarifications, /^Oldest first\. Where a later answer differs from an earlier one, follow the later one\.\n1\. \d{4}-\d\d-\d\d \d\d:\d\d UTC:\n   Redis\n2\. [^\n]+ UTC:\n   Memcached after all$/)
+    assert.equal(answersText([{ text: 'a\nb' }, { text: 'c', milestone: 'M1' }]), 'Oldest first. Where a later answer differs from an earlier one, follow the later one.\n1. earlier:\n   a\n   b\n2. earlier, resuming milestone M1:\n   c')
+  } finally { r.cleanup() }
+  const road = finishedRoadmap({ passM2: false })
+  try {
+    // No milestone passed and none started: the answer shapes the whole roadmap.
+    const evs = join(road.dir, '.git', 'areteloop', 'runs', road.runId, 'events.jsonl')
+    writeFileSync(evs, readFileSync(evs, 'utf8').split('\n').filter(l => !/"milestone":"M1"|"phase":"milestone"/.test(l)).join('\n'))
+    assert.deepEqual(prepare({ phase: 'resume', clarifications: 'only P1' }, road.dir).answers.map(a => a.milestone), [undefined])
+  } finally { road.cleanup() }
 })

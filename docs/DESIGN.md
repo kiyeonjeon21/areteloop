@@ -450,6 +450,14 @@ Both refusals were safe but wrong, and every agent that hit one tried other form
 **Rejected.** Treating every variable assigned in the command as known.
 Each condition above has a counterexample in `tests/hook.test.mjs` where the shell would write outside the scratch directory, among them a loop body that never runs, a trap, an alias, zsh's `${S::=x}` and `$S:h`, and a quoted value holding `;`.
 
+## Resume answers belong to a milestone
+
+**Choice.** Each `/areteloop:resume` answer is stored apart, with its time and, in a roadmap, the milestone the run continues with (none before any milestone started). A milestone's agents get the answers given before the roadmap started, for that milestone, and for milestones not passed yet, as a dated list, oldest first, that says the later answer holds. A single answer is passed as its own text. The roadmapper sees every answer when it plans again; the newest answer still goes apart as `guidance`.
+
+**Why.** A roadmap resumed twelve times passed about 9 KB of joined answers to every later agent: repairs of checks that had passed days before, and three versions of one rule with only their wording to say which held (#113). An answer for a passed milestone is in its code and evidence, and a checkpoint's answer is in the replanned milestones' goals.
+
+**Rejected.** A way to delete an answer on resume: a new answer that overrides an older one does the same, and the stored answers stay the record of what the user said.
+
 ## The guard reads heredocs as the shell does
 
 **Choice.** The lexer skips a heredoc's body only where the shell runs nothing in it. An unquoted heredoc's body is still skipped as text, but its command substitutions and backquotes are lexed as commands. A `<<` is not a heredoc after a `#` that starts a word (a comment), inside a paired `(( ))`, or inside `${ }`; the lines after it are then checked as commands. The lexer records where each quoted heredoc's body is, and the literal-variable rule ignores names there.

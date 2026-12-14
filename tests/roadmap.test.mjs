@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runRoadmap, baseArgs, happy, plan, task, check, testOut, verdict, shipped, sha, countingBudget, spec } from './harness.mjs'
+import { answersText } from '../plugin/scripts/state.mjs'
 
 const never = role => () => { throw new Error(`${role} must not be called`) }
 
@@ -563,4 +564,40 @@ test('a milestone whose HEAD moved since the previous test pass runs its whole b
   const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
   const m2 = calls.filter(c => c.label === 'baseline')[1]
   assert.deepEqual([...m2.prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1]).sort(), ['test-M1', 'test-M2'])
+})
+
+test('a milestone gets only the answers that still concern it, dated, oldest first (#113)', async () => {
+  const answers = [
+    { at: '2026-12-01T09:00:00.000Z', text: 'Use SQLite, not Postgres.' },
+    { at: '2026-12-02T09:00:00.000Z', milestone: 'M1', text: 'Repair the M1 lint check with --fix.' },
+    { at: '2026-12-03T09:00:00.000Z', milestone: 'M2', text: 'You may change a.js and b.js.' },
+    { at: '2026-12-04T09:00:00.000Z', milestone: 'M2', text: 'This replaces the previous answer: leave b.js alone.' },
+  ]
+  let replanPrompt = ''
+  const { result, workflows } = await runRoadmap(roadmapArgs({ roadmap: roadmapOut(), passedMilestones: [{ id: 'M1' }], answers }), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.equal(result.status, 'ready')
+  const given = Object.fromEntries(workflows.map(w => [w.args.milestone.id, w.args.clarifications]))
+  // M2 runs while its own answers concern it; M1 has passed, so its answer is in its code already.
+  assert.equal(given.M2, answersText([answers[0], answers[2], answers[3]]))
+  assert.doesNotMatch(given.M2, /Repair the M1 lint check/)
+  assert.match(given.M2, /^Oldest first\. Where a later answer differs from an earlier one, follow the later one\.\n1\. 2026-12-01 09:00 UTC:\n   Use SQLite[\s\S]*\n2\. 2026-12-03 09:00 UTC, resuming milestone M2:\n   You may change[\s\S]*\n3\. 2026-12-04 09:00 UTC, resuming milestone M2:\n   This replaces/)
+  // Once M2 has passed, M3 gets only the answer given before any milestone: one answer, its own text.
+  assert.equal(given.M3, 'Use SQLite, not Postgres.')
+  // A replan sees every answer.
+  await runRoadmap(roadmapArgs({ roadmap: roadmapOut(), passedMilestones: [{ id: 'M1' }], afterCheckpoint: true, guidance: 'Replan.', answers }), milestoneResponders({ roadmapper: ({ prompt }) => { replanPrompt = prompt; return roadmapOut() } }))
+  for (const a of answers) assert.ok(replanPrompt.includes(a.text), a.text)
+  // A milestone with no answer for it gets none.
+  const none = await runRoadmap(roadmapArgs({ roadmap: roadmapOut(), passedMilestones: [{ id: 'M1' }], answers: [answers[1]] }), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.deepEqual(none.workflows.map(w => w.args.clarifications), [undefined, undefined])
+  // Shipping a finished roadmap verifies its last milestone again: that passed milestone keeps its own answers.
+  const ship = await runRoadmap(roadmapArgs({
+    roadmap: roadmapOut(['M1', 'M2']), passedMilestones: [{ id: 'M1' }, { id: 'M2' }], answers: [answers[1], answers[2]],
+    finalMilestone: { id: 'M2', spec: spec(), plan: plan({ checks: [{ name: 'test-M2', command: 'npm test -- M2', kind: 'test', required: true }] }) },
+  }), milestoneResponders({ roadmapper: never('roadmapper') }))
+  assert.deepEqual(ship.workflows.map(w => [w.args.phase, w.args.clarifications]), [['ship', 'You may change a.js and b.js.']])
+  // Malformed answers are refused.
+  for (const bad of ['text', [{ text: 1 }], [{ text: 'x', milestone: '../x' }], [{ text: 'x', at: 5 }]]) {
+    const r = await runRoadmap(roadmapArgs({ answers: bad }), milestoneResponders())
+    assert.equal(r.result.terminationReason, 'invalid_args', JSON.stringify(bad))
+  }
 })
