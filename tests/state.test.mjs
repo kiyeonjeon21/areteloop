@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs, answersText } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
+import { ROLES } from '../plugin/scripts/lib.mjs'
 import { runRoadmap, happy, spec as specOut, plan as planOut, verdict } from './harness.mjs'
 
 const STATE = fileURLToPath(new URL('../plugin/scripts/state.mjs', import.meta.url))
@@ -419,6 +420,28 @@ test('raw arguments are parsed into requirement and flags by the script', () => 
   assert.throws(() => parseUserArgs('all', '--force x'), /Unknown option --force/)
   assert.throws(() => parseUserArgs('all', 'x --model sonnet'), /ROLE=MODEL/)
   assert.throws(() => parseUserArgs('resume', '--run ../../x'), /Unknown run id/)
+})
+
+test('--model is checked when it is parsed: a known role and a usable model name', () => {
+  for (const pos of ['x --model %s', '--model %s x']) {
+    const parse = v => parseUserArgs('all', pos.replace('%s', v))
+    assert.throws(() => parse('boss=opus'), e => /unknown role/.test(e.message) && /"boss"/.test(e.message) && e.message.includes(ROLES.join(', ')))
+    assert.throws(() => parse(`builder=${'m'.repeat(101)}`), /longer than 100 characters/)
+    assert.deepEqual(parse(`builder=${'m'.repeat(100)}`).flags.models, { builder: 'm'.repeat(100) })
+    assert.throws(() => parse('builder='), /model is empty/)
+    assert.throws(() => parse('=opus'), /ROLE=MODEL/)
+    for (const role of ROLES) assert.deepEqual(parse(`${role}=sonnet`).flags.models, { [role]: 'sonnet' })
+  }
+  assert.deepEqual(parseUserArgs('all', 'x --model builder=sonnet --model judge=opus').flags.models, { builder: 'sonnet', judge: 'opus' })
+  assert.deepEqual(parseUserArgs('all', '--model builder=sonnet --model judge=opus x').flags.models, { builder: 'sonnet', judge: 'opus' })
+  assert.deepEqual(parseUserArgs('all', 'x --model=builder=sonnet').flags.models, { builder: 'sonnet' })
+  assert.deepEqual(parseUserArgs('all', '--model=builder=sonnet x').flags.models, { builder: 'sonnet' })
+  assert.throws(() => parseUserArgs('all', 'x --model=boss=opus'), /unknown role "boss"/)
+  // parseUserArgs splits on whitespace, so a model with a space only arrives through flags.models.
+  const r = tempRepo()
+  try {
+    assert.throws(() => prepare({ phase: 'plan', requirement: 'x', flags: { models: { builder: 'a b' } } }, r.dir), /valid model/)
+  } finally { r.cleanup() }
 })
 
 test('text between the flags is kept byte for byte, including options, quotes and line breaks', () => {
