@@ -488,7 +488,7 @@ Termination reasons:
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option), or a builder still finds it cannot pass whatever the code does, after the planner revised it. Resume with the corrected command. |
 | `stopped_after_milestone` | The roadmap stopped after the milestone you named with `--until`, or after the one in progress when you ran `/areteloop:stop --after-milestone`. Resume to build the rest. |
 | `unknown_milestone` | `--until` named no milestone of the roadmap; nothing was built. |
-| `check_timeout` | A required check was still running at the longest time limit, 30 minutes. Resume with a split command in your answer. |
+| `check_timeout` | A required check was still running at the longest time limit, 30 minutes. Resume: the planner splits it into parts that each fit, with a check that they cover it; name the groups in your answer if you know them. A required check that took more than 15 minutes is split this way before anything is built. |
 | `agent_failure`, `invalid_agent_output`, `build_failed`, `revert_failed`, `ship_failed`, `unrecoverable_error` | Something failed that a retry did not fix. |
 
 ## Local development

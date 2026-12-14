@@ -1000,8 +1000,100 @@ test('a check still running at the longest limit stops the run with check_timeou
   }))
   assert.equal(result.terminationReason, 'check_timeout')
   assert.match(result.detail, /probe/)
-  assert.match(result.nextSteps.join(' '), /split command/)
+  assert.match(result.nextSteps.join(' '), /splits it into parts that each fit/)
   assert.ok(!calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)))
+})
+
+// Issue #112: a carried suite that took 1605 s was planned again as one check, grew, and ended the
+// milestone with check_timeout after every task was built.
+const UI = { name: 'ui', command: 'xcodebuild test -scheme App', kind: 'test', required: true }
+const uiParts = (over = {}) => [
+  { name: 'ui: group A', command: 'xcodebuild test -scheme App -only-testing:AppUITests/A', kind: 'test', required: true, replaces: 'ui', timeoutSeconds: 1200 },
+  { name: 'ui: group B', command: 'xcodebuild test -scheme App -only-testing:AppUITests/B', kind: 'test', required: true, replaces: 'ui', timeoutSeconds: 1200 },
+  { name: 'ui: groups cover the suite', command: 'node scripts/check-ui-groups.mjs', kind: 'test', required: true, replaces: 'ui', coverage: true, ...over },
+]
+const unitCheck = { name: 'unit', command: 'npm test', kind: 'test', required: true }
+const testsByName = (extra = {}) => ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)"/g)].map(m => m[1]).filter((n, i, a) => a.indexOf(n) === i && !/^(T\d|AC-\d)$/.test(n)).map(n => ({ ...check(n), ...(extra[n] ? { durationSeconds: extra[n] } : {}) })))
+
+test('a check near the time limit is split before anything is built, into parts and a check that they cover it (#112)', async () => {
+  let revisePrompt = ''
+  const { result, calls } = await runLoop(baseArgs({ carriedChecks: [{ ...UI, durationSeconds: 1605 }] }), happy({
+    planner: ({ opts }) => {
+      if (opts.label !== 'revise checks') return plan({ checks: [unitCheck] })
+      return { checks: [unitCheck, ...uiParts()], notes: 'split by test class group' }
+    },
+    tester: testsByName(),
+  }))
+  assert.equal(result.status, 'ready')
+  // The planner hears about it while planning, and is asked once more before the baseline.
+  assert.match(calls.find(c => c.role === 'planner' && c.label !== 'revise checks').prompt, /"ui" \(1605 s\)[\s\S]*coverage: true/)
+  revisePrompt = calls.find(c => c.label === 'revise checks').prompt
+  assert.match(revisePrompt, /took more than half of the longest time limit areteloop allows \(1800 s\)/)
+  assert.deepEqual(calls.slice(0, 4).map(c => c.label || c.role), ['definer', 'planner', 'revise checks', 'baseline'])
+  // The whole suite never runs again; its parts and the coverage check do, and stay required.
+  for (const c of calls.filter(c => c.role === 'tester')) assert.doesNotMatch(c.prompt, /"name": "ui"/)
+  assert.deepEqual(result.requiredChecks.map(c => c.name).sort(), ['ui: group A', 'ui: group B', 'ui: groups cover the suite', 'unit'])
+  assert.deepEqual(result.trace.find(t => t.event === 'checks_split').splits, [{ check: 'ui', parts: ['ui: group A', 'ui: group B'], coverage: ['ui: groups cover the suite'] }])
+  assert.ok(!result.trace.some(t => t.event === 'checks_near_limit'))
+  assert.deepEqual(result.summary.mergedChecks, [], 'a split is not a merge')
+})
+
+test('a check near the limit the planner keeps whole still runs, and is recorded; one not near the limit is never dropped (#112)', async () => {
+  // Kept whole: asked once, recorded, and the run goes on.
+  const kept = await runLoop(baseArgs({ carriedChecks: [{ ...UI, durationSeconds: 1605 }] }), happy({
+    planner: ({ opts }) => opts.label === 'revise checks' ? { checks: [unitCheck], notes: 'cannot be split' } : plan({ checks: [unitCheck] }),
+    tester: testsByName(),
+  }))
+  assert.equal(kept.result.status, 'ready')
+  assert.equal(kept.calls.filter(c => c.label === 'revise checks').length, 1)
+  assert.ok(kept.calls.some(c => c.role === 'tester' && /"name": "ui"/.test(c.prompt)), 'a carried check stays required')
+  assert.deepEqual(kept.result.trace.find(t => t.event === 'checks_near_limit').checks, [{ name: 'ui', seconds: 1605 }])
+  // A check that is not near the limit is not asked about, and `replaces` cannot drop it.
+  const fast = await runLoop(baseArgs({ carriedChecks: [{ ...UI, durationSeconds: 900 }] }), happy({
+    planner: plan({ checks: [unitCheck, ...uiParts()] }),
+    tester: testsByName(),
+  }))
+  assert.equal(fast.result.status, 'ready')
+  assert.ok(!fast.calls.some(c => c.label === 'revise checks'))
+  // Nor is a check that is not required: it cannot end the run with check_timeout.
+  const optional = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [unitCheck, { name: 'perf', command: 'npm run perf', kind: 'test', required: false }] }),
+    tester: testsByName({ perf: 1700 }),
+  }))
+  assert.equal(optional.result.status, 'ready')
+  assert.ok(!optional.calls.some(c => c.label === 'revise checks'))
+  assert.ok(fast.result.requiredChecks.some(c => c.name === 'ui'))
+  // Near the limit, but without two parts and a required coverage check, it stays.
+  for (const parts of [uiParts().slice(1), uiParts().slice(0, 2), uiParts({ required: false })]) {
+    const r = await runLoop(baseArgs({ carriedChecks: [{ ...UI, durationSeconds: 1605 }] }), happy({
+      planner: ({ opts }) => opts.label === 'revise checks' ? { checks: [unitCheck, ...parts], notes: '' } : plan({ checks: [unitCheck] }),
+      tester: testsByName(),
+    }))
+    assert.equal(r.result.status, 'ready', JSON.stringify(parts.map(p => p.name)))
+    assert.ok(r.result.requiredChecks.some(c => c.name === 'ui'), JSON.stringify(parts.map(p => p.name)))
+    assert.ok(!r.result.trace.some(t => t.event === 'checks_split'))
+  }
+})
+
+test('a check the baseline measures near the limit is split before the build; on resume, one that ran into the limit is too (#112)', async () => {
+  const { result, calls } = await runLoop(baseArgs(), happy({
+    planner: ({ opts }) => opts.label === 'revise checks' ? { checks: [unitCheck, ...uiParts()], notes: '' } : plan({ checks: [unitCheck, UI] }),
+    tester: testsByName({ ui: 1000 }),
+  }))
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(calls.slice(0, 5).map(c => c.label || c.role), ['definer', 'planner', 'baseline', 'revise checks', 'build T1'])
+  assert.ok(result.trace.some(t => t.event === 'checks_split'))
+  // Resumed after check_timeout: the time it ran into is known, so the planner splits it first.
+  const resumed = await runLoop(baseArgs({ spec: spec(), plan: plan({ checks: [unitCheck, UI] }), baseline: { headSha: sha(1), checks: [{ ...check('unit'), durationSeconds: 5 }, { ...check('ui'), durationSeconds: 700 }] }, durations: [{ name: 'ui', seconds: 1800, finished: false }] }), happy({
+    planner: ({ opts }) => opts.label === 'revise checks' ? { checks: [unitCheck, ...uiParts()], notes: '' } : never('planner')(),
+    tester: testsByName(),
+  }))
+  assert.equal(resumed.result.status, 'ready')
+  assert.equal(resumed.calls[0].label, 'revise checks')
+  assert.ok(!resumed.result.requiredChecks.some(c => c.name === 'ui'))
+  // Malformed durations are refused.
+  const bad = await runLoop(baseArgs({ durations: [{ name: 'ui', seconds: '1800' }] }), happy())
+  assert.equal(bad.result.terminationReason, 'invalid_args')
 })
 
 test('a baseline check still running at its limit runs again with a longer one', async () => {
