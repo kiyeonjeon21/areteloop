@@ -116,6 +116,37 @@ test('a command the shell runs is never skipped as a heredoc body', () => {
   } finally { r.cleanup() }
 })
 
+test('the guard reads each wrapper\'s options as that wrapper does', () => {
+  // One list of valued options for every wrapper read caffeinate's -d as xargs's -d, and hid the push.
+  const r = tempRepo()
+  try {
+    for (const role of ['tester', 'reviewer', 'builder']) {
+      for (const c of [
+        'caffeinate -d git push origin main', 'caffeinate -s git push origin main', 'caffeinate -u git push origin main',
+        'caffeinate -di git push origin main', 'caffeinate -w 1 git push origin main', 'caffeinate -w $P git push origin main', 'caffeinate -dw $P git push origin main', 'caffeinate -t 5 git push origin main',
+        'stdbuf -o L git push origin main', 'stdbuf -e 0 git push origin main', 'stdbuf -oL git push origin main', 'stdbuf --output L git push origin main', 'stdbuf --output=L git push origin main',
+        'time -o out git push origin main', 'time -p git push origin main', 'time -f %e git push origin main',
+        'timeout -s KILL 5 git push origin main', 'timeout --foreground 5 git push origin main', 'timeout -v 5 git push origin main',
+        'timeout 0.5 git push origin main', 'timeout 1.5m git push origin main', 'timeout -k 1 .5 git push origin main', 'timeout $D git push origin main', 'timeout -v 0.5 git push origin main',
+        'nice -n 5 git push origin main', 'ionice -c 3 git push origin main', 'ionice -t git push origin main',
+        'env -u HOME git push origin main', 'env -P /usr/bin git push origin main', 'env -i git push origin main',
+        'exec -a x git push origin main', 'exec -c git push origin main', 'setsid -w git push origin main', 'chronic -e git push origin main',
+        'xargs -0 git push origin main', 'xargs -t git push origin main', 'xargs --replace git push origin main',
+      ]) {
+        const d = bash(role, c, r.dir)
+        assert.ok(denied(d), `${role}: ${c}`)
+        assert.match(reason(d), /only the shipper may push/, `${role}: ${c}`)
+      }
+      // Options of rlwrap are too many to list: with any, the command is refused.
+      assert.match(reason(bash(role, 'rlwrap -a git push origin main', r.dir)), /could not be parsed safely/)
+    }
+    // A judge in run 60 had `caffeinate -w $SP` refused as a program from a variable.
+    for (const c of ['caffeinate -w $SP', 'sleep 6 & SP=$!; caffeinate -d -i -w $SP & CP=$!; wait $SP', 'caffeinate -t $T', 'stdbuf -oL npm test', 'stdbuf -o L npm test', 'timeout -s KILL 5 npm test', 'timeout $D npm test', 'timeout 2.5 npm test', 'env -u X npm test', 'nice -n 5 npm test', 'rlwrap node', 'time -o /dev/null npm test']) {
+      assert.equal(bash('tester', c, r.dir), null, c)
+    }
+  } finally { r.cleanup() }
+})
+
 test('in a run with several repositories, what xargs or find fill in is a directory no one can read', () => {
   const t = trio()
   try {

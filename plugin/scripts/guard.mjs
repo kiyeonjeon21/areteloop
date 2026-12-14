@@ -536,7 +536,33 @@ function topLevelStatements(s) {
 
 const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', 'xargs', 'ionice', 'caffeinate', 'setsid', 'unbuffer', 'chronic', 'rlwrap'])
 // Options of wrappers that take the next word as their value (timeout -s KILL, xargs -a list).
-const VALUED_WRAPPER_OPTIONS = new Set(['-n', '-u', '-I', '-P', '-L', '-s', '-k', '--signal', '-E', '-d', '-a', '--arg-file', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--eof', '--process-slot-var', '--replace'])
+// The options that take the next word as their value, per wrapper, as its synopsis gives them (GNU
+// and BSD): short letters, and long names. Each list must be exact: a flag read as taking a value
+// hides the program after it (`caffeinate -d git push`), and a value read as a flag is taken for the
+// program (`stdbuf -o L git push`). Wrappers without an entry take no valued options.
+const WRAPPER_VALUES = {
+  env: { short: 'uCSP', long: ['unset', 'chdir', 'split-string'] },
+  exec: { short: 'a', long: [] },
+  time: { short: 'of', long: ['output', 'format'] },
+  nice: { short: 'n', long: ['adjustment'] },
+  timeout: { short: 'sk', long: ['signal', 'kill-after'] },
+  stdbuf: { short: 'ioe', long: ['input', 'output', 'error'] },
+  xargs: { short: 'adEILnPsJRS', long: ['arg-file', 'delimiter', 'eof', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] },
+  ionice: { short: 'cnpPu', long: ['class', 'classdata', 'pid', 'pgid', 'uid'] },
+  caffeinate: { short: 'tw', long: [] },
+}
+// Wrappers whose options are too many to list: with any option, the command is not read.
+const UNLISTED_OPTIONS = new Set(['rlwrap'])
+
+// How many of the following words an option of a wrapper takes: 1 when its last letter (or its long
+// name, without `=`) takes a value; 0 when the value is attached (`-oL`, `--output=L`) or it is a flag.
+function valueWords(prog, opt) {
+  const spec = WRAPPER_VALUES[prog]
+  if (!spec) return 0
+  if (opt.startsWith('--')) return !opt.includes('=') && spec.long.includes(opt.slice(2)) ? 1 : 0
+  for (let i = 1; i < opt.length; i++) if (spec.short.includes(opt[i])) return i === opt.length - 1 ? 1 : 0
+  return 0
+}
 // Programs that run a command given as their arguments through a shell (watch 'git push'), or
 // once per input (parallel git push ::: origin): what they run is checked as a command line.
 const COMMAND_RUNNERS = new Set(['watch', 'parallel', 'flock'])
@@ -557,8 +583,9 @@ export function resolve(words) {
     const prog = basename(w[0].text)
     if (!WRAPPERS.has(prog)) break
     w.shift()
-    // Skip the wrapper's own options and their values (timeout 10, nice -n 5, xargs -n 1).
-    while (w.length && (w[0].text.startsWith('-') || /^\d+[smhd]?$/.test(w[0].text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text))) {
+    // Skip the wrapper's own options and their values (nice -n 5, xargs -n 1). timeout's duration is
+    // its first word after them, whatever its form (10, 0.5, 1.5m, $D), and is taken below.
+    while (w.length && (w[0].text.startsWith('-') || (prog !== 'timeout' && /^\d+[smhd]?$/.test(w[0].text)) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text))) {
       const word = w.shift()
       const opt = word.text
       if (prog === 'env') {
@@ -572,8 +599,10 @@ export function resolve(words) {
       if (prog === 'xargs' && (opt === '-I' || opt === '--replace') && w.length) { replace = w[0].text; xargs = true }
       else if (prog === 'xargs' && (/^-I./.test(opt) || opt.startsWith('--replace='))) { replace = opt.startsWith('-I') ? opt.slice(2) : opt.slice('--replace='.length); xargs = true }
       else if (prog === 'xargs' && (opt === '-i' || opt === '--replace')) { replace = '{}'; xargs = true }
-      if (VALUED_WRAPPER_OPTIONS.has(opt) && w.length) w.shift()
+      if (UNLISTED_OPTIONS.has(prog)) throw new Error(`options of ${prog} cannot be read safely`)
+      if (valueWords(prog, opt) && w.length) w.shift()
     }
+    if (prog === 'timeout' && !split && w.length) w.shift()
     if (prog === 'xargs') xargs = true
     if (split) break
   }
