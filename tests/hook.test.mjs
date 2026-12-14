@@ -189,6 +189,32 @@ test('a builder or simplifier output is refused while the newest commit has an a
   } finally { r.cleanup() }
 })
 
+test('an attribution line in the commit the run started from is not the run\'s to remove (#101)', () => {
+  const r = repoWithRun({ verdict: null, onRunBranch: false })
+  try {
+    // The user's base commit carries the line, perhaps already pushed; no agent may amend it.
+    sh(r.dir, 'git', ['commit', '-q', '--amend', '-m', 'feat: base\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'])
+    const base = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    sh(r.dir, 'git', ['switch', '-qc', r.runBranch])
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), repo: { root: r.dir, baseSha: base, baseBranch: 'main', runBranch: r.runBranch } }))
+    const so = (role, out) => screenOutput({ agent_type: `areteloop:${role}`, tool_name: 'StructuredOutput', tool_input: { run: { runId: r.runId, phase: 'build', iteration: 1 }, ...out }, cwd: r.dir })
+    // A task that made no commit reports the base as its HEAD.
+    assert.equal(so('builder', { headSha: base, completedTaskIds: ['T1'] }), null)
+    assert.equal(so('simplifier', { changed: false, commitSha: base }), null)
+    assert.equal(screenAttribution(r.dir, base), null)
+    // Without a known base, HEAD is checked as before.
+    assert.match(screenAttribution(r.dir).hookSpecificOutput.permissionDecisionReason, /agent attribution line/)
+    // A commit the run made with the line is still refused.
+    writeFileSync(join(r.dir, 'b.txt'), 'b'); sh(r.dir, 'git', ['add', '.']); sh(r.dir, 'git', ['commit', '-qm', 'feat: b\n\nClaude-Session: https://claude.ai/code/session_abc'])
+    const head = sh(r.dir, 'git', ['rev-parse', 'HEAD'])
+    assert.match(so('builder', { headSha: head }).hookSpecificOutput.permissionDecisionReason, /commit [0-9a-f]+ has an agent attribution line/)
+    // So is one without it on top of the base: only the newest commit is read, and it is the run's.
+    sh(r.dir, 'git', ['commit', '-q', '--amend', '-m', 'feat: b'])
+    assert.equal(so('builder', { headSha: sh(r.dir, 'git', ['rev-parse', 'HEAD']) }), null)
+  } finally { r.cleanup() }
+})
+
 test('agents never commit on the base or default branch', () => {
   const r = repoWithRun({ onRunBranch: false })
   try {
