@@ -4,6 +4,20 @@
 
 All notable changes to this project are listed here.
 
+## [0.14.2] - 2026-12-14
+
+### Features
+
+- **status:** Count documentation apart from product code and tests (#114)
+
+### Bug fixes
+
+- **guard:** Check the commands a heredoc runs, and never skip a line the shell runs (#115)
+
+### Documentation
+
+- Record run 59, and set version 0.14.2
+
 ## [0.14.1] - 2026-12-14
 
 ### Bug fixes
