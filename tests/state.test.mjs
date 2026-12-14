@@ -1175,11 +1175,14 @@ test('documentation files are counted as docs by extension anywhere in the tree'
     writeFileSync(join(r.dir, 'pkg', 'core', 'README.md'), 'm\n'.repeat(7))
     writeFileSync(join(r.dir, 'NOTES.txt'), 't\n'.repeat(3))
     writeFileSync(join(r.dir, 'guide.rst'), 'g\n'.repeat(2))
+    writeFileSync(join(r.dir, 'pkg', 'page.mdx'), 'p\n')
+    writeFileSync(join(r.dir, 'CHANGES.markdown'), 'c\n')
+    writeFileSync(join(r.dir, 'pkg', 'core', 'manual.ADOC'), 'a\n')
     writeFileSync(join(r.dir, 'pkg', 'core', 'index.js'), 'x\n'.repeat(5))
     sh(r.dir, 'git', ['add', '.'])
     sh(r.dir, 'git', ['commit', '-qm', 'docs'])
     const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
-    assert.deepEqual(split.docs, { added: 12, removed: 0, files: 3 })
+    assert.deepEqual(split.docs, { added: 15, removed: 0, files: 6 })
     assert.deepEqual(split.product, { added: 5, removed: 0, files: 1 })
   } finally { r.cleanup() }
 })
@@ -1233,6 +1236,23 @@ test('generated files and tests take precedence over docs', () => {
     assert.deepEqual(split.tests, { added: 8, removed: 0, files: 1 }, 'docs/a.test.js is a test')
     assert.deepEqual(split.generated, { added: 300, removed: 0, files: 1 }, 'a generated .md is generated')
     assert.deepEqual(split.docs, { added: 4, removed: 0, files: 1 })
+  } finally { r.cleanup() }
+})
+
+test('a change of documentation only still has a Change line, without a test share', () => {
+  // Without one, status showed nothing at all for a run that only fixed documentation.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Fix a line in the docs' }, r.dir)
+    mkdirSync(join(r.dir, 'docs'))
+    writeFileSync(join(r.dir, 'docs', 'GUIDE.md'), 'one\ntwo\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'docs: fix'])
+    assert.match(status(a.runId, r.dir), /^Change: no product code or tests; docs \+2 -0 in 1 file\(s\)$/m)
+    writeFileSync(join(r.dir, 'package-lock.json'), '{}\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'lock'])
+    assert.match(status(a.runId, r.dir), /^Change: no product code or tests; docs \+2 -0 in 1 file\(s\); 1 lockfile or generated file\(s\), \+1 -0, not counted$/m)
   } finally { r.cleanup() }
 })
 

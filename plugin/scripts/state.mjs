@@ -1782,11 +1782,12 @@ function attrSet(value) {
   return value !== 'unspecified' && value !== 'unset' && value !== 'false'
 }
 
-// Paths the repository marks as generated in .gitattributes (linguist-generated, or -diff).
+// Paths the repository marks as generated in .gitattributes (linguist-generated). A path marked
+// -diff never gets here: git diff --numstat reports it as binary, and diffSplit skips those.
 function generatedPaths(root, paths) {
   const found = new Set()
-  for (const [path, attr, value] of checkAttr(root, ['linguist-generated', 'diff'], paths)) {
-    if ((attr === 'linguist-generated' && attrSet(value)) || (attr === 'diff' && value === 'unset')) found.add(path)
+  for (const [path, , value] of checkAttr(root, ['linguist-generated'], paths)) {
+    if (attrSet(value)) found.add(path)
   }
   return found
 }
@@ -1915,6 +1916,13 @@ export function status(runId, cwd, { asJson = false } = {}) {
     if (d.promisesUsers && share > 70 && c.tests.added + c.product.added >= 50) {
       lines.push('Most of this change is tests, although the specification promised changes users will notice. Check those changes in the judge\'s verdict before you merge.')
     }
+  } else if (d.change && ((d.change.docs && d.change.docs.files) || (d.change.generated && d.change.generated.files))) {
+    // A change of documentation (or generated files) only has no test share, but is still shown.
+    const c = d.change
+    const parts = []
+    if (c.docs && c.docs.files) parts.push(`docs +${c.docs.added} -${c.docs.removed} in ${c.docs.files} file(s)`)
+    if (c.generated && c.generated.files) parts.push(`${c.generated.files} lockfile or generated file(s), +${c.generated.added} -${c.generated.removed}, not counted`)
+    lines.push(`Change: no product code or tests; ${parts.join('; ')}`)
   }
   if (d.lastTest) {
     const at = d.lastTestAt
