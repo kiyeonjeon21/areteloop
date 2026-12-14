@@ -302,8 +302,24 @@ export function prepare(input, cwd) {
     }
     return createRun(phase, input, facts, config)
   })()
+  noteStartDir(root, out.runId, cwd)
   if (warnings.length) out.warnings = warnings
   return out
+}
+
+// Where this attempt starts: the session's working directory, which every agent the workflow
+// starts begins in, and which a `cd` in the session moves (docs/RESEARCH.md). The guard refuses an
+// agent's command that starts anywhere else (#106).
+function noteStartDir(root, runId, cwd) {
+  if (typeof runId !== 'string' || !SAFE_ID.test(runId)) return
+  const file = join(runDir(root, runId), 'run.json')
+  const run = readJSON(file)
+  if (!run) return
+  let here = cwd
+  try { here = realpathSync(cwd) } catch {}
+  if (run.startDir === here) return
+  run.startDir = here
+  writeJSON(file, run)
 }
 
 // The run state version this plugin writes for runs with several repositories. A run without

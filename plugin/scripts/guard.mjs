@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename, dirname, resolve as resolvePath } from 'node:path'
-import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside, disclosureTerms, disclosedIn } from './lib.mjs'
+import { git, mainRoot, runDir, readJSON, readJSONL, readCurrent, loadConfig, scratchOf, isInside, disclosureTerms, disclosedIn, SAFE_ID as SAFE_ID_RE } from './lib.mjs'
 
 // Roles that must not change files or git state. The shipper may additionally publish.
 export const READ_ONLY_ROLES = ['definer', 'planner', 'tester', 'reviewer', 'judge', 'shipper', 'recorder', 'roadmapper', 'scoper']
@@ -515,6 +515,10 @@ export function decide(input) {
   const cwd = input.cwd || process.cwd()
   const ti = input.tool_input || {}
 
+  if (EDIT_TOOLS.includes(tool) || tool === 'Bash') {
+    const moved = movedShell(cwd)
+    if (moved) return deny(moved)
+  }
   if (EDIT_TOOLS.includes(tool)) {
     if (READ_ONLY_ROLES.includes(role)) return deny(`areteloop ${role} is read-only and cannot use ${tool}`)
     const path = String(ti.file_path || ti.notebook_path || '')
@@ -1395,6 +1399,34 @@ function slowChecks(command, cwd, ctx) {
 // Two check commands that run the same thing.
 function sameCheck(a, b) {
   return runsCheck(a, b) && runsCheck(b, a)
+}
+
+// Every agent starts in the session's working directory, and a `cd` in the session carries over to
+// every agent started after it (docs/RESEARCH.md). One started anywhere but where the run started
+// works in the wrong place: inside a scratch clone, a check's `git clone .` copies the clone and a
+// builder's commit lands in it; in a subdirectory, checks run from there (#106). prepare records
+// where each attempt starts (run.json startDir); an agent's command that starts elsewhere, other
+// than in a parallel lane's worktree, is refused with the way back. A run without startDir (from an
+// older plugin) is not checked until its next attempt records one.
+function movedShell(cwd) {
+  const here = realOf(cwd)
+  const root = mainRoot(cwd)
+  const id = root && readCurrent(root)
+  const run = id ? readJSON(join(runDir(root, id), 'run.json')) : null
+  if (run) {
+    if (typeof run.startDir !== 'string' || here === run.startDir || inLane(here)) return ''
+    return movedReason(here, run.startDir)
+  }
+  // From inside a clone the run cannot be found: the clone is a repository of its own. It is under
+  // the run's scratch directory, <repository>/.claude/scratch/areteloop-<run id>.
+  const m = /^(.*)\/\.claude\/scratch\/areteloop-([^/]+)(\/|$)/.exec(here)
+  if (!m || !SAFE_ID_RE.test(m[2]) || readCurrent(m[1]) !== m[2]) return ''
+  const owner = readJSON(join(runDir(m[1], m[2]), 'run.json'))
+  return owner ? movedReason(here, typeof owner.startDir === 'string' ? owner.startDir : m[1]) : ''
+}
+
+function movedReason(here, start) {
+  return `the session's working directory moved: agents start in it, and this command would start in ${here} instead of ${start}, where this areteloop run started. Nothing runs correctly from here: report this as your blocker, with this reason. The user runs \`cd ${start}\` in the session that started the run, then /areteloop:resume.`
 }
 
 // A builder in a parallel lane works in .claude/worktrees/<name>.

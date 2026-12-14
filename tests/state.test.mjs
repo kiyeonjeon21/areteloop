@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, existsSync, appendFileSync, readdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -556,6 +556,24 @@ test('a roadmap that stopped at its last milestone\'s checkpoint resumes to ship
     addEvent(r.dir, a.runId, { role: 'shipper', phase: 'ship', iteration: 1, milestone: 'M2', output: { status: 'prepared' } })
     finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
     assert.equal(prepare({ phase: 'resume' }, r.dir).finalMilestone, undefined)
+  } finally { r.cleanup() }
+})
+
+test('each attempt records the directory the session started it in (#106)', () => {
+  const r = tempRepo()
+  try {
+    const sub = join(r.dir, 'pkg')
+    mkdirSync(sub)
+    // Reached through a symbolic link, as a session started in a linked directory would.
+    const links = mkdtempSync(join(tmpdir(), 'areteloop-link-'))
+    symlinkSync(r.dir, join(links, 'repo'))
+    let a
+    try { a = prepare({ phase: 'all', requirement: 'Add a thing' }, join(links, 'repo', 'pkg')) } finally { rmSync(links, { recursive: true, force: true }) }
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'run.json')
+    assert.equal(JSON.parse(readFileSync(runJson, 'utf8')).startDir, realpathSync(sub), 'the real path, as the guard compares it')
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    prepare({ phase: 'resume' }, r.dir)
+    assert.equal(JSON.parse(readFileSync(runJson, 'utf8')).startDir, realpathSync(r.dir), 'a resume records where it started')
   } finally { r.cleanup() }
 })
 

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, parseUserArgs, stop, statusData } from '../plugin/scripts/state.mjs'
 import { decide } from '../plugin/scripts/hook.mjs'
@@ -79,20 +79,32 @@ for (const [name, t] of Object.entries(TOPOLOGIES)) {
       assert.equal(sh(r.dir, 'git', ['branch', '--show-current']), fromMember.repo.runBranch)
       assert.equal(existsSync(join(r.dir, t.member, '.git')), false, 'nothing written in the member')
 
-      // Agents work across members of the same repository as before.
+      // Agents start in the member directory the session started the run in, and work across members.
+      const member = join(r.dir, t.member)
+      const up = relative(member, r.dir)
+      for (const c of ['git add . && git commit -m x', `git -C ${up} add .`, `cd ${up} && git add ${t.file} && git commit -m x`]) {
+        assert.equal(bash('builder', c, member), null, c)
+      }
+      assert.equal(write('builder', join(r.dir, t.file), member), null, 'from a member directory')
+      for (const c of t.checks) assert.equal(bash('tester', `cd ${up} && ${c}`, member), null, c)
+      // Once the session's shell moved to the root, agents started there are refused (#106).
+      assert.match(bash('builder', 'git status', r.dir).hookSpecificOutput.permissionDecisionReason, /the session's working directory moved/)
+
+      // Stop and resume keep the same run and branch.
+      stop(fromMember.runId, r.dir)
+      const resumed = prepare(parseUserArgs('resume', ''), member)
+      assert.equal(resumed.runId, fromMember.runId)
+      assert.equal(resumed.repo.runBranch, fromMember.repo.runBranch)
+      assert.equal(statusData(resumed.runId, r.dir).run.repo.root, r.dir)
+
+      // Resumed from the root, agents work from the root.
+      stop(fromMember.runId, r.dir)
+      assert.equal(prepare(parseUserArgs('resume', ''), r.dir).runId, fromMember.runId)
       for (const c of [`cd ${t.member} && git add . && git commit -m x`, `git -C ${t.member} add .`, `git add ${t.file} && git commit -m x`]) {
         assert.equal(bash('builder', c, r.dir), null, c)
       }
       assert.equal(write('builder', join(r.dir, t.file), r.dir), null)
-      assert.equal(write('builder', join(r.dir, t.file), join(r.dir, t.member)), null, 'from a member directory')
       for (const c of t.checks) assert.equal(bash('tester', c, r.dir), null, c)
-
-      // Stop and resume keep the same run and branch.
-      stop(fromMember.runId, r.dir)
-      const resumed = prepare(parseUserArgs('resume', ''), join(r.dir, t.member))
-      assert.equal(resumed.runId, fromMember.runId)
-      assert.equal(resumed.repo.runBranch, fromMember.repo.runBranch)
-      assert.equal(statusData(resumed.runId, r.dir).run.repo.root, r.dir)
     } finally { r.cleanup() }
   })
 }

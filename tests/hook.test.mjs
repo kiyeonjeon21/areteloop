@@ -942,6 +942,65 @@ test('the tester and judge may clone this repository into the scratch directory,
   } finally { r.cleanup() }
 })
 
+test('an agent whose command starts anywhere but where the run started is refused, with the way back (#106)', () => {
+  // Agents start in the session's working directory, and a `cd` in the session moves it for every
+  // agent started after it: a tester's fresh-clone check then cloned an earlier clone.
+  const r = repoWithRun({ verdict: null })
+  try {
+    const root = realpathSync(r.dir)
+    const S = join(root, '.claude', 'scratch', `areteloop-${r.runId}`)
+    mkdirSync(S, { recursive: true })
+    const runJson = join(r.dir, '.git', 'areteloop', 'runs', r.runId, 'run.json')
+    const setRun = over => writeFileSync(runJson, JSON.stringify({ ...JSON.parse(readFileSync(runJson, 'utf8')), scratch: S, ...over }))
+    setRun({ startDir: root })
+    sh(r.dir, 'git', ['clone', '-q', '.', join(S, 'f')])
+    const sub = join(r.dir, 'src')
+    mkdirSync(sub, { recursive: true })
+    const lane = join(r.dir, '.claude', 'worktrees', 'wf_abc-1')
+    sh(r.dir, 'git', ['worktree', 'add', '-q', '-b', 'worktree-wf_abc-1', lane])
+    const edit = (role, cwd) => decide({ agent_type: `areteloop:${role}`, tool_name: 'Edit', tool_input: { file_path: join(r.dir, 'a.js') }, cwd })
+    const why = d => (d ? d.hookSpecificOutput.permissionDecisionReason : '')
+    const moved = /^the session's working directory moved: agents start in it, and this command would start in .* instead of .*, where this areteloop run started\..* The user runs `cd [^`]+` in the session that started the run, then \/areteloop:resume\.$/
+
+    // Where the run started, and in a lane's worktree: as before.
+    assert.equal(bash('tester', `git clone -q . ${S}/g && cd ${S}/g && make test`, r.dir), null)
+    // The same directory through a symbolic link is the same place.
+    const links = mkdtempSync(join(tmpdir(), 'areteloop-link-'))
+    try {
+      symlinkSync(root, join(links, 'repo'))
+      assert.equal(bash('tester', 'make test', join(links, 'repo')), null, 'through a link')
+    } finally { rmSync(links, { recursive: true, force: true }) }
+    assert.equal(bash('builder', 'git commit -qm x', r.dir), null)
+    assert.equal(bash('builder', 'git commit -qm x', lane), null)
+    assert.equal(edit('builder', r.dir), null)
+    // Inside an earlier clone, where the run cannot be found: every command, of every role.
+    for (const [role, c] of [['tester', `rm -rf ${S}/f && git clone -q . ${S}/f && cd ${S}/f && make test`], ['tester', 'git status'], ['builder', 'git commit -qm x'], ['judge', 'cat README.md']]) {
+      const d = bash(role, c, join(S, 'f'))
+      assert.ok(denied(d), `${role}: ${c}`)
+      assert.match(why(d), moved)
+      assert.ok(why(d).includes(`instead of ${root}`) && why(d).includes(`\`cd ${root}\``), why(d))
+    }
+    assert.match(why(edit('builder', join(S, 'f'))), moved)
+    // In a subdirectory: the run is found, and the command still starts in the wrong place.
+    assert.match(why(bash('tester', 'make test', sub)), moved)
+    assert.match(why(edit('builder', sub)), moved)
+    // A session started in a subdirectory (a package of a monorepo) is where its agents belong.
+    setRun({ startDir: realpathSync(sub) })
+    assert.equal(bash('tester', 'make test', sub), null)
+    assert.match(why(bash('tester', 'make test', r.dir)), moved)
+    // A run from an older plugin, without startDir, is not checked in its repository; a scratch
+    // clone is still refused, with the repository as the way back.
+    setRun({ startDir: undefined })
+    assert.equal(bash('tester', 'make test', sub), null)
+    assert.ok(why(bash('tester', 'git status', join(S, 'f'))).includes(`\`cd ${root}\``))
+    // Once the run is no longer current, a directory named like a scratch directory is not its.
+    rmSync(join(r.dir, '.git', 'areteloop', 'current'))
+    assert.equal(bash('tester', 'git status', join(S, 'f')), null)
+    // Agents other than areteloop's are not areteloop's to check.
+    assert.equal(decide({ agent_type: 'general-purpose', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: join(S, 'f') }), null)
+  } finally { r.cleanup() }
+})
+
 test('a reviewer or judge that left the tree changed after a clean test pass is refused until it undoes it', () => {
   // Issue #72: a judge's command rewrote two tracked pictures after its PASS, and ship failed.
   const r = repoWithRun({ verdict: null })
