@@ -4,6 +4,25 @@
 
 All notable changes to this project are listed here.
 
+## [0.15.0] - 2026-12-14
+
+### Features
+
+- **loop:** Split a check near the time limit before anything is built (#117)
+- **loop:** Stop the run when the machine keeps a check from running (#118)
+- **awake:** Let keepAwake "display" keep the display on as well (#119)
+- **runner:** Call each role with its own model and record it in usage.jsonl (#121)
+- **budget:** Limit work and total tokens, and report an overrun (#122)
+
+### Bug fixes
+
+- **state:** Give each milestone only the resume answers that still concern it (#116)
+- **guard:** Read each wrapper's options as that wrapper does (#120)
+
+### Documentation
+
+- Record runs 60 and 61, and set version 0.15.0
+
 ## [0.14.2] - 2026-12-14
 
 ### Features
