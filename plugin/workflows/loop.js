@@ -163,8 +163,8 @@ const TEST = obj({
       },
       errorKind: {
         type: 'string',
-        enum: ['none', 'blocked', 'usage', 'shell', 'missing_tool', 'timeout', 'other'],
-        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments, or an inline program in the command (node -e, python -c) does not parse, before running any test. shell: the shell rejected the command line before running any program (an unquoted glob that matches nothing, a syntax error). missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. other: anything else that kept it from running',
+        enum: ['none', 'blocked', 'usage', 'shell', 'missing_tool', 'timeout', 'environment', 'other'],
+        description: 'none unless status is error. blocked: the plugin refused to run the command. usage: the tool rejected its own options or arguments, or an inline program in the command (node -e, python -c) does not parse, before running any test. shell: the shell rejected the command line before running any program (an unquoted glob that matches nothing, a syntax error). missing_tool: the program is not installed. timeout: it was still running at its timeoutSeconds. environment: the machine kept it from running, not the code or the command: a locked screen or a sleeping display for a check that opens a window, a device or simulator that is not available. other: anything else that kept it from running',
       },
       outputExcerpt: { type: 'string', description: 'the decisive lines of output, at most 40 lines' },
     }),
@@ -418,6 +418,7 @@ async function main() {
   await splitNearLimit(S.iteration)
   if (!S.baseline) {
     S.baseline = await baselineOrReuse()
+    stopForEnvironment(S.baseline)
     const bad = unrunnable(S.baseline, ['blocked', 'usage', 'shell'])
     if (bad.length) {
       log(`${bad.length} required check(s) could not run on the unchanged code; the planner revises them`)
@@ -470,6 +471,7 @@ async function loop() {
     // builder, and never counts toward repeated_failure or no_progress.
     const blocked = unrunnable(test, ['blocked'])
     if (blocked.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard:\n${describeChecks(blocked)}`)
+    stopForEnvironment(test)
     const invalid = unrunnable(test, ['usage', 'shell'])
     if (invalid.length) {
       if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
@@ -2071,6 +2073,13 @@ function docsOnly(files) {
   return Array.isArray(files) && files.length > 0 && files.every(f => /\.(md|mdx|rst|txt)$/i.test(f) && !/(^|\/)(tests?|__tests__|specs?|fixtures?|e2e|snapshots?|__snapshots__)\//i.test(f))
 }
 
+// A check the machine kept from running (a locked screen in front of a UI test, #111) is not failing
+// code: no builder can fix it, so the run stops and asks the user to fix the machine.
+function stopForEnvironment(test) {
+  const env = unrunnable(test, ['environment'])
+  if (env.length) throw halt('check_environment', `These required checks could not run because of the machine, not the code:\n${describeChecks(env)}`)
+}
+
 function unrunnable(test, kinds) {
   return test.checks.filter(c => c.required && c.status === 'error' && kinds.includes(c.errorKind))
 }
@@ -2312,6 +2321,7 @@ function nextSteps(status, reason) {
     budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). If the detail says the session\'s working directory moved, run `cd` back to where the run started, in the session that started it, then /areteloop:resume. Otherwise run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
     check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
+    check_environment: ['A required check could not run because of the machine, not the code (see detail), for example a locked screen in front of a UI test. Fix that, then run /areteloop:resume. For unattended checks that open windows on macOS, set "keepAwake": "display" in the areteloop configuration, so the display stays on and the idle lock never starts.'],
     check_timeout: [`A required check was still running after ${CHECK_TIMEOUT.max / 60} minutes (see detail). Run /areteloop:resume: the planner then splits it into parts that each fit, with a check that they cover it. Name the groups in your answer if you know them, for example one end-to-end project or test directory per check.`],
     pr_not_created: [`The quality gate passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready; open the pull request yourself, or fix the cause and run /areteloop:ship --mode pr.`],
   }

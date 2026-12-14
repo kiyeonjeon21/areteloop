@@ -66,8 +66,9 @@ test('read-only roles cannot edit files or change git state', () => {
 })
 
 test('builders and simplifiers may edit files', () => {
+  // Outside any repository: without a cwd the guard reads the process's, which may hold a live run.
   for (const role of ['builder', 'simplifier']) {
-    assert.equal(decide({ agent_type: `areteloop:${role}`, tool_name: 'Edit', tool_input: {} }), null)
+    assert.equal(decide({ agent_type: `areteloop:${role}`, tool_name: 'Edit', tool_input: {}, cwd: '/tmp' }), null)
   }
 })
 
