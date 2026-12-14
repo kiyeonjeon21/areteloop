@@ -846,6 +846,10 @@ test('a literal path named once in a variable is checked as that path', () => {
       `R=${r.dir}; S=$R/.claude/scratch/areteloop-${r.runId}; cat > \${S}/gc.mjs <<'EOF'\nconsole.log(1)\nEOF`,
       `cd ${r.dir} && S=.claude/scratch/areteloop-${r.runId} && mkdir -p $S && node x.js > "$S/out.txt"`,
       `S='${S}'; touch $S/a`,
+      // A quoted heredoc's body is text: a judge's script that names its own S was refused.
+      `S=${S}; mkdir -p $S\ncat > $S/observe.mjs <<'EOF'\nconst S = process.argv[2]\nS = join(S, 'x')\nEOF\ncd $S && node observe.mjs $S`,
+      `S=${S}\ncat > $S/a.sh <<\\EOF\nS=/etc\nEOF`,
+      `S=${S}\ncat > $S/a.sh <<-"EOF"\n\tS=/etc\n\tEOF`,
     ]) assert.equal(bash('reviewer', cmd, r.dir), null, cmd)
     // Wherever the shell may not use that value, the path stays unknown and is refused.
     for (const cmd of [
@@ -883,6 +887,12 @@ test('a literal path named once in a variable is checked as that path', () => {
       `S="${S}/a x"; cat > $S/y`, // zsh does not split $S, so the path has a space where the guard would see two words
       `RANDOM=${S}; cat > $RANDOM/y`, // $RANDOM is a number, not what was assigned
       `S='${S};x'; cat > $S/y`, // one word to the shell, a directory beside the scratch directory
+      `S=${S}\ncat <<EOF\n\${S::=/etc}\nEOF\ncat > $S/y`, // an unquoted heredoc's body is expanded
+      // What only looks like a quoted heredoc runs: a comment, quotes, arithmetic, a parameter expansion.
+      `S=${S} # <<'E'\nS=/etc\nE\ncat > $S/y`,
+      `S=${S}; echo "<<'E'"\nS=/etc\nE\ncat > $S/y`,
+      `S=${S}; (( x = 1 << 2 ))\nS=/etc\n2\ncat > $S/y`,
+      `S=${S}; echo \${x:-<<'E'}\nS=/etc\nE\ncat > $S/y`,
     ]) assert.ok(denied(bash('reviewer', cmd, r.dir)), cmd)
     // The value is what is checked: a literal path outside the scratch directory is refused as that path.
     assert.match(whyOf(bash('reviewer', 'S=/etc; cat > $S/y', r.dir)), /cannot redirect output into files/)

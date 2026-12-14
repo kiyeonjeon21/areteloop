@@ -28,13 +28,19 @@ const SLOW_SECONDS = 60
 // Lexer: splits a command into segments of words, with redirections.
 // ---------------------------------------------------------------------------
 
-export function lex(input) {
+// `bodies`, when given, receives the [start, end) of each quoted heredoc's body: text the shell
+// neither runs nor expands. An unquoted heredoc's body is skipped too, but the commands it runs
+// (its command substitutions and backquotes) are lexed as commands.
+export function lex(input, bodies) {
   const segments = []
   let seg = { words: [], redirs: [] }
   let word = null // { text, dynamic }
   let i = 0
   const s = String(input)
   const pendingHeredocs = []
+  // Up to this index, `<<` is not a redirection: inside a comment, `(( ))` or `${ }` the shell reads
+  // it as text or a shift. Reading it as a heredoc would skip the lines after it, which the shell runs.
+  let noHeredocUntil = -1
 
   const endWord = () => {
     if (word) seg.words.push(word)
@@ -85,6 +91,16 @@ export function lex(input) {
 
   while (i < s.length) {
     const c = s[i]
+    // A comment runs to the end of the line. Its words are still lexed (a shell without comments
+    // would run them), but a heredoc it seems to start is not one.
+    if (c === '#' && !word) noHeredocUntil = Math.max(noHeredocUntil, s.indexOf('\n', i) < 0 ? s.length : s.indexOf('\n', i))
+    // An arithmetic command, `(( ))`: a `<<` inside is a shift.
+    if (c === '(' && s[i + 1] === '(' && !word) {
+      const close = matchParen(s, i)
+      if (s[close - 1] === ')' && matchParen(s, i + 1) === close - 1) noHeredocUntil = Math.max(noHeredocUntil, close)
+    }
+    // A parameter expansion, `${ }`: a `<<` inside is text. Its command substitutions are lexed as usual.
+    if (c === '$' && s[i + 1] === '{') noHeredocUntil = Math.max(noHeredocUntil, matchBrace(s, i + 1))
     if (c === '\\' && s[i + 1] === '\n') { i += 2; continue }
     if (c === '\\' && i + 1 < s.length) { add(s[i + 1]); i += 2; continue }
     if (c === "'") {
@@ -141,13 +157,17 @@ export function lex(input) {
       i++
       // Skip heredoc bodies that started on the previous line.
       while (pendingHeredocs.length) {
-        const { delim, strip } = pendingHeredocs.shift()
+        const { delim, strip, quoted } = pendingHeredocs.shift()
+        const start = i
+        let end = s.length
         while (i < s.length) {
           const nl = s.indexOf('\n', i)
           const line = s.slice(i, nl < 0 ? s.length : nl)
+          const lineStart = i
           i = nl < 0 ? s.length : nl + 1
-          if ((strip ? line.replace(/^\t+/, '') : line) === delim) break
+          if ((strip ? line.replace(/^\t+/, '') : line) === delim) { end = lineStart; break }
         }
+        if (quoted) { if (bodies) bodies.push([start, end]) } else segments.push(...heredocCommands(s.slice(start, end)))
       }
       continue
     }
@@ -173,11 +193,15 @@ export function lex(input) {
       if (c === '<' && s[i] === '<') {
         i++
         if (s[i] === '<') { i++; seg.redirs.push({ op: '<<<', target: readWord().text }); continue }
+        if (i - 2 < noHeredocUntil) { add('<<'); i++; continue }
         const strip = s[i] === '-'
         if (strip) i++
+        while (s[i] === ' ' || s[i] === '\t') i++
+        const at = i
         const delim = readWord().text
         seg.redirs.push({ op: '<<', target: delim })
-        pendingHeredocs.push({ delim, strip })
+        // Any quoting of the delimiter makes the body plain text: no expansion, no command.
+        pendingHeredocs.push({ delim, strip, quoted: /['"\\]/.test(s.slice(at, i)) })
         continue
       }
       if (s[i] === '>' || s[i] === '|') { op += s[i]; i++ }
@@ -207,6 +231,62 @@ function substitution(s, i, segments) {
     for (const sub of lex(s.slice(i + 2, close))) segments.push(sub)
   }
   return close
+}
+
+// The commands an unquoted heredoc's body runs: its command substitutions and backquotes, wherever
+// they are. Quotes there are plain characters, so they hide nothing; a backslash escapes the next one.
+function heredocCommands(t) {
+  const out = []
+  for (let j = 0; j < t.length; j++) {
+    if (t[j] === '\\') { j++; continue }
+    if (t[j] === '$' && t[j + 1] === '(') { j = substitution(t, j, out); continue }
+    if (t[j] === '`') {
+      const end = t.indexOf('`', j + 1)
+      if (end < 0) throw new Error('unterminated backquote in a heredoc')
+      out.push(...lex(t.slice(j + 1, end)))
+      j = end
+    }
+  }
+  return out
+}
+
+// Finds the brace that closes the `{` of a `${` at `open`, skipping quotes, escapes and command
+// substitutions the way matchParen does.
+function matchBrace(s, open) {
+  let depth = 0
+  let j = open
+  while (j < s.length) {
+    const c = s[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === "'") {
+      const end = s.indexOf("'", j + 1)
+      if (end < 0) throw new Error('unterminated quote')
+      j = end + 1
+      continue
+    }
+    if (c === '"') {
+      j++
+      while (j < s.length && s[j] !== '"') {
+        if (s[j] === '\\') { j += 2; continue }
+        if (s[j] === '$' && s[j + 1] === '(') { j = matchParen(s, j + 1) + 1; continue }
+        j++
+      }
+      if (s[j] !== '"') throw new Error('unterminated quote')
+      j++
+      continue
+    }
+    if (c === '`') {
+      const end = s.indexOf('`', j + 1)
+      if (end < 0) throw new Error('unterminated backquote')
+      j = end + 1
+      continue
+    }
+    if (c === '$' && s[j + 1] === '(') { j = matchParen(s, j + 1) + 1; continue }
+    if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) return j }
+    j++
+  }
+  throw new Error('unterminated parameter expansion')
 }
 
 // The commands an arithmetic expression runs: its command substitutions and backquotes. Quotes are
@@ -323,15 +403,16 @@ export function expandLiterals(command) {
   }
   if (!assigned.length) return s
   // Anything that may assign a variable the guard cannot see turns this off.
+  const bodies = []
   try {
-    for (const seg of lex(s)) {
+    for (const seg of lex(s, bodies)) {
       const cmd = resolve(seg.words)
       if (cmd && ASSIGNS.has(cmd.prog) && (cmd.prog !== 'printf' || cmd.args.some(a => /^-v/.test(a.text)))) return s
     }
   } catch { return s }
   // Every other use of the name is $NAME or ${NAME} after its assignment, so a second assignment,
   // a function or alias that sets it, or ${NAME::=x} (zsh) turns it off.
-  const usable = assigned.filter(a => onlyReadAfter(s, a))
+  const usable = assigned.filter(a => onlyReadAfter(s, a, bodies))
   if (!usable.length) return s
   const start = Math.min(...usable.map(a => a.end))
   return s.slice(0, start) + substitute(s.slice(start), new Map(usable.map(a => [a.name, a.value])))
@@ -363,12 +444,15 @@ function plainValue(raw, known) {
 
 // True when NAME appears in the command only at its assignment and as $NAME or ${NAME} elsewhere: any
 // other form may assign it. A use before the assignment is not substituted, so it does not matter.
-function onlyReadAfter(s, a) {
+// The body of a quoted heredoc is text the shell neither runs nor expands (`const S = 1` in a script
+// written to a file), as the lexer found it.
+function onlyReadAfter(s, a, bodies = []) {
   const re = new RegExp(`(?<![A-Za-z0-9_])${a.name}(?![A-Za-z0-9_])`, 'g')
   let m
   while ((m = re.exec(s))) {
     const i = m.index
     if (i >= a.at && i < a.end) continue // the assignment's own statement
+    if (bodies.some(([from, to]) => i >= from && i < to)) continue
     const plain = s[i - 1] === '$' && !/[[:]/.test(s[i + a.name.length] || '')
     const braced = s.slice(i - 2, i) === '${' && s[i + a.name.length] === '}'
     if (!plain && !braced) return false
