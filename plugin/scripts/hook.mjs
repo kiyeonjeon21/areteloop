@@ -14,7 +14,7 @@
 
 import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { git, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn } from './lib.mjs'
+import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
@@ -50,9 +50,13 @@ const asTester = (command, cwd) => decide({ agent_type: 'areteloop:tester', tool
 // Where git cannot answer, nothing is refused: the schema and the workflow still check the format.
 // The guard refuses a commit with an agent attribution line before it is made; this catches one that
 // got through anyway (#76): the newest commit on HEAD must not have one, unless the user allows it.
-export function screenAttribution(cwd) {
+// Only a commit the run made counts: while HEAD is still the run's base (or behind it), the newest
+// commit is the user's, already published perhaps, and no agent may rewrite it (#101). Without a
+// known base, HEAD is checked as before.
+export function screenAttribution(cwd, base) {
   const message = git(['log', '-1', '--format=%B'], cwd, { allowFail: true }) || ''
   if (!AI_TRAILER.test(message)) return null
+  if (typeof base === 'string' && /^[0-9a-f]{7,40}$/.test(base) && commandOk('git', ['merge-base', '--is-ancestor', 'HEAD', base], cwd)) return null
   const root = mainRoot(cwd)
   if (root && loadConfig(root).config.allowCoAuthorTrailer === true) return null
   const sha = (git(['rev-parse', '--short', 'HEAD'], cwd, { allowFail: true }) || 'HEAD').trim()
@@ -121,6 +125,16 @@ export function screenSimplified(out, cwd, target = {}) {
 // The run an output belongs to, when it has writable repositories besides the primary, and the
 // directory the agent worked in: the named repository's root, or cwd for the primary (or without
 // several writable repositories, where nothing changes).
+// The commit the run started from in the repository the agent worked in: the primary's base, or
+// that of the other writable repository its call names.
+function runBase(out, cwd, target) {
+  if (target.repo && !target.repo.primary) return target.repo.baseSha
+  const runId = out.run && out.run.runId
+  const root = mainRoot(cwd)
+  const run = target.run || (root && typeof runId === 'string' && SAFE_ID.test(runId) ? readJSON(join(runDir(root, runId), 'run.json')) : null)
+  return run && run.repo && run.repo.baseSha
+}
+
 export function targetOf(out, cwd) {
   const runId = out.run && out.run.runId
   const root = mainRoot(cwd)
@@ -341,7 +355,7 @@ export function screenOutput(input) {
   const target = targetOf(out, cwd)
   if (target.refuse) return target.refuse
   if ((role === 'areteloop:builder' || role === 'areteloop:simplifier') && (typeof out.headSha === 'string' || typeof out.commitSha === 'string')) {
-    const attribution = screenAttribution(target.dir)
+    const attribution = screenAttribution(target.dir, runBase(out, cwd, target))
     if (attribution) return attribution
   }
   const wrote = (role === 'areteloop:builder' && typeof out.headSha === 'string') || (role === 'areteloop:simplifier' && typeof out.changed === 'boolean')

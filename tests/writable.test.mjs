@@ -212,6 +212,24 @@ test('the attribution exception and the commit message checks apply in the repos
   } finally { t.cleanup() }
 })
 
+test('an attribution line in another writable repository\'s base commit is not the run\'s to remove (#101)', () => {
+  const t = trio()
+  try {
+    // The library's base commit carries the line; the run starts from it.
+    writeFileSync(join(t.lib, 'base.txt'), 'x'); sh(t.lib, 'git', ['add', 'base.txt'])
+    sh(t.lib, 'git', ['commit', '-qm', 'feat: base\n\nCo-Authored-By: Claude <noreply@anthropic.com>'])
+    const libBase = sh(t.lib, 'git', ['rev-parse', 'HEAD'])
+    const args = prepare({ phase: 'all', requirement: 'Use the library' }, t.app)
+    const stamp = { runId: args.runId, phase: 'build', iteration: 1 }
+    const report = over => ({ run: stamp, status: 'done', completedTaskIds: ['T1'], headSha: libBase, commits: [], filesChanged: [], branch: '', worktreePath: '', notes: '', blockers: [], repo: 'lib', ...over })
+    assert.equal(output('builder', report(), t.app), null, 'a task that made no commit in the library')
+    writeFileSync(join(t.lib, 'a.txt'), 'x'); sh(t.lib, 'git', ['add', 'a.txt'])
+    sh(t.lib, 'git', ['commit', '-qm', 'feat: a\n\nCo-Authored-By: Claude <noreply@anthropic.com>'])
+    const head = sh(t.lib, 'git', ['rev-parse', 'HEAD'])
+    assert.match(reason(output('builder', report({ headSha: head, commits: [head], filesChanged: ['a.txt'] }), t.app)), /has an agent attribution line/, 'a commit the run made')
+  } finally { t.cleanup() }
+})
+
 test('a builder\'s report is checked in its own repository, and refused when another writable repository changed', () => {
   const t = trio()
   try {
