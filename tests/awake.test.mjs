@@ -10,7 +10,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { inhibitor, endReason, slept, onPath, SLEEP_GAP_MS, lastActivity } from '../plugin/scripts/awake.mjs'
 import { prepare, statusData, startKeepAwake, stopKeepAwake, activeMs, elapsedMs, finish, stop } from '../plugin/scripts/state.mjs'
-import { validateConfig } from '../plugin/scripts/lib.mjs'
+import { validateConfig, loadConfig } from '../plugin/scripts/lib.mjs'
 import { tempRepo } from './helpers.mjs'
 
 const AWAKE = fileURLToPath(new URL('../plugin/scripts/awake.mjs', import.meta.url))
@@ -179,6 +179,66 @@ test('the start line offers "display" by default, and says the display stays on 
     process.env.PATH = savedPath
     process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
     killAll()
+    r.cleanup()
+  }
+})
+
+test('the start line for "display" says what each platform does, on any host', async () => {
+  const r = tempRepo()
+  const savedPath = process.env.PATH
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  process.env.PATH = PATH
+  process.env.CLAUDE_CONFIG_DIR = CONFIG_DISPLAY
+  try {
+    const lineOn = async name => {
+      Object.defineProperty(process, 'platform', { ...platform, value: name })
+      const a = prepare({ phase: 'plan', requirement: 'x' }, r.dir)
+      const line = startKeepAwake(r.dir, a.runId, { extraArgs: ['60000'] })
+      Object.defineProperty(process, 'platform', platform)
+      const marker = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'awake.json')
+      assert.ok(await waitFor(() => existsSync(marker)))
+      started.add(JSON.parse(readFileSync(marker, 'utf8')).pid)
+      return line
+    }
+    const linux = await lineOn('linux')
+    assert.match(linux, /^While the run works, systemd-inhibit keeps the machine from idle sleep; a closed laptop lid still sleeps it[\s\S]*"keepAwake": false/)
+    assert.match(linux, /"keepAwake": "display" is set, but whether it keeps the screen on here is unverified\./)
+    assert.doesNotMatch(linux, /keeps the display on as well/)
+    const darwin = await lineOn('darwin')
+    assert.match(darwin, /^While the run works, caffeinate keeps the machine from idle sleep[\s\S]*keeps the display on as well \("keepAwake": "display"\)[\s\S]*"keepAwake": false/)
+    assert.doesNotMatch(darwin, /unverified/)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+    process.env.PATH = savedPath
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
+    killAll()
+    r.cleanup()
+  }
+})
+
+test('a later configuration file overrides keepAwake "display", in both directions', () => {
+  const r = tempRepo()
+  const user = mkdtempSync(join(tmpdir(), 'areteloop-config-'))
+  process.env.CLAUDE_CONFIG_DIR = user
+  try {
+    mkdirSync(join(r.dir, '.claude'), { recursive: true })
+    const project = join(r.dir, '.claude', 'areteloop.json')
+    const local = join(r.dir, '.claude', 'areteloop.local.json')
+    const keepAwake = () => { const { config, errors } = loadConfig(r.dir); assert.deepEqual(errors, []); return config.keepAwake }
+    assert.equal(keepAwake(), true)
+    writeFileSync(join(user, 'areteloop.json'), '{"keepAwake": "display"}\n')
+    assert.equal(keepAwake(), 'display')
+    writeFileSync(project, '{"keepAwake": false}\n')
+    assert.equal(keepAwake(), false)
+    writeFileSync(local, '{"keepAwake": "display"}\n')
+    assert.equal(keepAwake(), 'display')
+    writeFileSync(local, '{"keepAwake": true}\n')
+    assert.equal(keepAwake(), true)
+    writeFileSync(local, '{}\n')
+    assert.equal(keepAwake(), false)
+  } finally {
+    process.env.CLAUDE_CONFIG_DIR = CONFIG_ON
+    rmSync(user, { recursive: true, force: true })
     r.cleanup()
   }
 })
