@@ -471,6 +471,12 @@ Each condition above has a counterexample in `tests/hook.test.mjs` where the she
 
 **Rejected.** A way to delete an answer on resume: a new answer that overrides an older one does the same, and the stored answers stay the record of what the user said.
 
+## The guard reads each wrapper's options as that wrapper does
+
+**Choice.** A wrapper that runs a program (`caffeinate`, `stdbuf`, `time`, `timeout`, `nice`, `ionice`, `env`, `exec`, `xargs`) has its own list of options that take a value, from its synopsis, short letters and long names; an attached value (`-oL`, `--output=L`) takes no word. `timeout` always takes its duration, whatever its form. `rlwrap` has too many options to list, so with any of them the command is refused.
+
+**Why.** One list served every wrapper, so `-d`, `-s` and `-u`, values for `xargs`, `timeout` and `env`, hid the program after `caffeinate`'s flags of the same letters: `caffeinate -d git push origin main` passed for every role. The other way round, `stdbuf -o L`, `time -o out` and `timeout 0.5` made a value the program. A judge in run 60 found the first sign: `caffeinate -w $SP` was refused, because the pid in a variable was read as the program.
+
 ## The guard reads heredocs as the shell does
 
 **Choice.** The lexer skips a heredoc's body only where the shell runs nothing in it. An unquoted heredoc's body is still skipped as text, but its command substitutions and backquotes are lexed as commands. A `<<` is not a heredoc after a `#` that starts a word (a comment), inside a paired `(( ))`, or inside `${ }`; the lines after it are then checked as commands. The lexer records where each quoted heredoc's body is, and the literal-variable rule ignores names there.
