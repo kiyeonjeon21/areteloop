@@ -450,6 +450,14 @@ Both refusals were safe but wrong, and every agent that hit one tried other form
 **Rejected.** Treating every variable assigned in the command as known.
 Each condition above has a counterexample in `tests/hook.test.mjs` where the shell would write outside the scratch directory, among them a loop body that never runs, a trap, an alias, zsh's `${S::=x}` and `$S:h`, and a quoted value holding `;`.
 
+## Agents work only where the run started
+
+**Choice.** `prepare` records in `run.json` where each attempt starts: the real path of the session's working directory (`startDir`). The guard refuses every Bash, Edit and Write call of an areteloop agent that starts anywhere else, other than in a parallel lane's worktree, and names the way back: `cd` to that directory in the session that started the run, then `/areteloop:resume`. From inside a clone in the run's scratch directory the run cannot be found (the clone is a repository of its own), so the guard recognizes the scratch directory by its path and refuses there too. The run skills tell the session not to `cd` while a run works. A run without `startDir`, from an older plugin, is checked from its next attempt.
+
+**Why.** Every agent the workflow starts begins in the session's working directory, and a `cd` in the session carries over to every agent started after it (`docs/RESEARCH.md`). In a roadmap the tester's fresh-clone check was refused twice as `git clone` by a read-only role, and each refusal stopped the roadmap (#106): the session's shell was most likely inside an earlier clone, where `git clone -q .` copies that clone. The guard's refusal was right, but from the same place a builder's `git commit` lands in the clone and was allowed, and from a subdirectory every check runs from there.
+
+**Rejected.** Telling the tester to start each check with `cd <repository root> &&`: the guard finds the run from where the command starts, so from a clone it still refuses, and builders cannot `cd` before git commands (Claude Code asks first). Requiring the repository root: a session started in a member of a monorepo is a normal start. Asking for a refused check once more: the shell is still where it was.
+
 ## The guard follows the directory a git command runs in
 
 **Choice.** Before judging a git command that changes something, the guard collects every directory the command may `cd` into and every `git -C`, and requires each to belong to the run's repository. It denies when it cannot tell (a `cd` from a variable, `GIT_DIR` and similar variables, `--git-dir`). Edit and Write by builders and the simplifier must resolve, after symbolic links, inside the repository.

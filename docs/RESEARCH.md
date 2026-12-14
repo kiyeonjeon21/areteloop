@@ -215,6 +215,14 @@ areteloop's differentiators:
 
 - **verified** With builders allowed to run a slow build (#64), the same iOS M1 (Expo, Xcode 27.2, iPhone 17 Pro simulator) passed in 1 iteration instead of 2, in 18 minutes instead of 24, for $4.40 instead of $5.64. The planner labelled the Release build `kind: build` and kept the Maestro flow as a separate `e2e` check; the builder ran the Release build (83 seconds, then 12 seconds incrementally), installed it and checked its screen with a throwaway Maestro flow in the scratch directory, and reported `done` where it had reported `partial`. The judge did not build. Not verified in a real run: the refusal in a parallel worktree lane.
 
+## Learned while fixing a refused fresh-clone check (#106)
+
+Claude Code 2.1.346, interactive, on this repository.
+
+- **verified** A `cd` in the main session carries over to subagents started after it: with the session's shell moved into `docs/`, a subagent started with the Agent tool ran `pwd` twice and printed `docs/` both times.
+- **assumption** The hook's `cwd` for such an agent is the moved directory too. The refusal in #106 happens with the guard only when its `cwd` is not the repository root, and the experiment below found the hook's `cwd` equal to the session's directory. Not observed directly.
+- **unverified** Whether a plugin workflow agent starts in the moved directory too. The earlier experiment below found workflow agents starting in the session's directory, without a `cd` in the session. areteloop refuses an agent that starts anywhere but where its run started either way.
+
 ## Learned while auditing for several repositories
 
 Claude Code 2.1.339, headless (`claude -p --model haiku --permission-mode acceptEdits`), two throwaway repositories `a` (the session's directory) and `b` (its sibling), with a PreToolUse hook that logged its input.

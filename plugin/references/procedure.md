@@ -71,6 +71,8 @@ If it has `keepAwake`, add it as one more line, as given.
 If it has `warnings`, show each one, as given.
 Name a run branch only if the output has `runBranch`; otherwise say that no branch has been created yet. Never infer a branch name.
 
+While the run works, never `cd` in this session, not even into its scratch directory: every agent the workflow starts begins in this session's working directory, and the plugin refuses an agent that starts anywhere but where the run started. Use absolute paths, or `git -C <path>`, to look elsewhere.
+
 ## 5. Finish
 
 When the workflow completes, the plugin has already stored its result.
