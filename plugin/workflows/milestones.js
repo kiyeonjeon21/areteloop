@@ -280,7 +280,7 @@ async function makeRoadmap(previous) {
     `Split the work into at most ${MAX_MILESTONES} milestones, in the order they should be built.`,
     A.specPath ? `The specification is in the file ${A.specPath}${A.specPath.startsWith('/') ? ' (a copy of the user\'s document, kept with the run; open it with the Read tool)' : ' in the repository'}. Read it in full.` : '',
     A.requirement ? section('Requirement (from the user)', A.requirement) : '',
-    A.clarifications ? section('Answers the user gave to earlier questions', A.clarifications) : '',
+    A.answers ? section('Answers the user gave to earlier questions', answersText(A.answers)) : '',
     previous ? section('The roadmap you proposed before', json({ problems: previous.problems, riskiestAssumption: previous.riskiestAssumption, milestones: previous.milestones.map(m => ({ id: m.id, title: m.title, goal: m.goal, userOutcome: m.userOutcome })) })) : '',
     previous && S.passed.size ? section('Already built: keep these milestones first, unchanged, with the same ids', json(previous.milestones.filter(m => S.passed.has(m.id)).map(m => m.id))) : '',
     previous && A.afterCheckpoint ? section('The user looked at the checkpoint\'s output and answered: plan the milestones not built yet from this answer', A.guidance) : '',
@@ -301,7 +301,7 @@ async function shipFinal(m, index, total) {
     mode: MODE,
     phase: 'ship',
     requirement: milestoneRequirement(m),
-    clarifications: A.clarifications || undefined,
+    clarifications: answersFor(m) || undefined,
     limits: childLimits(),
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
@@ -325,7 +325,7 @@ async function runMilestone(m, index, total) {
     mode: MODE,
     phase: 'all',
     requirement: milestoneRequirement(m),
-    clarifications: A.clarifications || undefined,
+    clarifications: answersFor(m) || undefined,
     limits: childLimits(),
     models: A.models || {},
     repo: Object.assign({}, REPO, { headSha: S.head }),
@@ -631,6 +631,23 @@ function halt(reason, detail) {
   return e
 }
 
+// The answers a milestone's agents get: those given before any milestone started, those given for
+// this milestone, and those for milestones not passed. An answer given while
+// resuming a milestone that has passed since is in its code and evidence already (#113).
+function answersFor(m) {
+  return answersText((A.answers || []).filter(a => !a.milestone || a.milestone === m.id || !S.passed.has(a.milestone)))
+}
+
+// The same text as answersText in plugin/scripts/state.mjs (a test compares them).
+function answersText(list) {
+  if (!list.length) return ''
+  if (list.length === 1) return list[0].text
+  return ['Oldest first. Where a later answer differs from an earlier one, follow the later one.', ...list.map((a, i) => {
+    const when = [a.at ? `${a.at.slice(0, 16).replace('T', ' ')} UTC` : 'earlier', a.milestone ? `resuming milestone ${a.milestone}` : ''].filter(Boolean).join(', ')
+    return `${i + 1}. ${when}:\n${String(a.text).replace(/^/gm, '   ')}`
+  })].join('\n')
+}
+
 function section(title, body) {
   return `\n## ${title}\n${body}\n`
 }
@@ -657,6 +674,7 @@ function validateArgs(a) {
   const r = a.repo
   if (!r || typeof r !== 'object' || typeof r.root !== 'string' || typeof r.baseSha !== 'string' || !SHA.test(r.baseSha) || typeof r.clean !== 'boolean') p.push('repo is required')
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
+  if (a.answers !== undefined && (!Array.isArray(a.answers) || !a.answers.every(x => x && typeof x.text === 'string' && (x.at === undefined || typeof x.at === 'string') && (x.milestone === undefined || (typeof x.milestone === 'string' && SAFE_ID.test(x.milestone)))))) p.push('answers must be a list of answers')
   if (a.afterCheckpoint !== undefined && typeof a.afterCheckpoint !== 'boolean') p.push('afterCheckpoint must be true or false')
   if (a.finalMilestone !== undefined && (!a.finalMilestone || typeof a.finalMilestone.id !== 'string' || !SAFE_ID.test(a.finalMilestone.id))) p.push('finalMilestone must name a milestone')
   if (a.until !== undefined && (typeof a.until !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/.test(a.until))) p.push('until must be a milestone id')
