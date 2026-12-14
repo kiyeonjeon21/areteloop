@@ -175,6 +175,7 @@ areteloop keeps what users will notice in the gate:
 - In a roadmap, each milestone states its `userOutcome`, which becomes its definer's starting point.
 - An open-ended request ("improve the site", "make the app better") is explored first: the roadmapper uses the product as a user, lists the problems it found, most harmful first, and proposes milestones for them. The run stops there even with `--auto`. Answer with `/areteloop:resume P1 and P3 only` to rebuild the roadmap from your choice, or `/areteloop:resume` alone to build it as proposed.
 - `/areteloop:status` shows how much of the change is product code and how much is tests, and says so when tests are most of a change that promised something to users. Lockfiles (`package-lock.json`, `Podfile.lock`, `go.sum` and the like) and files `.gitattributes` marks `linguist-generated` are counted apart, with their lines shown as not counted.
+Documentation (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` and `.txt` files, everything under the top-level `docs/` directory, and files `.gitattributes` marks `linguist-documentation`) is shown as its own `docs` segment and left out of the test share.
 
 ## Baseline and time limits for checks
 

@@ -1111,7 +1111,7 @@ test('status splits the change into product code and tests, and warns when tests
     sh(r.dir, 'git', ['add', '.'])
     sh(r.dir, 'git', ['commit', '-qm', 'work'])
     const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
-    assert.deepEqual(split, { product: { added: 10, removed: 0, files: 1 }, tests: { added: 90, removed: 0, files: 2 }, generated: { added: 0, removed: 0, files: 0 } })
+    assert.deepEqual(split, { product: { added: 10, removed: 0, files: 1 }, tests: { added: 90, removed: 0, files: 2 }, docs: { added: 0, removed: 0, files: 0 }, generated: { added: 0, removed: 0, files: 0 } })
     let text = status(a.runId, r.dir)
     assert.match(text, /^Change: product code \+10 -0 in 1 file\(s\), tests \+90 -0 in 2 file\(s\) \(90% of added lines are tests\)$/m)
     assert.doesNotMatch(text, /Most of this change is tests/, 'no warning without a promise to users')
@@ -1144,6 +1144,109 @@ test('lockfiles and files marked generated are left out of the change split, and
     assert.deepEqual(split.product, { added: 22, removed: 0, files: 2 }, 'src/app.ts and .gitattributes')
     assert.equal(split.tests.added, 20)
     assert.match(status(a.runId, r.dir), /^Change: product code \+22 -0 in 2 file\(s\), tests \+20 -0 in 1 file\(s\) \(48% of added lines are tests\); 3 lockfile or generated file\(s\), \+5400 -0, not counted$/m)
+  } finally { r.cleanup() }
+})
+
+test('benchmark results recorded under docs/ are counted as docs, apart from product code and the test share', () => {
+  // Issue #107: JSON results under docs/ made a change read as mostly product code.
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'speed up the parser' }, r.dir)
+    mkdirSync(join(r.dir, 'src'))
+    mkdirSync(join(r.dir, 'tests'))
+    mkdirSync(join(r.dir, 'docs', 'bench'), { recursive: true })
+    writeFileSync(join(r.dir, 'src', 'parser.js'), 'x\n'.repeat(30))
+    writeFileSync(join(r.dir, 'tests', 'parser.test.js'), 'y\n'.repeat(30))
+    for (let i = 0; i < 12; i++) writeFileSync(join(r.dir, 'docs', 'bench', `run-${i}.json`), 'r\n'.repeat(100))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'bench'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split.product, { added: 30, removed: 0, files: 1 })
+    assert.deepEqual(split.docs, { added: 1200, removed: 0, files: 12 })
+    assert.match(status(a.runId, r.dir), /^Change: product code \+30 -0 in 1 file\(s\), tests \+30 -0 in 1 file\(s\) \(50% of added lines are tests\), docs \+1200 -0 in 12 file\(s\)$/m)
+  } finally { r.cleanup() }
+})
+
+test('documentation files are counted as docs by extension anywhere in the tree', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    mkdirSync(join(r.dir, 'pkg', 'core'), { recursive: true })
+    writeFileSync(join(r.dir, 'pkg', 'core', 'README.md'), 'm\n'.repeat(7))
+    writeFileSync(join(r.dir, 'NOTES.txt'), 't\n'.repeat(3))
+    writeFileSync(join(r.dir, 'guide.rst'), 'g\n'.repeat(2))
+    writeFileSync(join(r.dir, 'pkg', 'core', 'index.js'), 'x\n'.repeat(5))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'docs'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split.docs, { added: 12, removed: 0, files: 3 })
+    assert.deepEqual(split.product, { added: 5, removed: 0, files: 1 })
+  } finally { r.cleanup() }
+})
+
+test('only the top-level docs/ directory counts every file as docs', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    mkdirSync(join(r.dir, 'docs'))
+    mkdirSync(join(r.dir, 'sub', 'docs'), { recursive: true })
+    writeFileSync(join(r.dir, 'docs', 'results.json'), 'r\n'.repeat(40))
+    writeFileSync(join(r.dir, 'docs', 'build.log'), 'l\n'.repeat(10))
+    writeFileSync(join(r.dir, 'sub', 'docs', 'x.json'), 'x\n'.repeat(4))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'docs'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split.docs, { added: 50, removed: 0, files: 2 })
+    assert.deepEqual(split.product, { added: 4, removed: 0, files: 1 }, 'sub/docs/x.json is product code')
+  } finally { r.cleanup() }
+})
+
+test('files .gitattributes marks linguist-documentation are counted as docs', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    mkdirSync(join(r.dir, 'manual'))
+    writeFileSync(join(r.dir, 'manual', 'page.html'), 'h\n'.repeat(20))
+    writeFileSync(join(r.dir, 'manual', 'keep.html'), 'k\n'.repeat(6))
+    writeFileSync(join(r.dir, 'app.js'), 'x\n'.repeat(9))
+    writeFileSync(join(r.dir, '.gitattributes'), 'manual/*.html linguist-documentation\nmanual/keep.html -linguist-documentation\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'manual'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split.docs, { added: 20, removed: 0, files: 1 })
+    assert.deepEqual(split.product, { added: 17, removed: 0, files: 3 }, 'app.js, manual/keep.html and .gitattributes')
+  } finally { r.cleanup() }
+})
+
+test('generated files and tests take precedence over docs', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    mkdirSync(join(r.dir, 'docs'))
+    writeFileSync(join(r.dir, 'docs', 'a.test.js'), 't\n'.repeat(8))
+    writeFileSync(join(r.dir, 'API.md'), 'g\n'.repeat(300))
+    writeFileSync(join(r.dir, 'docs', 'intro.md'), 'd\n'.repeat(4))
+    writeFileSync(join(r.dir, '.gitattributes'), 'API.md linguist-generated\n')
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'mixed'])
+    const split = diffSplit(r.dir, a.repo.baseSha, 'HEAD')
+    assert.deepEqual(split.tests, { added: 8, removed: 0, files: 1 }, 'docs/a.test.js is a test')
+    assert.deepEqual(split.generated, { added: 300, removed: 0, files: 1 }, 'a generated .md is generated')
+    assert.deepEqual(split.docs, { added: 4, removed: 0, files: 1 })
+  } finally { r.cleanup() }
+})
+
+test('without documentation the Change line has no docs segment', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    writeFileSync(join(r.dir, 'app.js'), 'x\n'.repeat(3))
+    writeFileSync(join(r.dir, 'app.test.js'), 'y\n'.repeat(1))
+    sh(r.dir, 'git', ['add', '.'])
+    sh(r.dir, 'git', ['commit', '-qm', 'code'])
+    const text = status(a.runId, r.dir)
+    assert.match(text, /^Change: product code \+3 -0 in 1 file\(s\), tests \+1 -0 in 1 file\(s\) \(25% of added lines are tests\)$/m)
+    assert.doesNotMatch(text, /docs \+/)
   } finally { r.cleanup() }
 })
 

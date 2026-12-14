@@ -1740,14 +1740,25 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|e2e)\/|\.(test|spec)\.[A-Za-z0
 // package-lock.json made a change read as "+15758 product code, 2% tests" (issue #56).
 const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock|pubspec\.lock|flake\.lock|gradle\.lockfile|packages\.lock\.json)$/
 
+// Documentation and recorded evidence (benchmark JSON, logs under docs/) are neither product code
+// nor tests: a run that recorded its benchmark results under docs/ read as mostly product code
+// (issue #107). They are counted apart and left out of the test share.
+const DOC_EXT = /\.(md|mdx|markdown|rst|adoc|txt)$/i
+const DOC_DIR = /^docs\//
+
 export function diffSplit(root, base, head) {
   const out = git(['diff', '--numstat', `${base}...${head}`], root, { allowFail: true })
   if (out === null) return null
-  const split = { product: { added: 0, removed: 0, files: 0 }, tests: { added: 0, removed: 0, files: 0 }, generated: { added: 0, removed: 0, files: 0 } }
+  const split = { product: { added: 0, removed: 0, files: 0 }, tests: { added: 0, removed: 0, files: 0 }, docs: { added: 0, removed: 0, files: 0 }, generated: { added: 0, removed: 0, files: 0 } }
   const rows = out.split('\n').filter(Boolean).map(line => line.split('\t')).filter(([a, , path]) => a !== '-' && path)
-  const generated = generatedPaths(root, rows.map(r => r[2]))
+  const paths = rows.map(r => r[2])
+  const generated = generatedPaths(root, paths)
+  const documentation = documentationPaths(root, paths)
   for (const [a, d, path] of rows) {
-    const side = LOCKFILE.test(path) || generated.has(path) ? split.generated : TEST_PATH.test(path) ? split.tests : split.product
+    const side = LOCKFILE.test(path) || generated.has(path) ? split.generated
+      : TEST_PATH.test(path) ? split.tests
+        : DOC_EXT.test(path) || DOC_DIR.test(path) || documentation.has(path) ? split.docs
+          : split.product
     side.added += Number(a)
     side.removed += Number(d)
     side.files++
@@ -1755,15 +1766,36 @@ export function diffSplit(root, base, head) {
   return split
 }
 
+// The value of each attribute git check-attr reports for the paths, as [path, attribute, value].
+function checkAttr(root, attrs, paths) {
+  if (!paths.length) return []
+  const out = git(['check-attr', ...attrs, '--', ...paths.slice(0, 2000)], root, { allowFail: true }) || ''
+  const rows = []
+  for (const line of out.split('\n')) {
+    const m = /^(.*): ([^:]+): (\S+)$/.exec(line)
+    if (m && attrs.includes(m[2])) rows.push([m[1], m[2], m[3]])
+  }
+  return rows
+}
+
+function attrSet(value) {
+  return value !== 'unspecified' && value !== 'unset' && value !== 'false'
+}
+
 // Paths the repository marks as generated in .gitattributes (linguist-generated, or -diff).
 function generatedPaths(root, paths) {
   const found = new Set()
-  if (!paths.length) return found
-  const out = git(['check-attr', 'linguist-generated', 'diff', '--', ...paths.slice(0, 2000)], root, { allowFail: true }) || ''
-  for (const line of out.split('\n')) {
-    const m = /^(.*): (linguist-generated|diff): (\S+)$/.exec(line)
-    if (!m) continue
-    if ((m[2] === 'linguist-generated' && m[3] !== 'unspecified' && m[3] !== 'unset' && m[3] !== 'false') || (m[2] === 'diff' && m[3] === 'unset')) found.add(m[1])
+  for (const [path, attr, value] of checkAttr(root, ['linguist-generated', 'diff'], paths)) {
+    if ((attr === 'linguist-generated' && attrSet(value)) || (attr === 'diff' && value === 'unset')) found.add(path)
+  }
+  return found
+}
+
+// Paths the repository marks as documentation in .gitattributes (linguist-documentation).
+function documentationPaths(root, paths) {
+  const found = new Set()
+  for (const [path, , value] of checkAttr(root, ['linguist-documentation'], paths)) {
+    if (attrSet(value)) found.add(path)
   }
   return found
 }
@@ -1878,7 +1910,8 @@ export function status(runId, cwd, { asJson = false } = {}) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))
     const left = c.generated && c.generated.files ? `; ${c.generated.files} lockfile or generated file(s), +${c.generated.added} -${c.generated.removed}, not counted` : ''
-    lines.push(`Change: product code +${c.product.added} -${c.product.removed} in ${c.product.files} file(s), tests +${c.tests.added} -${c.tests.removed} in ${c.tests.files} file(s) (${share}% of added lines are tests)${left}`)
+    const docs = c.docs && c.docs.files ? `, docs +${c.docs.added} -${c.docs.removed} in ${c.docs.files} file(s)` : ''
+    lines.push(`Change: product code +${c.product.added} -${c.product.removed} in ${c.product.files} file(s), tests +${c.tests.added} -${c.tests.removed} in ${c.tests.files} file(s) (${share}% of added lines are tests)${docs}${left}`)
     if (d.promisesUsers && share > 70 && c.tests.added + c.product.added >= 50) {
       lines.push('Most of this change is tests, although the specification promised changes users will notice. Check those changes in the judge\'s verdict before you merge.')
     }
