@@ -1523,3 +1523,28 @@ test('the report a recorder copies ends with its nested values, the summary last
   assert.equal(rm.result.terminationReason, 'quality_gate_passed', rm.result.detail)
   assert.equal(Object.keys(constant).at(-1), 'summary')
 })
+
+test('a check the machine kept from running stops the run, at baseline or in the Test phase, and no builder is sent after it (#111)', async () => {
+  const ui = { name: 'ui', command: 'xcodebuild test -scheme AppUITests', kind: 'test', required: true }
+  const unit = { name: 'unit', command: 'npm test', kind: 'test', required: true }
+  const locked = { ...unrunnableCheck('ui', 'environment', ui.command), outputExcerpt: '"CGSSessionScreenIsLocked" = Yes; Running Background' }
+  // At baseline: nothing is built.
+  const base = await runLoop(baseArgs(), happy({ planner: plan({ checks: [unit, ui] }), tester: testOut([check('unit'), locked]), builder: never('builder') }))
+  assert.equal(base.result.status, 'stopped')
+  assert.equal(base.result.terminationReason, 'check_environment')
+  assert.match(base.result.detail, /because of the machine, not the code:\n- ui: `xcodebuild test -scheme AppUITests` \(environment\): "CGSSessionScreenIsLocked"/)
+  assert.match(base.result.nextSteps.join(' '), /"keepAwake": "display"/)
+  // In the Test phase: the builder built the tasks, but is never sent to fix the locked check.
+  let n = 0
+  const later = await runLoop(baseArgs(), happy({
+    planner: plan({ checks: [unit, ui] }),
+    tester: () => (++n === 1 ? testOut([check('unit'), check('ui')]) : testOut([check('unit'), locked])),
+    shipper: never('shipper'),
+  }))
+  assert.equal(later.result.terminationReason, 'check_environment')
+  assert.ok(!later.calls.some(c => c.role === 'builder' && /Make check/.test(c.prompt)))
+  assert.ok(!later.roles.includes('judge'))
+  // An optional check the machine kept from running does not stop the run.
+  const optional = await runLoop(baseArgs(), happy({ planner: plan({ checks: [unit, { ...ui, required: false }] }), tester: testOut([check('unit'), { ...locked, required: false }]) }))
+  assert.equal(optional.result.status, 'ready')
+})

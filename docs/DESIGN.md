@@ -198,6 +198,7 @@ The guard's decision is deterministic, so checking it in the hook costs nothing 
 Resume answers used to be stored without reaching a stored plan; now they revise its checks, so "fix the check, then resume" works.
 In an Expo roadmap, zsh rejected an unquoted `--include=*.ts`; the tester called it a failing check, and a builder that could not fix it ended the milestone with `build_failed` ([#55](https://github.com/kiyeonjeon21/areteloop/issues/55)).
 So the planner is told the user's shell, a shell rejection is its own kind that goes to the planner, and the hook sends back a test report whose output shows the shell's rejection message under a failing check.
+In an unattended macOS roadmap the display slept and the session locked, and every UI test then failed at launch; the failures went to builders, although no code change could fix them ([#111](https://github.com/kiyeonjeon21/areteloop/issues/111)). A check the machine kept from running is its own kind, `environment`, and stops the run with `check_environment`, at baseline or in the Test phase, so the user fixes the machine and resumes. The tester tells a locked screen from `ioreg`; the plugin cannot check that claim, but it only stops the run, so it can never let a change through.
 
 **Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
 
