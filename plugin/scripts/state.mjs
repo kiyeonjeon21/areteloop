@@ -694,6 +694,7 @@ function attach(run, phase, input, facts, config) {
   // The mode this attempt will run in, known before anything changes in the repository.
   refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? config.mode : run.mode))
   if (['build', 'simplify', 'ship'].includes(phase) && !facts.clean) throw dirty(facts)
+  const shipRoadmap = phase === 'ship' && run.kind === 'roadmap' ? roadmapShip(run, root) : null
   const notes = []
   if (phase === 'build' && !run.repo.runBranch) startBranches(run, facts)
   else if (run.repo.runBranch) notes.push(...switchParticipants(run), ...revalidate(run, root))
@@ -702,9 +703,10 @@ function attach(run, phase, input, facts, config) {
   Object.assign(run.limits, config.limits)
   Object.assign(run.models, config.models)
   closeOpenAttempt(root, run, 'interrupted')
+  const before = { status: run.status, terminationReason: run.terminationReason }
   run.status = 'running'
   delete run.terminationReason
-  run.history.push({ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION })
+  run.history.push({ phase, startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION, before })
   writeJSON(join(runDir(root, run.runId), 'run.json'), run)
   setCurrent(root, run.runId)
   const extra = {}
@@ -713,7 +715,29 @@ function attach(run, phase, input, facts, config) {
   if (spec) extra.spec = spec
   if (plan) extra.plan = plan
   if (phase === 'build') extra.completedTaskIds = completedTasks(run)
+  if (shipRoadmap) Object.assign(extra, shipRoadmap)
   return withNotes(workflowArgs(run, phase, inspect(root), extra), notes)
+}
+
+// Shipping a roadmap (#105) is shipping its last milestone once every milestone has passed: the
+// roadmap workflow verifies it again at HEAD (test, review, judge) and ships, as a resume after the
+// last milestone's checkpoint does (#71). The run's requirement is empty when it started from a
+// specification file, so the roadmap itself is what the workflow needs. Refused before anything
+// changes when a milestone has not passed, or a pull request was already opened.
+function roadmapShip(run, root) {
+  const evs = events(root, run.runId)
+  const opened = evs.find(e => e.role === 'shipper' && e.output && e.output.status === 'shipped')
+  if (opened) throw new UserError(`Run ${run.runId} already opened a pull request${opened.output.prUrl ? ` (${opened.output.prUrl})` : ''}; there is nothing more to ship.`)
+  const extra = roadmapResume(run, evs)
+  const milestones = extra.roadmap ? extra.roadmap.milestones : []
+  const passed = new Set((extra.passedMilestones || []).map(m => m.id))
+  const left = milestones.filter(m => !passed.has(m.id)).map(m => m.id)
+  if (!milestones.length || left.length) {
+    throw new UserError(`Run ${run.runId} is a roadmap ${milestones.length ? `whose milestones ${left.join(', ')} have not passed` : 'with no milestones yet'}. Run /areteloop:resume to build them; the last one ships when it passes.`)
+  }
+  // A local-mode run already ran the last milestone's ship step, which opened no pull request.
+  extra.finalMilestone = finalMilestoneOf(milestones[milestones.length - 1], evs, workKept(run))
+  return extra
 }
 
 // What the user should know before the run continues, shown with prepare's warnings.
@@ -762,11 +786,12 @@ function resumeRun(input, facts, config) {
   if (input.until !== undefined && run.kind !== 'roadmap') throw new UserError('--until works only when resuming a roadmap.')
   closeOpenAttempt(root, run, 'interrupted')
   const stoppedFor = run.terminationReason
+  const before = { status: run.status, terminationReason: run.terminationReason }
   run.status = 'running'
   delete run.terminationReason
   // A request to stop after a milestone belongs to the attempt it was made in.
   delete run.stopAfterMilestone
-  run.history.push({ phase: 'resume', startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION })
+  run.history.push({ phase: 'resume', startedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION, before })
   writeJSON(join(runDir(root, id), 'run.json'), run)
   setCurrent(root, id)
 
@@ -858,12 +883,7 @@ function roadmapResume(run, evs) {
   if (!next && roadmap.milestones.length) {
     const lastM = roadmap.milestones[roadmap.milestones.length - 1]
     const shipped = evs.some(e => e.role === 'shipper' && e.milestone === lastM.id)
-    if (!shipped) {
-      const mx = loopResume(evs.filter(e => e.milestone === lastM.id), kept)
-      const f = { id: lastM.id }
-      for (const k of ['spec', 'plan', 'baseline']) if (mx[k] !== undefined) f[k] = mx[k]
-      extra.finalMilestone = f
-    }
+    if (!shipped) extra.finalMilestone = finalMilestoneOf(lastM, evs, kept)
   }
   if (next) {
     const mx = loopResume(evs.filter(e => e.milestone === next.id), kept)
@@ -874,6 +894,14 @@ function roadmapResume(run, evs) {
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
   }
   return extra
+}
+
+// The last milestone's specification, plan and baseline, for verifying it again before ship.
+function finalMilestoneOf(m, evs, kept) {
+  const mx = loopResume(evs.filter(e => e.milestone === m.id), kept)
+  const f = { id: m.id }
+  for (const k of ['spec', 'plan', 'baseline']) if (mx[k] !== undefined) f[k] = mx[k]
+  return f
 }
 
 function untilArg(input) {
@@ -1331,6 +1359,13 @@ export function finalizeRun(root, runId, result) {
   writeJSON(join(dir, 'result.json'), clean)
   run.status = kept.status === 'done' ? 'idle' : kept.status
   run.terminationReason = kept.terminationReason
+  // A workflow that refused its arguments dispatched nothing, so the run is as it was before the
+  // attempt: a finished run stays finished (#105). The attempt itself stays in the history.
+  if (kept.terminationReason === 'invalid_args' && last.before && typeof last.before.status === 'string') {
+    run.status = last.before.status
+    if (last.before.terminationReason) run.terminationReason = last.before.terminationReason
+    else delete run.terminationReason
+  }
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
   cleanupWorktrees(root, runId)
