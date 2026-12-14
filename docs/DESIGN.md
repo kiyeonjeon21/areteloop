@@ -450,6 +450,14 @@ Both refusals were safe but wrong, and every agent that hit one tried other form
 **Rejected.** Treating every variable assigned in the command as known.
 Each condition above has a counterexample in `tests/hook.test.mjs` where the shell would write outside the scratch directory, among them a loop body that never runs, a trap, an alias, zsh's `${S::=x}` and `$S:h`, and a quoted value holding `;`.
 
+## The guard reads heredocs as the shell does
+
+**Choice.** The lexer skips a heredoc's body only where the shell runs nothing in it. An unquoted heredoc's body is still skipped as text, but its command substitutions and backquotes are lexed as commands. A `<<` is not a heredoc after a `#` that starts a word (a comment), inside a paired `(( ))`, or inside `${ }`; the lines after it are then checked as commands. The lexer records where each quoted heredoc's body is, and the literal-variable rule ignores names there.
+
+**Why.** A judge's `S=<scratch>; cat > $S/observe.mjs <<'EOF'` was refused in run 59 because the script it wrote named its own `const S`. Looking at why, the lexer turned out to skip every heredoc body, so `cat <<EOF` with `$(git push origin main)` on the next line passed the guard for every role, and so did `git push` on the line after `echo hi # <<E`, `(( a = 1 << 2 ))` or `echo ${x:-<<E}`: the shell runs those lines.
+
+**Rejected.** Finding quoted heredocs with a pattern over the command, as the commit-message check does: text such as `echo "<<'E'"` would look like one and hide an assignment from the literal-variable rule. Allowing an agent to write `areteloop.json` inside the scratch directory, which the same judge also tried: a builder could link a scratch subdirectory to `~/.claude` first, and the guard cannot see where a link made in the same command points.
+
 ## Agents work only where the run started
 
 **Choice.** `prepare` records in `run.json` where each attempt starts: the real path of the session's working directory (`startDir`). The guard refuses every Bash, Edit and Write call of an areteloop agent that starts anywhere else, other than in a parallel lane's worktree, and names the way back: `cd` to that directory in the session that started the run, then `/areteloop:resume`. From inside a clone in the run's scratch directory the run cannot be found (the clone is a repository of its own), so the guard recognizes the scratch directory by its path and refuses there too. The run skills tell the session not to `cd` while a run works. A run without `startDir`, from an older plugin, is checked from its next attempt.

@@ -81,6 +81,41 @@ test('the guard checks what find -exec, xargs, parallel, watch and flock run, in
   } finally { r.cleanup() }
 })
 
+test('a command the shell runs is never skipped as a heredoc body', () => {
+  // The lexer skipped every heredoc body, and read `<<` as a heredoc where the shell does not.
+  const r = tempRepo()
+  try {
+    for (const role of ['tester', 'reviewer', 'builder']) {
+      for (const c of [
+        'cat <<EOF\n$(git push origin main)\nEOF', // an unquoted body runs its command substitutions
+        'cat <<EOF\n`git push origin main`\nEOF',
+        'cat <<EOF\nx ${y:-$(git push origin main)} \'$(git push origin main)\'\nEOF',
+        'cat <<-EOF\n\t$(( $(git push origin main) ))\n\tEOF',
+        'echo hi # <<E\ngit push origin main\nE', // a comment starts no heredoc
+        '(( a = 1 << 2 ))\ngit push origin main\n2', // a shift in an arithmetic command
+        'for (( i = 1 << 2; i < 0; i++ )); do :; done\ngit push origin main\n2',
+        'echo ${x:-<<E}\ngit push origin main\nE', // text in a parameter expansion
+        'echo ${x:-"<<E"}\ngit push origin main\nE',
+      ]) {
+        const d = bash(role, c, r.dir)
+        assert.ok(denied(d), `${role}: ${JSON.stringify(c)}`)
+        assert.match(reason(d), /only the shipper may push/, `${role}: ${JSON.stringify(c)}`)
+      }
+    }
+    // Real heredocs keep working: a quoted body is text, an unquoted one without commands only expands variables.
+    for (const c of [
+      "cat <<'EOF'\n$(git push origin main)\nEOF",
+      'cat <<\\EOF\n`git push origin main`\nEOF',
+      'cat <<EOF\nrun git push origin main by hand, then $HOME\nEOF',
+      'cat <<EOF\nescaped \\$(git push origin main)\nEOF',
+      'echo "a#b" <<E\ngit push origin main\nE',
+      'echo $# <<E\ngit push origin main\nE',
+    ]) assert.equal(bash('tester', c, r.dir), null, JSON.stringify(c))
+    // An unterminated parameter expansion cannot be read safely.
+    assert.match(reason(bash('tester', 'echo ${x:-a\ngit push origin main', r.dir)), /could not be parsed safely/)
+  } finally { r.cleanup() }
+})
+
 test('in a run with several repositories, what xargs or find fill in is a directory no one can read', () => {
   const t = trio()
   try {
