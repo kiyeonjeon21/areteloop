@@ -12,7 +12,7 @@ export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
 export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper', 'scoper']
 export const PATHS = ['auto', 'light', 'full']
 export const MODES = ['plan', 'local', 'pr']
-export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
+export const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000], maxWorkTokens: [1000, 1000000000000], maxTotalTokens: [1000, 1000000000000] }
 // Paths areteloop itself creates in the working tree; they never count as user changes.
 // areteloop's own directories inside a project: agent worktrees, and each run's scratch directory.
 // Both are listed in .git/info/exclude, so they never show up as changes.

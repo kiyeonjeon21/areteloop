@@ -204,7 +204,7 @@ In an unattended macOS roadmap the display slept and the session locked, and eve
 
 ## Budgets are checked at boundaries, and time comes from the hook
 
-**Choice.** `--max-minutes` and `--max-tokens` limit a whole run, across attempts.
+**Choice.** `--max-minutes` and the token limits (`--max-tokens`, `--max-work-tokens`, `--max-total-tokens`) limit a whole run, across attempts.
 Both are checked before each milestone and between iterations.
 With a limit, every agent's stamp carries `withinBudget`, which the hook accepts only when it is true: working time from the run's recorded attempts, and output tokens measured from the agents' transcripts.
 The workflow reads the latest answer.
@@ -218,6 +218,22 @@ The workflow cannot read a clock, and asking an agent for the time would be a cl
 
 **Rejected.** One workflow call per milestone, so the session could post progress in between: the order of milestones would move from code into the prompt, and each call could ask for permission again.
 A total-agent cap instead of tokens: the runtime reports output tokens directly, which is closer to what users pay for.
+
+## Token limits name what they count, and an overrun is reported
+
+**Choice.** Three token limits: output (`--max-tokens`), work (uncached input, cache writes and output) and total (work and cache reads).
+Each is named with its unit when the run starts, in status, and in the stop.
+An overrun is reported with the limit, what was used, how far over, and the role whose call took the run past it, whatever the gate decided.
+Resume refuses a run already at a limit until the limit is raised.
+The standalone runner checks the limits before every agent call, retries included, not only at boundaries: it starts no call past a limit, and the call in flight when the limit was crossed finishes.
+
+**Why.** In a Codex run with `--max-tokens 2m`, the output limit was never reached while the run used dozens of times as many input and cache tokens, and the report called it a token limit without saying which tokens ([#103](https://github.com/kiyeonjeon21/areteloop/issues/103)).
+Input that the tool processes afresh is what grows with a large repository and many turns, so it needs a limit of its own; cache reads are cheaper but still count against some plans, so a total limit is there too.
+A resume with an unchanged limit would start another agent past it, which only adds to the overrun.
+The runner sees every call, so it can stop before one; the plugin can only stop at a boundary, through the `withinBudget` stamp.
+A retry in the runner is a new call that does the whole job again, so it is refused too, even the one that would only report `withinBudget` false: its answer is lost, and resume repeats that step, which costs no more than the retry would have.
+
+**Rejected.** Counting cache reads in the work limit: a long session rereads its whole context every turn from the cache, which would make the work limit grow with the number of turns rather than with the work.
 
 ## What users notice is part of the gate
 

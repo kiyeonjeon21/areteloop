@@ -18,7 +18,7 @@ import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, rea
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants } from './state.mjs'
+import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants, budgetState } from './state.mjs'
 
 export { decide }
 
@@ -284,31 +284,6 @@ export function screenTestedHeads(out, run) {
     }
   }
   return bad.length ? deny(`the test report does not match the repositories:\n${bad.join('\n')}\nCorrect it and submit again.`) : null
-}
-
-// The workflow cannot read a clock or a file. With a time or token limit, every areteloop agent
-// reports withinBudget in its stamp, and only the true answer is accepted: working time from
-// run.json over all attempts, and output tokens from the usage measured from the agents'
-// transcripts (usage.jsonl). If usage is not being measured, the token limit cannot be kept, and
-// the answer is false rather than letting the run go on unchecked.
-const UNMEASURED_AFTER = 5
-
-export function budgetState(root, runId, run) {
-  const limits = run.limits || {}
-  const over = []
-  const used = []
-  if (limits.maxMinutes) {
-    const minutes = Math.floor(elapsedMs(run, Date.now(), sleeps(root, runId)) / 60000)
-    ;(minutes >= limits.maxMinutes ? over : used).push(`${minutes} of ${limits.maxMinutes} minutes used`)
-  }
-  if (limits.maxTokens) {
-    const use = usage(root, runId)
-    const output = sumUsage(use).output
-    if (output >= limits.maxTokens) over.push(`${output} of ${limits.maxTokens} output tokens used`)
-    else if (!use.length && events(root, runId).length >= UNMEASURED_AFTER) over.push(`no agent's token use could be measured, so the limit of ${limits.maxTokens} output tokens cannot be kept`)
-    else used.push(`${output} of ${limits.maxTokens} output tokens used`)
-  }
-  return { within: over.length === 0, why: (over.length ? over : used).join('; ') }
 }
 
 export function screenBudget(out, cwd) {

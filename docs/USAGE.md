@@ -73,6 +73,8 @@ Auto-update is off by default for third-party marketplaces; enable it in the `/p
 | `--until ID` | none | Roadmap and roadmap resume only: stop after milestone `ID` passes its gate. Applies to this attempt; `/areteloop:resume` builds the rest. |
 | `--max-minutes N` | none | Stop when the run has worked this many minutes, counted over all its attempts (1-2880). |
 | `--max-tokens N` | none | Stop when the run has used this many output tokens over all its attempts; `500k` and `2m` work (1000 to 1000000000). |
+| `--max-work-tokens N` | none | The same for work tokens: uncached input, cache writes and output (1000 to 10^12; `g` works too). |
+| `--max-total-tokens N` | none | The same for total tokens: work tokens and cache reads (1000 to 10^12). |
 
 Flags are read only at the start and at the end of the arguments.
 Everything between them is your requirement or answer, kept exactly as you wrote it, with quotes and line breaks.
@@ -117,12 +119,28 @@ Headless runs need the skill in their allow rules, for example `--allowedTools "
 Long roadmaps can run for hours.
 `--max-minutes 120` and `--max-tokens 2m` cap a run, and both count the whole run: every attempt, including earlier resumes, but not the time a stopped run waits.
 The limits are checked before each milestone and between iterations, never in the middle of a step, so nothing in progress is lost.
-A run that reaches a limit stops with `budget_reached`; passed milestones are kept, and `/areteloop:resume` continues where it stopped (raise the limit on resume if needed, for example `/areteloop:resume --max-minutes 240`).
+A run that reaches a limit stops with `budget_reached`; passed milestones are kept, and `/areteloop:resume` continues where it stopped.
+Because limits count the whole run, resume refuses a run that is already at a limit until you raise it, for example `/areteloop:resume --max-minutes 240`; the message names the limits reached.
+
+Three token limits count different things, all from `usage.jsonl`:
+
+| Limit | Counts | A call of 10,000 input tokens, 8,000 from the cache, and 500 output |
+|---|---|---|
+| `--max-tokens` | output tokens | 500 |
+| `--max-work-tokens` | uncached input, cache writes and output | 2,500 |
+| `--max-total-tokens` | work tokens and cache reads | 10,500 |
+
+Output alone can stay small while an agent reads a large repository again on every turn: in one Codex run the output limit held while total tokens were dozens of times larger.
+`--max-work-tokens` limits what was processed afresh; `--max-total-tokens` everything the tools report, cache reads included.
+A run can use any of them together.
+Codex reports cached input inside its input; the runner subtracts it, so input is always uncached here.
 
 How the limits are measured:
 
 - Time is the run's working time from its recorded attempts.
-- Output tokens are measured from each agent's transcript when it ends, over every attempt (see `/areteloop:status`). If no agent's tokens can be measured, a token limit stops the run rather than going unchecked.
+- Tokens are measured from each agent's transcript when it ends, over every attempt (see `/areteloop:status`). If no agent's tokens can be measured, a token limit stops the run rather than going unchecked.
+- An agent's call in progress always finishes, so a run can end past a limit. `/areteloop:status` then shows the limit, what was used, how far over, and which role's call took it there, whatever the gate decided.
+- The standalone runner also checks the limits before every agent call: once a limit is reached, it starts no further call, not even a retry, and stops with `budget_reached`. The call that crossed the limit finishes, but an answer that must be sent back (even only to report `withinBudget` false) is not, so resume repeats that step.
 - The workflow cannot read a clock or a file. With a limit, every agent also reports whether the run is still within it, the plugin's hook accepts only the true answer, and the workflow reads the latest one before each milestone and iteration. No agent is spent on the check.
 
 When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
@@ -502,7 +520,7 @@ Termination reasons:
 | `no_verification_command` | No way to verify the work was found or set up. |
 | `dirty_worktree`, `missing_github_auth`, `missing_remote` | A precondition failed; nothing ran. |
 | `max_agents`, `budget_exhausted` | A resource limit was reached. |
-| `budget_reached` | The run reached `--max-minutes` or `--max-tokens`. Passed milestones are kept; resume continues. |
+| `budget_reached` | The run reached `--max-minutes` or a token limit. Passed milestones are kept; resume with a higher limit continues. |
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_environment` | A required check could not run because of the machine, not the code, for example a locked screen in front of a UI test. Fix it and resume; for unattended checks that open windows on macOS, set `"keepAwake": "display"`. |
