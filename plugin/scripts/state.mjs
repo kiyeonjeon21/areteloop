@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 import {
   git, commandOk, mainRoot, dirtyFiles, runDir, readJSON, writeJSON, appendJSONL, readJSONL, listRuns,
   ensureExcluded, redact, loadConfig, resolveRegistry, readCurrent, currentFile, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, scratchOf,
-  recordedHeads, reportedHead, repoSnapshot,
+  recordedHeads, reportedHead, repoSnapshot, ROLES,
 } from './lib.mjs'
 
 const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 'ship', 'resume', 'roadmap']
@@ -233,9 +233,16 @@ function applyFlag(input, name, value) {
     if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
     input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
   } else if (name === '--model') {
-    const m = /^([a-z]+)=(.+)$/.exec(value)
-    if (!m) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
-    input.flags.models[m[1]] = m[2]
+    const at = value.indexOf('=')
+    const role = at > 0 ? value.slice(0, at) : ''
+    const model = value.slice(at + 1)
+    if (!role) throw new UserError('--model takes ROLE=MODEL, for example --model builder=sonnet.')
+    if (!ROLES.includes(role)) throw new UserError(`--model: unknown role "${role}". Roles: ${ROLES.join(', ')}.`)
+    if (!model) throw new UserError(`--model ${role}=: the model is empty; write --model ${role}=MODEL.`)
+    // parseUserArgs splits on whitespace, but applyFlag does not rely on it.
+    if (/\s/.test(model)) throw new UserError(`--model ${role}: the model name contains whitespace.`)
+    if (model.length > 100) throw new UserError(`--model ${role}: the model name is longer than 100 characters.`)
+    input.flags.models[role] = model
   } else if (name === '--base') input.base = value
   else if (name === '--until') {
     if (!MILESTONE_ID.test(value)) throw new UserError('--until takes a milestone id, for example --until M3.')

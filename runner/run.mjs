@@ -32,6 +32,14 @@ export function roleInstructions(role) {
   return text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
+// The model one agent call asks for: the role's own model (the workflow passes it, or 'inherit' for none),
+// else the run's --harness-model, else the tool's default. source says which, for the log and usage.jsonl.
+export function resolveModel(roleModel, runModel) {
+  if (typeof roleModel === 'string' && roleModel && roleModel !== 'inherit') return { model: roleModel, source: 'role' }
+  if (typeof runModel === 'string' && runModel) return { model: runModel, source: 'run' }
+  return { model: undefined, source: 'default' }
+}
+
 // args: what state.mjs prepare() returned. adapter: { name, run() }. Returns the workflow's result.
 export async function runWorkflow(args, adapter, { model, log = m => process.stderr.write(`${m}\n`), concurrency = 1, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const root = args.repo.root
@@ -63,6 +71,9 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
     const schema = opts.schema
     if (role === 'recorder') return recordConstant(schema, id)
 
+    // Resolved once, so a retry inside this call asks the same model; the workflow's own fallback
+    // to another model is a new call.
+    const chosen = resolveModel(opts.model, model)
     const readOnly = READ_ONLY_ROLES.includes(role)
     const instructions = roleInstructions(role)
     // A builder in another writable repository works there (its schema names it); every other agent
@@ -76,9 +87,9 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
     let ask = prompt
     let last = null
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      log(`${opts.label || role}: ${adapter.name}${attempt > 1 ? `, attempt ${attempt}` : ''}`)
+      log(`${opts.label || role}: ${adapter.name}, ${chosen.model || 'harness default'} (${chosen.source})${attempt > 1 ? `, attempt ${attempt}` : ''}`)
       const before = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
-      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model, scratch: args.repo.scratch, readDirs, writableDirs, timeoutMs })
+      const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model: chosen.model, scratch: args.repo.scratch, readDirs, writableDirs, timeoutMs })
       const after = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
       let why = ''
       for (let i = 0; i < repos.length && !why; i++) {
@@ -88,7 +99,7 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
         else if (x === target) why = violation(role, before[i], after[i], { root: x.root, runBranch: x.runBranch })
         else why = untouched(role, x.id, before[i], after[i], { writable: x.writable })
       }
-      noteUsage(role, id, r, before)
+      noteUsage(role, id, r, chosen)
       if (why) throw stopFor('guard_violation', `${why}. Its output was not used, and what it changed was left for you to inspect.`, ['An agent changed something its role may not change (see detail). Inspect the repository and the run branch by hand before resuming.'])
       if (r.timedOut) {
         const minutes = Math.round(timeoutMs / 60000)
@@ -135,7 +146,8 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
     return output
   }
 
-  const noteUsage = (role, id, r, before) => {
+  // model.reported is only what the tool said it used, never the model asked for.
+  const noteUsage = (role, id, r, chosen) => {
     const u = r.usage || {}
     outputTokens += u.output || 0
     const stamp = (r.output && r.output.run) || {}
@@ -145,6 +157,7 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
       turns: u.turns || 0,
       tokens: { input: u.input || 0, output: u.output || 0, cacheRead: u.cacheRead || 0, cacheWrite: u.cacheWrite || 0 },
       commands: [],
+      model: { requested: chosen.model ?? null, source: chosen.source, reported: typeof r.model === 'string' && r.model ? r.model : 'unknown' },
     }))
   }
 

@@ -442,6 +442,21 @@ A call still running at the limit is ended, and the run stops with `agent_timeou
 Raise the limit or split the work into smaller requirements, then resume.
 Stopping the runner with Ctrl-C, SIGTERM or SIGHUP also stops the agents it started: each gets SIGTERM, and SIGKILL after 2 seconds.
 
+`--model ROLE=MODEL` and the configuration's `models` choose a model per role in the runner too.
+Each agent call asks for the role's own model first, then `--harness-model` (or `ARETELOOP_HARNESS_MODEL`), then the tool's own default.
+A role model of `inherit` means no role model.
+A role model cannot contain `/`, so OpenCode's `provider/model` names go through `--harness-model`.
+When a role's model gives no answer, the workflow calls that role again without it, which reaches the run model or the default.
+At the start and on resume the runner prints one line, `models: definer=... (role), planner=... (run), ...`, with each role's model and where it came from.
+That line is the plan; `usage.jsonl` records what each call used.
+Each `usage.jsonl` line of an agent call carries `model` with three fields:
+
+- `requested`: the model the call asked the tool for, or `null` for the tool's default.
+- `source`: `role`, `run` or `default`, the step of the order above it came from.
+- `reported`: the model the tool says it used.
+  For Claude Code it is every key of `modelUsage` in its answer, joined by commas when the session used more than one model.
+  Codex does not report the model it used, so there it is `"unknown"`, and so it is for OpenCode, whose events have not been verified to name one.
+
 What is different from the plugin:
 
 - There is no hook that sees each command before it runs. Each tool's sandbox is the first guard, and the runner compares git and run state before and after every agent call: a read-only role that moves HEAD or changes a tracked file, a builder that leaves the run branch, rewrites history, touches a tag or commits with an AI co-author trailer (unless `allowCoAuthorTrailer` is set), or any agent that touches areteloop's run state stops the run with `guard_violation`, and its output is not used.
@@ -470,6 +485,7 @@ The raw evidence is in `.git/areteloop/runs/<run id>/` (the report prints the ex
 - `run.json`: requirement, mode, limits, models, branches, and start, end and duration of each phase invocation.
 - `events.jsonl`: every agent's validated output (specification, plan, test results with exit codes, review findings, judge verdicts), recorded by the plugin hook.
 - `result.json`: the final workflow result, written by the plugin hook when the workflow records its report.
+- `usage.jsonl`: one line per agent call, with its role, turns and tokens; under the standalone runner also the model it asked for and the one the tool reported (see Other coding tools).
 
 Termination reasons:
 

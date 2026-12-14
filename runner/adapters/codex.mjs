@@ -40,6 +40,8 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
     args.push('-')
     const input = [`# Your role: areteloop ${role}`, instructions, TOOL_NOTE, '', prompt].join('\n')
     const r = await runProcess('codex', args, { cwd, input, timeoutMs })
+    // No event names the model that answered (codex-cli 0.177.3, docs/RESEARCH.md), so the result
+    // carries no model and the runner records it as unknown.
     const events = r.stdout.split('\n').map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 }
     let error = ''

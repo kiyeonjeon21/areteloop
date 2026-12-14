@@ -14,6 +14,8 @@ export async function run({ role, instructions, prompt, schema, readOnly, cwd, m
   const message = [`# Your role: areteloop ${role}`, instructions, TOOL_NOTE, '', prompt, '', schemaInstruction(schema)].join('\n')
   const args = ['run', '--format', 'json', '--dir', cwd, '-m', model, '--agent', readOnly ? 'plan' : 'build', message]
   const r = await runProcess('opencode', args, { cwd, timeoutMs })
+  // Whether an event names the model that answered is not verified (docs/RESEARCH.md), so the result
+  // carries no model and the runner records it as unknown.
   const usage = emptyUsage()
   const texts = []
   let error = ''

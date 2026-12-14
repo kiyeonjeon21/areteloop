@@ -14,7 +14,8 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseUserArgs, prepare, status, stop } from '../plugin/scripts/state.mjs'
-import { runWorkflow } from './run.mjs'
+import { ROLES } from '../plugin/scripts/lib.mjs'
+import { runWorkflow, resolveModel } from './run.mjs'
 import { DEFAULT_TIMEOUT_MS } from './adapters/common.mjs'
 
 const HARNESSES = ['codex', 'opencode', 'claude']
@@ -71,6 +72,8 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   args.limits = Object.assign({}, args.limits, { maxParallel: 1 })
   const adapter = (adapters || await loadAdapters())[harness]
   err(`areteloop run ${args.runId} on ${harness}${model ? ` (${model})` : ''}${args.repo.runBranch ? `, branch ${args.repo.runBranch}` : ''}\n`)
+  // The plan for each role; the workflow may still fall back to another model, which usage.jsonl records.
+  err(`models: ${ROLES.map(role => { const c = resolveModel((args.models || {})[role], model); return `${role}=${c.model || 'harness default'} (${c.source})` }).join(', ')}\n`)
   const result = await runWorkflow(args, adapter, { model: model || undefined, log: m => err(`  ${m}\n`), timeoutMs })
   out(`${status(args.runId, cwd)}\n`)
   return result && (result.status === 'ready' || result.status === 'shipped' || result.status === 'planned') ? 0 : 1
