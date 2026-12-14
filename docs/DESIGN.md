@@ -386,6 +386,8 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 **Why.** Roadmaps run for hours with nobody at the keyboard, which is when a laptop sleeps; when it did, the workflow stopped, and the hours since the last step were lost until someone found, stopped and resumed the run ([#67](https://github.com/kiyeonjeon21/areteloop/issues/67)). A user who ran `caffeinate -i` by hand lost no more runs to sleep. Sleep that still happens (a closed lid) used to count as working time, and inflated milestone times and time limits.
 
+`"keepAwake": "display"` adds `-d` on macOS, so the display stays on as well: `-i` alone let the display sleep and the session lock in an unattended run, and every UI test then failed at launch; its user kept `caffeinate -d` running by hand for the rest of the run ([#111](https://github.com/kiyeonjeon21/areteloop/issues/111)). It is not the default, because most runs need no screen. On Linux it runs the same `systemd-inhibit` command as `true`; its effect on the screen there is unverified.
+
 **Exception.** The plugin otherwise runs no process that outlives a command. The watcher holds no data, serves nothing and writes only its pid file and `sleep.jsonl`, and the rules above end it, so a session that dies without ending the run leaves it running for at most three hours.
 
 **Rejected.** Keeping the machine awake from the hook while agents run: hooks run only around tool calls, and a long test suite or a long model turn has none.
