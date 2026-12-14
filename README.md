@@ -133,7 +133,7 @@ Optional.
 | Max agent invocations per run or milestone | 60 |
 | Max parallel builders | 3 |
 | Max milestones per roadmap | 8 |
-| Time and output token limits for a whole run (`--max-minutes`, `--max-tokens`) | none |
+| Time and token limits for a whole run (`--max-minutes`; `--max-tokens` for output, `--max-work-tokens` and `--max-total-tokens` with input) | none |
 | Path for single runs (`--light`, `--full`, or `path` in the configuration) | `auto` |
 | Models | `fable`: definer, planner, judge, roadmapper. `opus`: builder, reviewer, simplifier. `sonnet`: scoper, tester, shipper. |
 | Agent attribution in agents' commits (AI `Co-Authored-By`, `Claude-Session`, "Generated with Claude Code") | refused (`allowCoAuthorTrailer: true` allows it) |
@@ -234,7 +234,7 @@ See [Other coding tools](docs/USAGE.md#other-coding-tools).
 - A roadmap stops at the first milestone that fails its gate; it does not re-plan the remaining milestones. Fix the cause or the specification, then resume.
 - The tester reports exit codes in its structured output. The plugin hook cannot cross-check them, because Claude Code's Bash tool result carries no exit code. The judge re-runs checks itself, and the tester must report a check it cannot run exactly as an error.
 - Shell command filtering in the guard is pattern-based and best-effort, and it cannot see what a test script or `node -e` snippet does inside. Agent tool allowlists and your own permission rules are the primary controls.
-- `--max-minutes` and `--max-tokens` are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. Tokens are read from the agents' transcripts, whose format Claude Code does not document; if they cannot be read, a token limit stops the run.
+- `--max-minutes` and the token limits are checked between milestones and between iterations, so the step in progress always finishes and a run can go somewhat past a limit. Tokens are read from the agents' transcripts, whose format Claude Code does not document; if they cannot be read, a token limit stops the run.
 - Progress is not posted into the conversation while a workflow runs (Claude Code shows the result when it ends). Watch `/workflows`, or ask for `/areteloop:status`, which shows each milestone's time, agent outputs and tokens.
 - Work across several repositories is new. Each writable repository's changes are tested by checks that run in it, and repositories that change together by a check that runs them together; whether that check really uses the other repository's local code is up to the check the planner writes. A commit to a public repository that names a private one is refused, but an agent can still read every registered repository ([docs/MULTIREPO.md](docs/MULTIREPO.md)). Commits across repositories are never atomic: each repository keeps its own run branch to merge.
 - End-to-end runs were on macOS; on Linux only the deterministic tests were run.

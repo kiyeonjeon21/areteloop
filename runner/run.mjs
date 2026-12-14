@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { loadWorkflow, validate } from '../plugin/scripts/runtime.mjs'
 import { screenOutput, record } from '../plugin/scripts/hook.mjs'
-import { finalizeRun } from '../plugin/scripts/state.mjs'
+import { finalizeRun, budgetState } from '../plugin/scripts/state.mjs'
 import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
 
 // Read-only roles that run the project's checks, which may write output in the repositories they cover.
@@ -87,6 +87,10 @@ export async function runWorkflow(args, adapter, { model, log = m => process.std
     let ask = prompt
     let last = null
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      // No agent call starts past a limit, a retry included (#103): here a retry is a new call that does
+      // the whole job again. The call in flight when the limit was crossed still finishes.
+      const spent = budgetState(root, runId, readJSON(join(runDir(root, runId), 'run.json'), {}))
+      if (!spent.within) throw stopFor('budget_reached', `the run reached its limit before ${attempt > 1 ? `attempt ${attempt} of the ${role}` : `the ${role}'s call`}: ${spent.why}. That call was not started, and the work so far is kept.`, [`Limits count the whole run: resume with a higher ${spent.reached.join(' and ')}.`])
       log(`${opts.label || role}: ${adapter.name}, ${chosen.model || 'harness default'} (${chosen.source})${attempt > 1 ? `, attempt ${attempt}` : ''}`)
       const before = repos.map(x => snapshot(x.root, x === repos[0] ? runId : null))
       const r = await adapter.run({ role, instructions, prompt: ask, schema, readOnly, cwd: target.root, model: chosen.model, scratch: args.repo.scratch, readDirs, writableDirs, timeoutMs })

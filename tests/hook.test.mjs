@@ -542,12 +542,12 @@ test('every agent\'s withinBudget is accepted only when true, from the run\'s wo
     setHistory([{ phase: 'all', startedAt: ago(10) }])
     assert.equal(so(true), null)
     assert.equal(so(true, 'tester'), null)
-    assert.match(so(false, 'judge').hookSpecificOutput.permissionDecisionReason, /withinBudget is true .*10 of 60 minutes used; 0 of 50000 output tokens used/)
+    assert.match(so(false, 'judge').hookSpecificOutput.permissionDecisionReason, /withinBudget is true .*10 of 60 minutes used; 0 of 50,000 output tokens used/)
     // Measured output tokens reach the limit.
     useTokens(30000)
     assert.equal(so(true), null)
     useTokens(20000)
-    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /withinBudget is false .*50000 of 50000 output tokens used.*Submit again with withinBudget false/)
+    assert.match(so(true).hookSpecificOutput.permissionDecisionReason, /withinBudget is false .*50,000 of 50,000 output tokens used, 0 over.*Submit again with withinBudget false/)
     assert.equal(so(false), null)
     rmSync(join(dir, 'usage.jsonl'))
     // 40 minutes in an earlier attempt (and a long pause, which does not count) plus 25 now: over.

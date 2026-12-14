@@ -86,7 +86,7 @@ const MODELS = A.models || {}
 const LIMITS = A.limits || {}
 // As in loop.js: with a limit, agents report withinBudget, and the plugin hook accepts only the
 // true answer. Each milestone's loop returns its latest answer.
-const BUDGETED = !!(LIMITS.maxMinutes || LIMITS.maxTokens)
+const BUDGETED = !!(LIMITS.maxMinutes || LIMITS.maxTokens || LIMITS.maxWorkTokens || LIMITS.maxTotalTokens)
 // Writable repositories other than the primary. With any, each milestone names the repositories it changes.
 const PARTS = (A.repos || []).filter(r => !r.primary && r.access === 'read-write')
 
@@ -536,7 +536,7 @@ function nextSteps(status, reason) {
     quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : A.repos ? `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
-    budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
+    budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume with a higher --max-minutes, --max-tokens, --max-work-tokens or --max-total-tokens, whichever was reached: limits count the whole run (/areteloop:status shows how far past it went).'],
   }
   return steps[reason] || (S.last && S.last.nextSteps) || []
 }
@@ -554,7 +554,7 @@ function tokensSpent() {
 }
 
 function budgetReached() {
-  const limits = [LIMITS.maxMinutes ? `${LIMITS.maxMinutes} minutes` : '', LIMITS.maxTokens ? `${LIMITS.maxTokens} output tokens` : ''].filter(Boolean).join(' or ')
+  const limits = [LIMITS.maxMinutes ? `${LIMITS.maxMinutes} minutes` : '', LIMITS.maxTokens ? `${LIMITS.maxTokens} output tokens` : '', LIMITS.maxWorkTokens ? `${LIMITS.maxWorkTokens} work tokens` : '', LIMITS.maxTotalTokens ? `${LIMITS.maxTotalTokens} total tokens` : ''].filter(Boolean).join(' or ')
   return `The run has used its ${limits}, as the plugin measured when the last agent reported (/areteloop:status shows which).`
 }
 

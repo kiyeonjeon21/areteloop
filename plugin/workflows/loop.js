@@ -30,8 +30,8 @@ const PHASES = ['all', 'define', 'plan', 'build', 'test', 'review', 'simplify', 
 const MUTATING_PHASES = ['all', 'build', 'simplify', 'ship']
 const DEFAULT_LIMITS = { maxIterations: 5, maxStalled: 2, maxAgents: 60, maxParallel: 3 }
 // maxMilestones belongs to the roadmap workflow; it is accepted here so shared limits validate.
-// maxMinutes and maxTokens are a run's budget, checked between iterations and between milestones.
-const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000] }
+// maxMinutes, maxTokens (output), maxWorkTokens and maxTotalTokens are a run's budget, checked between iterations and between milestones.
+const LIMIT_RANGES = { maxIterations: [1, 20], maxStalled: [1, 10], maxAgents: [5, 500], maxParallel: [1, 8], maxMilestones: [1, 20], maxMinutes: [1, 2880], maxTokens: [1000, 1000000000], maxWorkTokens: [1000, 1000000000000], maxTotalTokens: [1000, 1000000000000] }
 const BLOCKING_SEVERITIES = ['critical', 'high']
 // Project-wide check kinds. Only these run at baseline: a probe for code not written yet tells the
 // baseline nothing, and can fail or hang for reasons unrelated to the project's health.
@@ -302,7 +302,7 @@ const L = Object.assign({}, DEFAULT_LIMITS, A.limits || {})
 // With a time or token limit, every agent reports in its stamp whether the run is still within
 // it, and the plugin hook accepts only the true answer, computed from run.json and the measured
 // usage. The workflow, which cannot read a clock or a file, reads the latest answer.
-const BUDGETED = !!(L.maxMinutes || L.maxTokens)
+const BUDGETED = !!(L.maxMinutes || L.maxTokens || L.maxWorkTokens || L.maxTotalTokens)
 const MODELS = A.models || {}
 // Set when the roadmap workflow runs this loop for one milestone.
 const MS = A.milestone || null
@@ -1583,7 +1583,7 @@ function tokensSpent() {
 }
 
 function budgetReached() {
-  const limits = [L.maxMinutes ? `${L.maxMinutes} minutes` : '', L.maxTokens ? `${L.maxTokens} output tokens` : ''].filter(Boolean).join(' or ')
+  const limits = [L.maxMinutes ? `${L.maxMinutes} minutes` : '', L.maxTokens ? `${L.maxTokens} output tokens` : '', L.maxWorkTokens ? `${L.maxWorkTokens} work tokens` : '', L.maxTotalTokens ? `${L.maxTotalTokens} total tokens` : ''].filter(Boolean).join(' or ')
   return `The run has used its ${limits}, as the plugin measured when the last agent reported (/areteloop:status shows which).`
 }
 
@@ -2318,7 +2318,7 @@ function nextSteps(status, reason) {
     gate_failed: ['Fix the unresolved issues, then run /areteloop:ship again.'],
     ship_failed: ['Read the shipper notes; the branch is intact and nothing was merged. If the working tree has changes nobody committed, look at them, restore or keep them yourself, then run /areteloop:resume.'],
     milestone_passed: ['The roadmap continues with the next milestone.'],
-    budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume to continue, with a higher --max-minutes or --max-tokens if needed (limits count the whole run).'],
+    budget_reached: ['The run stopped at its time or token limit; nothing in progress was lost. Run /areteloop:resume with a higher --max-minutes, --max-tokens, --max-work-tokens or --max-total-tokens, whichever was reached: limits count the whole run (/areteloop:status shows how far past it went).'],
     check_blocked: ['A required check is refused by areteloop\'s guard, so it can never run (see detail). If the detail says the session\'s working directory moved, run `cd` back to where the run started, in the session that started it, then /areteloop:resume. Otherwise run /areteloop:resume with a replacement command in your answer, for example one that writes no files and avoids nested quoting.'],
     check_invalid: ['A required check is rejected by its own tool (see detail). Run /areteloop:resume with the corrected command in your answer.'],
     check_environment: ['A required check could not run because of the machine, not the code (see detail), for example a locked screen in front of a UI test. Fix that, then run /areteloop:resume. For unattended checks that open windows on macOS, set "keepAwake": "display" in the areteloop configuration, so the display stays on and the idle lock never starts.'],

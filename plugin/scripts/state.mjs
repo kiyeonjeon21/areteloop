@@ -155,9 +155,9 @@ function newRunId() {
 // The user's raw command arguments
 // ---------------------------------------------------------------------------
 
-const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens' }
+const LIMIT_FLAGS = { '--max-iterations': 'maxIterations', '--max-stalled': 'maxStalled', '--max-agents': 'maxAgents', '--max-parallel': 'maxParallel', '--max-milestones': 'maxMilestones', '--max-minutes': 'maxMinutes', '--max-tokens': 'maxTokens', '--max-work-tokens': 'maxWorkTokens', '--max-total-tokens': 'maxTotalTokens' }
 const VALUE_FLAGS = ['--mode', '--model', '--base', '--run', '--until', ...Object.keys(LIMIT_FLAGS)]
-const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --model, --base, --run, --until, --auto'
+const FLAG_LIST = '--mode, --light, --full, --init-commit, --max-iterations, --max-stalled, --max-agents, --max-parallel, --max-milestones, --max-minutes, --max-tokens, --max-work-tokens, --max-total-tokens, --model, --base, --run, --until, --auto'
 const MILESTONE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/
 
 // Flags are read only at the start and at the end of the text. Everything between them is the
@@ -224,11 +224,12 @@ function setBoolean(input, name) {
 
 function applyFlag(input, name, value) {
   if (name === '--mode') input.flags.mode = value
-  else if (name === '--max-tokens') {
-    // Output tokens; 500k and 2m are accepted.
-    const m = /^(\d+)([kKmM]?)$/.exec(value)
-    if (!m) throw new UserError('--max-tokens takes a number of output tokens, for example 500000, 500k or 2m.')
-    input.flags.limits.maxTokens = Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2].toLowerCase()] || 1)
+  else if (TOKEN_LIMITS.some(l => l.flag === name)) {
+    // A number of tokens; 500k, 2m and 1g are accepted.
+    const l = TOKEN_LIMITS.find(x => x.flag === name)
+    const m = /^(\d+)([kKmMgG]?)$/.exec(value)
+    if (!m) throw new UserError(`${name} takes a number of ${l.unit}, for example 500000, 500k or 2m.`)
+    input.flags.limits[l.key] = Number(m[1]) * ({ k: 1e3, m: 1e6, g: 1e9 }[m[2].toLowerCase()] || 1)
   } else if (LIMIT_FLAGS[name]) {
     if (!/^\d+$/.test(value)) throw new UserError(`${name} must be a whole number.`)
     input.flags.limits[LIMIT_FLAGS[name]] = Number(value)
@@ -778,6 +779,10 @@ function resumeRun(input, facts, config) {
   if (['ready', 'shipped'].includes(run.status)) throw new UserError(`Run ${id} already finished with status ${run.status}.`)
   checkRunState(run)
   refusePr(run, (input.flags && input.flags.mode) || (run.mode === 'plan' ? (config.mode === 'plan' ? 'local' : config.mode) : run.mode))
+  // Limits count the whole run: a resume with a limit already reached would only start another
+  // agent past it, so it needs a higher limit first (#103).
+  const spent = budgetState(root, id, { ...run, limits: { ...(run.limits || {}), ...(config.limits || {}) } })
+  if (!spent.within) throw new UserError(`Run ${id} has reached its limit: ${spent.why}. Limits count the whole run, so resume with a higher ${spent.reached.join(' and ')}.`)
   const shipped = events(root, id).find(e => e.role === 'shipper' && e.output.status === 'shipped')
   if (shipped) throw new UserError(`Run ${id} already opened a pull request${shipped.output.prUrl ? ` (${shipped.output.prUrl})` : ''}; it is not resumed, to avoid repeating that.`)
 
@@ -1120,6 +1125,64 @@ export function sumUsage(list) {
   return t
 }
 
+// The token limits a run may have (#103), each with what it counts, from usage.jsonl: output tokens;
+// work tokens, the input processed afresh (uncached input and cache writes) and the output; and total
+// tokens, work tokens and cache reads. Each harness's counts are as it reports them: Codex counts
+// cached input inside its input, and the runner subtracts it, so input here is always uncached.
+export const TOKEN_LIMITS = [
+  { key: 'maxTokens', flag: '--max-tokens', unit: 'output tokens', label: 'Output token limit', of: t => t.output },
+  { key: 'maxWorkTokens', flag: '--max-work-tokens', unit: 'work tokens', label: 'Work token limit (uncached input, cache writes and output)', of: t => t.input + t.cacheWrite + t.output },
+  { key: 'maxTotalTokens', flag: '--max-total-tokens', unit: 'total tokens', label: 'Total token limit (work tokens and cache reads)', of: t => t.input + t.cacheWrite + t.output + t.cacheRead },
+]
+
+// A token count as written, with thousands separated: a limit's overrun can be smaller than the
+// rounding of fmtTokens ("3k of 2k used, 500 over").
+export const grouped = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+
+// The role of the last agent that used any tokens: the one whose call took a run past a limit.
+export function lastContributor(list) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const t = list[i].tokens || {}
+    if (TOKEN_KINDS.some(k => Number.isInteger(t[k]) && t[k] > 0)) return list[i].role || null
+  }
+  return null
+}
+
+// The workflow cannot read a clock or a file. With a time or token limit, every areteloop agent
+// reports withinBudget in its stamp, and the plugin hook accepts only the true answer: working time
+// from run.json over all attempts, and tokens measured from the agents' transcripts (usage.jsonl),
+// summed over every attempt, so a resume never resets them. If usage is not being measured, a token
+// limit cannot be kept, and the answer is false rather than letting the run go on unchecked.
+const UNMEASURED_AFTER = 5
+
+export function budgetState(root, runId, run) {
+  const limits = run.limits || {}
+  const over = []
+  const used = []
+  // The flags of the limits reached, for the message that asks for a higher one.
+  const reached = []
+  if (limits.maxMinutes) {
+    const minutes = Math.floor(elapsedMs(run, Date.now(), sleeps(root, runId)) / 60000)
+    ;(minutes >= limits.maxMinutes ? over : used).push(`${minutes} of ${limits.maxMinutes} minutes used`)
+    if (minutes >= limits.maxMinutes) reached.push('--max-minutes')
+  }
+  const set = TOKEN_LIMITS.filter(l => limits[l.key])
+  if (set.length) {
+    const use = usage(root, runId)
+    const sum = sumUsage(use)
+    const unmeasured = !use.length && events(root, runId).length >= UNMEASURED_AFTER
+    for (const l of set) {
+      const value = l.of(sum)
+      const limit = limits[l.key]
+      if (value >= limit) over.push(`${grouped(value)} of ${grouped(limit)} ${l.unit} used, ${grouped(value - limit)} over${lastContributor(use) ? `, last added by the ${lastContributor(use)}` : ''}`)
+      else if (unmeasured) over.push(`no agent's token use could be measured, so the limit of ${grouped(limit)} ${l.unit} cannot be kept`)
+      else { used.push(`${grouped(value)} of ${grouped(limit)} ${l.unit} used`); continue }
+      reached.push(l.flag)
+    }
+  }
+  return { within: over.length === 0, why: (over.length ? over : used).join('; '), reached }
+}
+
 // The commands agents ran, grouped by command, costliest first, with how often each role ran them.
 export function commandStats(list) {
   const by = new Map()
@@ -1234,7 +1297,8 @@ export function storeWorkflowArgs(args) {
   writeJSON(join(runDir(root, args.runId), 'args.json'), { attempt, workflow: args.workflow, args })
   const out = { workflow: args.workflow, runId: args.runId, mode: args.mode, args: { areteloopArgs: { runId: args.runId, attempt } } }
   const lim = args.limits || {}
-  if (lim.maxMinutes || lim.maxTokens) out.budget = { maxMinutes: lim.maxMinutes, maxTokens: lim.maxTokens }
+  const named = [lim.maxMinutes ? `${lim.maxMinutes} minutes` : '', ...TOKEN_LIMITS.filter(l => lim[l.key]).map(l => `${grouped(lim[l.key])} ${l.unit}`)].filter(Boolean)
+  if (named.length) out.budget = { maxMinutes: lim.maxMinutes, maxTokens: lim.maxTokens, maxWorkTokens: lim.maxWorkTokens, maxTotalTokens: lim.maxTotalTokens, limits: named }
   if (args.path) out.path = args.path
   const past = args.workflow === 'areteloop:loop' ? runEstimate(root, args.runId) : ''
   if (past) out.estimate = past
@@ -1667,7 +1731,7 @@ export function statusData(runId, cwd) {
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
   const slept = sleeps(root, id)
-  const budgetUse = { elapsedMs: elapsedMs(run, Date.now(), slept), sleptMs: sleptWithin(slept, -Infinity, Infinity), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens }
+  const budgetUse = { elapsedMs: elapsedMs(run, Date.now(), slept), sleptMs: sleptWithin(slept, -Infinity, Infinity), tokens: sumUsage(use).output, maxMinutes: run.limits && run.limits.maxMinutes, maxTokens: run.limits && run.limits.maxTokens, tokenLimits: TOKEN_LIMITS.filter(l => run.limits && run.limits[l.key]).map(l => ({ key: l.key, label: l.label, limit: run.limits[l.key], used: l.of(sumUsage(use)) })), lastRole: lastContributor(use) }
   const usageData = use.length ? { total: sumUsage(use), byRole: byRoleUsage(use), commands: commandStats(use), coverage: usageCoverage(run, ev, use) } : null
   // Where each registered repository stands now. A read-only repository that moved was read at
   // the commit recorded when the run started; status says so instead of hiding it.
@@ -1968,7 +2032,12 @@ export function status(runId, cwd, { asJson = false } = {}) {
   } else if (d.events) {
     lines.push('Tokens: not measured for this run. areteloop reads them from the agents\' transcripts since 0.4.1.')
   }
-  if (b.maxTokens) lines.push(`Output token limit: ${fmtTokens(b.tokens)} of ${fmtTokens(b.maxTokens)} used, measured from the agents' transcripts${d.usage && d.usage.coverage.agentsMeasured < d.usage.coverage.agents ? ' that could be read' : ''}`)
+  // Each limit with what it counts, and how far past it the run went: a call in flight may finish
+  // beyond a limit, and the run stops only before its next iteration, milestone or (in the runner) call.
+  for (const l of b.tokenLimits || []) {
+    const over = l.used >= l.limit ? `, ${grouped(l.used - l.limit)} over${b.lastRole ? `, last added by the ${b.lastRole}` : ''}` : ''
+    lines.push(`${l.label}: ${grouped(l.used)} of ${grouped(l.limit)} used${over}, measured from the agents' transcripts${d.usage && d.usage.coverage.agentsMeasured < d.usage.coverage.agents ? ' that could be read' : ''}`)
+  }
   if (d.change && (d.change.product.added || d.change.tests.added)) {
     const c = d.change
     const share = Math.round((100 * c.tests.added) / (c.tests.added + c.product.added))

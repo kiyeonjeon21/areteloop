@@ -338,6 +338,18 @@ test('with a limit, no agent is spent on budget checks: every agent reports with
   assert.match(calls[0].prompt, /"withinBudget": true\}, unless the plugin tells you withinBudget must be the other value/)
 })
 
+test('a work or total token limit alone asks every agent about the budget, and its stop names what it counts (#103)', async () => {
+  for (const [limits, unit] of [[{ maxWorkTokens: 30000000 }, '30000000 work tokens'], [{ maxTotalTokens: 600000000 }, '600000000 total tokens']]) {
+    const within = await runRoadmap(roadmapArgs({ limits }), milestoneResponders())
+    assert.ok(within.calls.every(c => c.result.run.withinBudget === true), `every agent carries the answer with ${unit}`)
+    const { result, workflows } = await runRoadmap(roadmapArgs({ limits }), milestoneResponders({ withinBudget: () => false }))
+    assert.equal(result.terminationReason, 'budget_reached')
+    assert.match(result.detail, new RegExp(`used its ${unit}`))
+    assert.match(result.nextSteps[0], /--max-work-tokens or --max-total-tokens, whichever was reached/)
+    assert.equal(workflows.length, 0)
+  }
+})
+
 test('without limits no agent is asked about the budget', async () => {
   const { calls } = await runRoadmap(roadmapArgs(), milestoneResponders())
   assert.ok(calls.every(c => !('withinBudget' in c.result.run)))

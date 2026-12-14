@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs, answersText } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, activeMs, answersText, budgetState, lastContributor, TOKEN_LIMITS } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 import { ROLES } from '../plugin/scripts/lib.mjs'
 import { runRoadmap, happy, spec as specOut, plan as planOut, verdict } from './harness.mjs'
@@ -1063,7 +1063,49 @@ test('budget flags are parsed and validated, and prepare shows the limits', () =
   try {
     assert.throws(() => prepare({ phase: 'all', requirement: 'x', flags: { limits: { maxMinutes: 9999 }, models: {} } }, r.dir), /maxMinutes must be an integer from 1 to 2880/)
     const out = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '--max-minutes 90 Add sum', encoding: 'utf8', env }))
-    assert.deepEqual(out.budget, { maxMinutes: 90 })
+    assert.deepEqual(out.budget, { maxMinutes: 90, limits: ['90 minutes'] })
+    // Each limit is named with its unit when the run starts (#103).
+    const both = JSON.parse(execFileSync('node', [STATE, 'prepare', 'plan'], { cwd: r.dir, input: '--max-tokens 2m --max-work-tokens 30m --max-total-tokens 1g Add sum', encoding: 'utf8', env }))
+    assert.deepEqual(both.budget.limits, ['2,000,000 output tokens', '30,000,000 work tokens', '1,000,000,000 total tokens'])
+  } finally { r.cleanup() }
+  assert.deepEqual(parseUserArgs('all', '--max-work-tokens 25m --max-total-tokens 600m x').flags.limits, { maxWorkTokens: 25000000, maxTotalTokens: 600000000 })
+  assert.throws(() => parseUserArgs('all', '--max-work-tokens lots x'), /--max-work-tokens takes a number of work tokens/)
+})
+
+test('work and total token limits count uncached input, cache writes and cache reads; an overrun is reported and resume cannot reset it (#103)', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'Add sum', flags: { limits: { maxWorkTokens: 2000 }, models: {} } }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    // A Codex call with 10,000 input tokens, 8,000 of them cached, and 500 output, as the runner records it.
+    appendFileSync(join(dir, 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), role: 'definer', harness: 'codex', turns: 1, tokens: { input: 2000, output: 500, cacheRead: 8000, cacheWrite: 0 } }) + '\n')
+    appendFileSync(join(dir, 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), role: 'recorder', harness: 'runner', turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }) + '\n')
+    const run = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'))
+    const state = l => budgetState(r.dir, a.runId, { ...run, limits: l })
+    assert.match(state({ maxTokens: 1000 }).why, /^500 of 1,000 output tokens used$/)
+    assert.match(state({ maxWorkTokens: 3000 }).why, /^2,500 of 3,000 work tokens used$/)
+    assert.match(state({ maxTotalTokens: 11000 }).why, /^10,500 of 11,000 total tokens used$/)
+    const over = state({ maxWorkTokens: 2000, maxTotalTokens: 20000 })
+    assert.equal(over.within, false)
+    assert.equal(over.why, '2,500 of 2,000 work tokens used, 500 over, last added by the definer')
+    assert.deepEqual(over.reached, ['--max-work-tokens'])
+    // Claude Code reports cache writes apart: they are processed afresh, so they count as work.
+    const of = key => TOKEN_LIMITS.find(l => l.key === key).of({ input: 1, cacheWrite: 10, output: 100, cacheRead: 1000 })
+    assert.deepEqual([of('maxTokens'), of('maxWorkTokens'), of('maxTotalTokens')], [100, 111, 1111])
+    // The last call that used any tokens took it there; a record of the report uses none.
+    assert.equal(lastContributor([{ role: 'planner', tokens: { output: 3 } }, { role: 'builder', tokens: { input: 2 } }, { role: 'recorder', tokens: { output: 0 } }]), 'builder')
+    // Status names each limit and the overrun, whatever the gate said.
+    finish(a.runId, { status: 'ready', terminationReason: 'quality_gate_passed', gatePassed: true }, r.dir)
+    assert.match(status(a.runId, r.dir), /Work token limit \(uncached input, cache writes and output\): 2,500 of 2,000 used, 500 over, last added by the definer/)
+    finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)
+    // Resuming with the same limit would start another call past it: refused, and nothing changes.
+    const before = readFileSync(join(dir, 'run.json'), 'utf8')
+    assert.throws(() => prepare({ phase: 'resume' }, r.dir), /has reached its limit: 2,500 of 2,000 work tokens used, 500 over, last added by the definer\. Limits count the whole run, so resume with a higher --max-work-tokens\./)
+    assert.equal(readFileSync(join(dir, 'run.json'), 'utf8'), before)
+    // A higher limit lets it go on, and the counts carry over.
+    const res = prepare({ phase: 'resume', flags: { limits: { maxWorkTokens: 5000 }, models: {} } }, r.dir)
+    assert.equal(res.limits.maxWorkTokens, 5000)
+    assert.match(budgetState(r.dir, a.runId, JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'))).why, /^2,500 of 5,000 work tokens used$/)
   } finally { r.cleanup() }
 })
 
@@ -1093,7 +1135,7 @@ test('status reports time and measured tokens against the limits, and per-milest
     assert.deepEqual(d.milestones.map(m => [m.id, m.minutes, m.agents, m.tokens]), [['M1', 12, 2, 120000], ['M2', null, null, null]])
     const text = status(a.runId, r.dir)
     assert.match(text, /^Time working: \d+ min of 120, across 2 attempt\(s\)$/m)
-    assert.match(text, /^Output token limit: 160k of 1\.0m used, measured from the agents' transcripts$/m)
+    assert.match(text, /^Output token limit: 160,000 of 1,000,000 used, measured from the agents' transcripts$/m)
     assert.match(text, /M1 +passed +one +\(12 min working, 2 agent outputs, 120k output tokens \(runtime count\)\)/)
     // The estimate for a new roadmap in this repository comes from that passed milestone.
     finish(a.runId, { status: 'stopped', terminationReason: 'budget_reached' }, r.dir)

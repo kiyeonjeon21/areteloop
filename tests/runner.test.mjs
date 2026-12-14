@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -880,4 +880,37 @@ for (const e of [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.star
     process.env.PATH = saved
     r.cleanup()
   }
+})
+
+test('the runner starts no agent call past a token limit, a retry included, and status shows the overrun (#103)', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: { ...FULL, limits: { maxWorkTokens: 2000 } } }, r.dir)
+    const fake = fakeAdapter()
+    // The definer's call is a Codex call of 10,000 input tokens, 8,000 cached, and 500 output.
+    const adapter = { ...fake, async run(req) { const res = await fake.run(req); return { ...res, usage: { input: 2000, output: 500, cacheRead: 8000, cacheWrite: 0, turns: 1 } } } }
+    const result = await runWorkflow(args, adapter, { log: () => {} })
+    // Its answer stated withinBudget true, which the hook sends back; the second attempt would be a
+    // new call past the limit, so it does not start.
+    assert.deepEqual(fake.calls.map(c => c.role), ['definer'])
+    assert.equal(result.terminationReason, 'budget_reached')
+    assert.match(result.detail, /before attempt 2 of the definer: 2,500 of 2,000 work tokens used, 500 over, last added by the definer\. That call was not started/)
+    assert.match(result.nextSteps.join(' '), /resume with a higher --max-work-tokens\.$/)
+    assert.match(status(args.runId, r.dir), /Work token limit .*: 2,500 of 2,000 used, 500 over, last added by the definer/)
+  } finally { r.cleanup() }
+})
+
+test('the runner refuses a new agent call once the run is past a limit', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: { ...FULL, limits: { maxWorkTokens: 2000 } } }, r.dir)
+    // A call recorded before this one, as an earlier attempt of the run would have left it.
+    appendFileSync(join(r.dir, '.git', 'areteloop', 'runs', args.runId, 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), role: 'planner', harness: 'codex', turns: 1, tokens: { input: 2000, output: 500, cacheRead: 8000, cacheWrite: 0 } }) + '\n')
+    const fake = fakeAdapter()
+    const result = await runWorkflow(args, fake, { log: () => {} })
+    assert.equal(fake.calls.length, 0)
+    assert.equal(result.terminationReason, 'budget_reached')
+    assert.match(result.detail, /before the definer's call: 2,500 of 2,000 work tokens used, 500 over, last added by the planner\. That call was not started/)
+    assert.match(result.nextSteps.join(' '), /resume with a higher --max-work-tokens\.$/)
+  } finally { r.cleanup() }
 })
