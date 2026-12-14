@@ -283,7 +283,7 @@ Each run was in local mode; its branch was reviewed by hand, checked with `npm r
 
 ## Learned while recording each runner call's model (#102)
 
-Checked by the user on their machine on 2026-12-15, not run by the builder of #102.
+Checked by hand on 2026-12-15 on macOS, before run 61, with one small call to each tool; the builder of #102 did not run them.
 
 - **verified** Codex CLI 0.177.3, `codex exec --json`, emits only `thread.started`, `item.completed`, `turn.started` and `turn.completed` events, and none of them carries a model ID. The runner therefore records the model Codex used as `"unknown"`.
 - **verified** `claude -p --output-format json` returns `modelUsage`, keyed by the real model ID: `--model haiku` gave `claude-haiku-5-5`. The runner's Claude Code adapter reports the keys of `modelUsage` and reads no other field for the model.
