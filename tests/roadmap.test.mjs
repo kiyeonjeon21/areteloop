@@ -664,3 +664,13 @@ test('a milestone resumed after a revision gets the corrected command, not the c
   assert.match(calls.find(c => c.role === 'tester').prompt, /--trust-plugins/)
   assert.deepEqual(workflows[1].args.carriedChecks.find(c => c.name === 'app build'), appBuild(APP_NEW))
 })
+
+test('a resumed milestone gets its last pass and the judge\'s last fixes (#124)', async () => {
+  const lastPass = { headSha: 'e'.repeat(40), checks: [] }
+  const priorFixes = [{ title: 'Trim', details: '', files: [] }]
+  const { workflows } = await runRoadmap(roadmapArgs({
+    roadmap: roadmapOut(['M1', 'M2']), passedMilestones: [], resumeMilestone: { id: 'M1', spec: spec(), plan: plan(), lastPass, priorFixes },
+  }), milestoneResponders())
+  assert.deepEqual([workflows[0].args.lastPass, workflows[0].args.priorFixes], [lastPass, priorFixes])
+  assert.equal(workflows[1].args.lastPass, undefined)
+})

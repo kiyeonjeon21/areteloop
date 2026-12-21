@@ -344,7 +344,7 @@ async function runMilestone(m, index, total) {
     S.guidanceUsed = true
   }
   if (resume) {
-    for (const k of ['spec', 'plan', 'baseline', 'completedTaskIds', 'iterationsUsed', 'simplifyDone', 'durations', 'checksRevised']) {
+    for (const k of ['spec', 'plan', 'baseline', 'completedTaskIds', 'iterationsUsed', 'simplifyDone', 'durations', 'checksRevised', 'lastPass', 'priorFixes']) {
       if (resume[k] !== undefined) childArgs[k] = resume[k]
     }
   }

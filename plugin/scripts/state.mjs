@@ -873,6 +873,10 @@ function loopResume(evs, kept = () => true) {
     const stale = c => plan.checks.some(p => p.name === c.name && p.command !== c.command)
     extra.baseline = slimTest({ ...baseline, checks: (baseline.checks || []).filter(c => !stale(c)) })
   }
+  const last = lastPass(evs)
+  if (last) extra.lastPass = last
+  const judged = evs.findLast(e => e.role === 'judge')
+  if (judged && judged.output && judged.output.verdict === 'FAIL' && (judged.output.requiredFixes || []).length) extra.priorFixes = judged.output.requiredFixes
   const since = afterLastPlan(evs)
   extra.completedTaskIds = completedFrom(since, kept)
   if (since.some(e => e.role === 'simplifier' && kept(e))) extra.simplifyDone = true
@@ -882,6 +886,23 @@ function loopResume(evs, kept = () => true) {
   const durations = checkDurations(evs.filter(e => e.role === 'tester' && e.output && Array.isArray(e.output.checks)).flatMap(e => e.output.checks))
   if (durations.length) extra.durations = durations
   return extra
+}
+
+// The latest result of each check at the commit the tester last tested, from every pass there: a
+// resume that builds nothing does not run again what passed on that commit (#124).
+function lastPass(evs) {
+  const passes = evs.filter(e => e.role === 'tester' && e.phase === 'test' && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
+  if (!passes.length) return null
+  const headSha = passes[passes.length - 1].output.headSha
+  const byName = new Map()
+  for (const { output } of passes.filter(e => e.output.headSha === headSha)) {
+    for (const c of output.checks) {
+      // What a pass that left the tree dirty showed was not this commit's alone.
+      if (output.workingTreeClean === false) byName.delete(c.name)
+      else byName.set(c.name, { name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, durationSeconds: c.durationSeconds })
+    }
+  }
+  return byName.size ? { headSha, checks: [...byName.values()] } : null
 }
 
 function checkDurations(checks) {
@@ -1396,7 +1417,8 @@ function latestOutput(root, runId, role, where = () => true) {
   return list.length ? list[list.length - 1].output : null
 }
 
-// A planner output with tasks is a plan; one with only checks revises the latest plan's checks.
+// A planner output with tasks is a plan; one with only checks revises the latest plan's checks, and
+// may add `newTasks` a resume answer asked for (#124).
 const isPlan = e => (e.role === 'planner' && e.output && Array.isArray(e.output.tasks)) || (e.role === 'scoper' && e.output && e.output.plan && Array.isArray(e.output.plan.tasks))
 
 // The latest revision of the latest plan's checks: a planner output with checks and no tasks.
@@ -1411,7 +1433,9 @@ function latestPlan(evs) {
   if (idx < 0) return null
   const revision = planRevision(evs)
   const plan = evs[idx].role === 'scoper' ? evs[idx].output.plan : evs[idx].output
-  return revision ? { ...plan, checks: revision.output.checks } : plan
+  const added = evs.slice(idx + 1).filter(e => e.role === 'planner' && e.output && Array.isArray(e.output.newTasks)).flatMap(e => e.output.newTasks)
+  const tasks = added.length ? { tasks: plan.tasks.concat(added) } : {}
+  return revision ? { ...plan, ...tasks, checks: revision.output.checks } : plan
 }
 
 // The latest pass of the checks. A check that ran past its time limit runs again on its own in the
@@ -1739,8 +1763,8 @@ export function statusData(runId, cwd) {
       else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
       // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
-      const plans = ev.filter(e => e.role === 'planner' && e.milestone === m.id && e.output && Array.isArray(e.output.tasks))
-      const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plans.length ? `tasks ${plans[plans.length - 1].output.tasks.length}` : ''
+      const plan = latestPlan(ev.filter(e => e.milestone === m.id))
+      const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plan ? `tasks ${plan.tasks.length}` : ''
       return { id: m.id, title: m.title, ...(Array.isArray(m.repos) ? { repos: m.repos.filter(x => typeof x === 'string') } : {}), state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
   }
@@ -2092,6 +2116,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     }
     list('Questions:', sum.questions)
     list('Checks that ran once because another check ran the same thing:', sum.mergedChecks)
+    list('Checks not run again, because they had passed on the same commit:', sum.testReused)
     list('Checks of earlier milestones whose command was corrected (old -> new):', sum.changedChecks)
     list('Planned checks that cannot fail, given to the reviewer and judge to read instead:', sum.readOnlyChecks)
     list('Review findings:', sum.findings)

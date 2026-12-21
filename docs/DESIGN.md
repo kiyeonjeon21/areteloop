@@ -202,6 +202,20 @@ In an unattended macOS roadmap the display slept and the session locked, and eve
 
 **Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
 
+## A resume answer is built before anything is tested
+
+**Choice.** When a run is resumed with an answer and every planned task is done, the planner turns the answer into tasks and checks in one call.
+It also gets the judge's last required fixes, and returns a task for each one that HEAD still lacks.
+Those tasks are built before the first test pass.
+The first pass of a resume does not run a check again that passed on the same commit with the same command; the report and `/areteloop:status` name those checks and the commit.
+A check that failed there runs again, because the user may have fixed the machine and not the code.
+Runs with registered repositories reuse nothing here, since a result also depends on where the other repositories are.
+
+**Why.** The answer used to reach only the checks.
+Three resumes of one roadmap spent 262 minutes testing commits that already had results before a builder saw the answer, and it was built only because the planner had added checks that had to fail (#124).
+
+**Rejected.** Sending the answer straight to a builder: the planner decides whether it concerns the code, a check or neither, and its tasks are what the judge measures unrelated changes against.
+
 ## Only a revision changes a carried check's command, and the judge sees it
 
 **Choice.** A milestone keeps the checks of earlier milestones by name.

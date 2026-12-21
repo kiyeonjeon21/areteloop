@@ -1614,3 +1614,93 @@ test('a check the machine kept from running stops the run, at baseline or in the
   const optional = await runLoop(baseArgs(), happy({ planner: plan({ checks: [unit, { ...ui, required: false }] }), tester: testOut([check('unit'), { ...locked, required: false }]) }))
   assert.equal(optional.result.status, 'ready')
 })
+
+// ---------------------------------------------------------------------------
+// Resuming with an answer when every task is done (issue #124)
+// ---------------------------------------------------------------------------
+
+const DONE = 'c'.repeat(40)
+const passedAt = (name, over = {}) => ({ name, command: name === 'test' ? 'npm test' : `npm run ${name}`, exitCode: 0, status: 'passed', durationSeconds: 900, ...over })
+const doneChecks = [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'ui', command: 'npm run ui', kind: 'e2e', required: true }]
+const doneArgs = (over = {}) => baseArgs({
+  repo: { ...baseArgs().repo, headSha: DONE }, spec: spec(), plan: plan({ checks: doneChecks }), completedTaskIds: ['T1'], baseline: testOut([check('test')]), simplifyDone: true,
+  lastPass: { headSha: DONE, checks: [passedAt('test'), passedAt('ui')] }, ...over,
+})
+const answered = (newTasks = [], checks = doneChecks) => ({ newTasks, checks, notes: '' })
+const labels = r => r.calls.map(c => c.label || c.role)
+
+test('an answer that asks for code becomes a task, built before any check runs', async () => {
+  const r = await runLoop(doneArgs({ guidance: 'Fix the text input bug.', priorFixes: [{ title: 'Trim the input', details: 'spaces are kept', files: ['src/in.js'] }] }), happy({
+    planner: ({ prompt, opts }) => {
+      assert.equal(opts.label, 'apply answer')
+      assert.match(prompt, /Guidance the user gave when resuming[\s\S]*Fix the text input bug/)
+      assert.match(prompt, /What the judge last required[\s\S]*Trim the input/)
+      assert.match(prompt, /Tasks already done[\s\S]*"T1"/)
+      return answered([task('A1.1', ['src/in.js'], ['T1'])])
+    },
+    tester: echo,
+  }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(labels(r).slice(0, 3), ['apply answer', 'build A1.1', 'test #1'])
+  // The code changed, so nothing of the earlier pass stands.
+  assert.deepEqual(Object.keys(commandsOf(r.calls[2].prompt)), ['test', 'ui'])
+  assert.ok(r.result.trace.some(t => t.event === 'answer_applied' && t.tasks[0] === 'A1.1'))
+})
+
+test('an answer that needs no code reuses what passed on the same commit and runs only the rest', async () => {
+  const fixed = [doneChecks[0], { ...doneChecks[1], command: 'npm run ui -- --retry' }, { name: 'extra', command: 'npm run extra', kind: 'other', required: true }]
+  const r = await runLoop(doneArgs({ guidance: 'Use --retry.' }), happy({ planner: answered([], fixed), builder: never('builder'), tester: echo }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(commandsOf(r.calls.find(c => c.role === 'tester').prompt), { ui: 'npm run ui -- --retry', extra: 'npm run extra' })
+  assert.deepEqual(r.result.summary.testReused, [`test, from the pass at ${DONE.slice(0, 8)}`])
+  assert.deepEqual(r.result.summary.verification.map(v => v.split(',')[0]), ['passed (exit 0) test', 'passed (exit 0) ui', 'passed (exit 0) extra'])
+  // Everything passed there: no tester at all, but the reviewer and judge still decide.
+  const all = await runLoop(doneArgs({ guidance: 'The judge was wrong about the label.' }), happy({ planner: answered(), builder: never('builder'), tester: never('tester') }))
+  assert.equal(all.result.status, 'ready', all.result.detail)
+  assert.deepEqual(all.roles, ['planner', 'reviewer', 'judge', 'shipper'])
+})
+
+test('a result is reused only when it passed, on this commit, with one repository', async () => {
+  const names = async over => Object.keys(commandsOf((await runLoop(doneArgs(over), happy({ planner: never('planner'), builder: never('builder'), tester: echo }))).calls.find(c => c.role === 'tester').prompt))
+  // A failed check may have failed because of the machine, which the user has fixed since.
+  assert.deepEqual(await names({ lastPass: { headSha: DONE, checks: [passedAt('test'), passedAt('ui', { status: 'failed', exitCode: 1 })] } }), ['ui'])
+  assert.deepEqual(await names({ lastPass: { headSha: 'd'.repeat(40), checks: [passedAt('test'), passedAt('ui')] } }), ['test', 'ui'])
+  assert.deepEqual(await names({ lastPass: { headSha: DONE, checks: [passedAt('test', { command: 'npm test -- one' }), passedAt('ui')] } }), ['test'])
+  const repos = [{ id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'private' }, { id: 'docs', root: '/tmp/docs', primary: false, access: 'read-only', visibility: 'private' }]
+  assert.deepEqual(await names({ repos }), ['test', 'ui'])
+})
+
+test('only the first pass of a resume reuses results; the next one runs every check', async () => {
+  const bad = [...doneChecks, { name: 'extra', command: 'npm run extra -x', kind: 'other', required: true }]
+  const r = await runLoop(doneArgs({ plan: plan({ checks: bad }) }), happy({
+    planner: { checks: [...doneChecks, { ...bad[2], command: 'npm run extra' }], notes: '' }, builder: never('builder'),
+    tester: ctx => (ctx.prompt.includes('extra -x') ? testOut([unrunnableCheck('extra', 'usage', 'npm run extra -x')]) : echo(ctx)),
+  }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(r.calls.filter(c => c.role === 'tester').map(c => Object.keys(commandsOf(c.prompt))), [['extra'], ['test', 'ui', 'extra']])
+})
+
+test('a failing check that runs again after a reuse still closes the gate', async () => {
+  let n = 0
+  const r = await runLoop(doneArgs({ lastPass: { headSha: DONE, checks: [passedAt('test')] }, limits: { maxIterations: 1 } }), happy({
+    planner: never('planner'), tester: () => { n++; return testOut([check('ui', 'failed', [{ id: 'x', message: '' }])]) }, judge: never('judge'), shipper: never('shipper'),
+  }))
+  assert.equal(n, 1)
+  assert.equal(r.result.gatePassed, false)
+  assert.ok(r.result.unresolved.some(u => /check ui failed: x/.test(u)))
+})
+
+test('new tasks get ids no earlier answer used, and an answer keeps to the checks while tasks are pending', async () => {
+  const withAnswer = plan({ checks: doneChecks, tasks: [task('T1', ['src/a.js']), task('A1.1', ['src/b.js'])] })
+  let pattern
+  const again = await runLoop(doneArgs({ plan: withAnswer, completedTaskIds: ['T1', 'A1.1'], guidance: 'One more.' }), happy({
+    planner: ({ opts }) => { pattern = opts.schema.properties.newTasks.items.properties.id.pattern; return answered([task('A2.1', ['src/c.js'])]) }, tester: echo,
+  }))
+  assert.equal(again.result.status, 'ready', again.result.detail)
+  assert.ok(new RegExp(pattern).test('A2.1') && !new RegExp(pattern).test('A1.1') && !new RegExp(pattern).test('T1'))
+  assert.deepEqual(labels(again).slice(0, 2), ['apply answer', 'build A2.1'])
+  const bad = await runLoop(doneArgs({ guidance: 'x' }), happy({ planner: answered([task('A1.1', ['a'], ['T9'])]), builder: never('builder'), tester: never('tester') }))
+  assert.equal(bad.result.terminationReason, 'invalid_plan')
+  const pending = await runLoop(doneArgs({ completedTaskIds: [], guidance: 'x' }), happy({ planner: ({ opts }) => { assert.equal(opts.label, 'revise checks'); return { checks: doneChecks, notes: '' } }, tester: echo }))
+  assert.deepEqual(labels(pending).slice(0, 2), ['revise checks', 'build T1'])
+})
