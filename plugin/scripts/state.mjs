@@ -865,6 +865,8 @@ function loopResume(evs, kept = () => true) {
   const plan = extra.spec && latestPlan(evs)
   if (!plan) return extra
   extra.plan = plan
+  // A revision may change the command of a check an earlier milestone carried; a first plan may not (#123).
+  if (planRevision(evs)) extra.checksRevised = true
   const baseline = latest('tester', e => e.phase === 'baseline')
   if (baseline) {
     // A baseline result for a check whose command was revised since says nothing about the new command.
@@ -909,6 +911,15 @@ function roadmapResume(run, evs) {
   const carried = []
   for (const m of passed) {
     const r = [...results].reverse().find(x => x.milestone === m.id && x.gatePassed === true)
+    // A command this milestone corrected replaces the one an earlier milestone recorded (#123).
+    for (const x of r.checkChanges || []) {
+      const at = carried.findIndex(c => c.name === x.name)
+      if (at < 0) continue
+      carried[at] = { ...carried[at], command: x.to }
+      delete carried[at].covers
+      const now = (r.requiredChecks || []).find(c => c.name === x.name)
+      if (now && now.covers) carried[at].covers = now.covers
+    }
     for (const c of r.requiredChecks || []) {
       if (!['test', 'lint', 'typecheck', 'build'].includes(c.kind)) continue
       if (!carried.some(x => x.name === c.name || x.command === c.command)) carried.push(Object.assign({}, c, { required: true }))
@@ -1388,11 +1399,17 @@ function latestOutput(root, runId, role, where = () => true) {
 // A planner output with tasks is a plan; one with only checks revises the latest plan's checks.
 const isPlan = e => (e.role === 'planner' && e.output && Array.isArray(e.output.tasks)) || (e.role === 'scoper' && e.output && e.output.plan && Array.isArray(e.output.plan.tasks))
 
+// The latest revision of the latest plan's checks: a planner output with checks and no tasks.
+function planRevision(evs) {
+  const last = evs.findLastIndex(isPlan)
+  return last < 0 ? null : evs.slice(last + 1).findLast(e => e.role === 'planner' && e.output && Array.isArray(e.output.checks) && !Array.isArray(e.output.tasks)) || null
+}
+
 function latestPlan(evs) {
   let idx = -1
   evs.forEach((e, i) => { if (isPlan(e)) idx = i })
   if (idx < 0) return null
-  const revision = evs.slice(idx + 1).filter(e => e.role === 'planner' && e.output && Array.isArray(e.output.checks) && !Array.isArray(e.output.tasks)).pop()
+  const revision = planRevision(evs)
   const plan = evs[idx].role === 'scoper' ? evs[idx].output.plan : evs[idx].output
   return revision ? { ...plan, checks: revision.output.checks } : plan
 }
@@ -2075,6 +2092,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     }
     list('Questions:', sum.questions)
     list('Checks that ran once because another check ran the same thing:', sum.mergedChecks)
+    list('Checks of earlier milestones whose command was corrected (old -> new):', sum.changedChecks)
     list('Planned checks that cannot fail, given to the reviewer and judge to read instead:', sum.readOnlyChecks)
     list('Review findings:', sum.findings)
     if (sum.verdict) lines.push(`Judge: ${sum.verdict.split('\n')[0].slice(0, 300)}`)

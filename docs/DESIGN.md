@@ -202,6 +202,20 @@ In an unattended macOS roadmap the display slept and the session locked, and eve
 
 **Rejected.** Classifying a usage error from exit codes alone: tools use the same exit code for usage errors and test failures, so the tester's reading of the output is needed. A run that the tester misreads still fails safely, because an unrunnable check never counts as passing.
 
+## Only a revision changes a carried check's command, and the judge sees it
+
+**Choice.** A milestone keeps the checks of earlier milestones by name.
+When the planner revises the checks and returns a carried one with another command, the new command replaces the old one, in this milestone, in the ones after it, and on resume.
+A first plan that reuses a carried name with another command changes nothing: the carried command stays, and the log says so.
+A new command that exits 0 whatever it shows is refused.
+The judge gets every changed command next to the old one and fails a change that verifies less; the milestone's record, the final report and `/areteloop:status` name both.
+When a revision keeps the command that could not run, the run stops with `check_invalid` or `check_blocked` before another test pass.
+
+**Why.** The carried copy always won, so a planner's correction was dropped without a log line: a milestone failed twice over a missing flag the planner had added every time, after test passes of 141 and 99 minutes that could not have passed (#123).
+A first plan's planner is not shown the carried commands, so the same name there may be a coincidence with a narrower command; in a revision it has the command that ran in front of it.
+
+**Rejected.** Letting any plan replace a carried command: that would weaken an earlier milestone's check by accident, with only the judge to notice.
+
 ## Budgets are checked at boundaries, and time comes from the hook
 
 **Choice.** `--max-minutes` and the token limits (`--max-tokens`, `--max-work-tokens`, `--max-total-tokens`) limit a whole run, across attempts.

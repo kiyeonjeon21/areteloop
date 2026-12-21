@@ -730,7 +730,7 @@ test('a check the shell rejects goes back to the planner, never to a builder, an
   // who could not fix it, and the milestone ended with build_failed.
   let n = 0
   const { result, calls } = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
-    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan()),
+    planner: ({ opts }) => (opts.label === 'revise checks' ? revised : e2ePlan()),
     tester: ({ prompt }) => (prompt.includes('"e2e"') && ++n === 1 ? testOut([check('test'), unrunnableCheck('e2e', 'shell', BAD)]) : testOut([check('test'), ...(prompt.includes('"e2e"') ? [check('e2e')] : [])])),
   }))
   assert.equal(result.status, 'ready')
@@ -744,7 +744,7 @@ test('a check the shell rejects goes back to the planner, never to a builder, an
   // A probe rejected after the build (not at baseline) takes the same path.
   let m = 0
   const probe = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
-    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: probePlan().checks, notes: '' } : probePlan()),
+    planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: probePlan().checks.map(c => (c.name === 'probe' ? { ...c, command: `${c.command} --quoted` } : c)), notes: '' } : probePlan()),
     tester: ({ prompt }) => (!prompt.includes('"probe"') ? testOut([check('suite')]) : ++m === 1 ? testOut([check('suite'), unrunnableCheck('probe', 'shell'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])),
   }))
   assert.equal(probe.result.status, 'ready')
@@ -1195,6 +1195,72 @@ test('a check carried from an earlier milestone and a planned one with the same 
   // The longer time limit of the merged check is kept.
   assert.match(prompt, /"name": "Typecheck"[\s\S]*?"timeoutSeconds": 500/)
   assert.deepEqual(result.summary.mergedChecks, ['Type check -> Typecheck', 'Unit tests again -> test'])
+})
+
+// Issue #123: a revision corrects a carried check's command; nothing else may change it.
+const CARRIED = { name: 'app build', command: 'build-tool build', kind: 'build', required: true, durationSeconds: 5 }
+const planned = (command, over = {}) => [{ name: 'test', command: 'npm test', kind: 'test', required: true }, { name: 'app build', command, kind: 'build', required: true, ...over }]
+const commandsOf = prompt => Object.fromEntries([...prompt.matchAll(/"name": "([^"]+)",\s*"command": "([^"]+)"/g)].map(m => [m[1], m[2]]))
+const echo = ({ prompt }) => testOut(Object.entries(commandsOf(prompt)).map(([name, command]) => ({ ...check(name), command })))
+
+test('a first plan that reuses a carried check\'s name does not change its command', async () => {
+  const { result, calls, logs } = await runLoop(baseArgs({ carriedChecks: [CARRIED] }), happy({ planner: plan({ checks: planned('build-tool build --only one') }), tester: echo }))
+  assert.equal(result.status, 'ready')
+  assert.equal(commandsOf(calls.find(c => c.label === 'test #1').prompt)['app build'], 'build-tool build')
+  assert.ok(logs.some(l => /keeps its command `build-tool build`[\s\S]*only a revision/.test(l)))
+  assert.deepEqual(result.summary.changedChecks, [])
+  assert.equal(result.checkChanges, undefined)
+})
+
+test('a stored revision keeps its corrected command on resume; a stored first plan does not get one', async () => {
+  const args = over => baseArgs({ carriedChecks: [CARRIED], spec: spec(), plan: plan({ checks: planned('build-tool --trust build') }), ...over })
+  const revisedRun = await runLoop(args({ checksRevised: true }), happy({ planner: never('planner'), tester: echo }))
+  assert.equal(commandsOf(revisedRun.calls.find(c => c.role === 'tester').prompt)['app build'], 'build-tool --trust build')
+  assert.deepEqual(revisedRun.result.checkChanges, [{ name: 'app build', from: 'build-tool build', to: 'build-tool --trust build' }])
+  const first = await runLoop(args(), happy({ planner: never('planner'), tester: echo }))
+  assert.equal(commandsOf(first.calls.find(c => c.role === 'tester').prompt)['app build'], 'build-tool build')
+})
+
+test('what the old command covered or returned says nothing about the corrected one', async () => {
+  const head = 'b'.repeat(40)
+  const { result, calls } = await runLoop(baseArgs({
+    repo: { ...baseArgs().repo, headSha: head },
+    carriedChecks: [{ ...CARRIED, covers: ['app', 'lib'] }], spec: spec(), plan: plan({ checks: planned('build-tool --trust build') }), checksRevised: true,
+    priorTest: { headSha: head, checks: [check('test'), { ...check('app build', 'failed', [{ id: 'old', message: '' }]), command: 'build-tool build' }] },
+  }), happy({ planner: never('planner'), tester: echo }))
+  assert.equal(result.requiredChecks.find(c => c.name === 'app build').covers, undefined)
+  assert.deepEqual(result.summary.baselineReused, ['test'])
+  assert.deepEqual(Object.keys(commandsOf(calls.find(c => c.label === 'baseline').prompt)), ['app build'])
+})
+
+test('a revision cannot turn a carried check into one that cannot fail, and may restore the old command', async () => {
+  const resume = checks => runLoop(baseArgs({ carriedChecks: [CARRIED], spec: spec(), plan: plan({ checks: planned('build-tool --trust build') }), checksRevised: true, guidance: 'change the build' }), happy({ planner: { checks, notes: '' }, tester: echo }))
+  const weak = await resume(planned('echo built'))
+  assert.equal(commandsOf(weak.calls.find(c => c.role === 'tester').prompt)['app build'], 'build-tool --trust build')
+  assert.ok(weak.logs.some(l => /exits 0 whatever it shows/.test(l) && /keeps its command/.test(l)))
+  const back = await resume(planned('build-tool build'))
+  assert.equal(commandsOf(back.calls.find(c => c.role === 'tester').prompt)['app build'], 'build-tool build')
+  assert.equal(back.result.checkChanges, undefined)
+  // A revision that leaves the check out does not bring the old command back.
+  const omitted = await resume([planned('')[0]])
+  assert.equal(commandsOf(omitted.calls.find(c => c.role === 'tester').prompt)['app build'], 'build-tool --trust build')
+})
+
+test('no test pass runs a check again whose revision kept the command that could not run', async () => {
+  const same = ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks, notes: '' } : e2ePlan())
+  for (const [kind, reason] of [['usage', 'check_invalid'], ['shell', 'check_invalid'], ['blocked', 'check_blocked']]) {
+    const r = await runLoop(baseArgs(), happy({ planner: same, tester: tester(kind), builder: never('builder') }))
+    assert.equal(r.result.terminationReason, reason, kind)
+    assert.match(r.result.detail, /kept the same command/)
+    assert.equal(r.roles.filter(x => x === 'tester').length, 1, kind)
+  }
+  let n = 0
+  const later = await runLoop(baseArgs(), happy({ planner: same, tester: ctx => (++n === 1 ? testOut([check('test'), check('e2e')]) : tester('usage')(ctx)) }))
+  assert.equal(later.result.terminationReason, 'check_invalid')
+  assert.equal(later.roles.filter(x => x === 'tester').length, 2, 'the baseline and one pass')
+  // The same command under a new name is not a correction either.
+  const renamed = await runLoop(baseArgs(), happy({ planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: e2ePlan().checks.map(c => (c.name === 'e2e' ? { ...c, name: 'e2e again' } : c)), notes: '' } : e2ePlan()), tester: tester('usage') }))
+  assert.equal(renamed.roles.filter(x => x === 'tester').length, 1)
 })
 
 test('merging checks by command keeps a check required if either copy was', async () => {

@@ -690,6 +690,33 @@ test('an attempt whose workflow refused its arguments leaves the run as it was (
   } finally { r.cleanup() }
 })
 
+test('resume carries a corrected check command forward, and marks a revised plan (#123)', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build an app'), r.dir) } finally { process.chdir(cwd) }
+    const add = (role, phase, milestone, output) => addEvent(r.dir, a.runId, { role, phase, iteration: 0, milestone, output })
+    const build = (command, over = {}) => ({ name: 'app build', command, kind: 'build', required: true, ...over })
+    add('roadmapper', 'roadmap', undefined, { summary: 's', questions: [], milestones: ['M1', 'M2', 'M3'].map(id => ({ id, title: id })) })
+    add('recorder', 'milestone', undefined, { result: { milestone: 'M1', gatePassed: true, requiredChecks: [build('old', { covers: ['app', 'lib'] }), { name: 'unit', command: 'u', kind: 'test', required: true, covers: ['app'] }] } })
+    add('recorder', 'milestone', undefined, { result: { milestone: 'M2', gatePassed: true, requiredChecks: [build('new', { covers: ['app'] })], checkChanges: [{ name: 'app build', from: 'old', to: 'new' }, { name: 'unit', from: 'u', to: 'u2' }] } })
+    add('definer', 'define', 'M3', { blockingQuestions: [], acceptanceCriteria: [] })
+    add('planner', 'plan', 'M3', { tasks: [{ id: 'T1' }], checks: [build('new')] })
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', summary: { changedChecks: ['M2 app build: `old` -> `new`'] } }, r.dir)
+    assert.match(status(a.runId, r.dir), /command was corrected \(old -> new\):\n  - M2 app build: `old` -> `new`/)
+    const first = prepare({ phase: 'resume' }, r.dir)
+    assert.deepEqual(first.carriedChecks, [build('new', { covers: ['app'] }), { name: 'unit', command: 'u2', kind: 'test', required: true }])
+    assert.equal(first.resumeMilestone.checksRevised, undefined)
+    add('planner', 'plan', 'M3', { checks: [build('newer')], notes: '' })
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed' }, r.dir)
+    const second = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(second.resumeMilestone.checksRevised, true)
+    assert.equal(second.resumeMilestone.plan.checks[0].command, 'newer')
+  } finally { r.cleanup() }
+})
+
 test('roadmap resume skips passed milestones, carries their checks, and retries a failed one with a full budget', () => {
   const r = tempRepo()
   try {
