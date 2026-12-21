@@ -308,6 +308,20 @@ Not in parallel worktree lanes: they share one device, and a fresh worktree has 
 The rule reached a milestone from the definer's side too (#75): its criteria asked for documents listing test counts "from an actual `make test` run" and a fresh-clone run, which only a builder could write and which the guard refused to builders; the milestone failed twice with every check green. Now the definer, planner and scoper are told that results are the tester's evidence, the reviewer and judge do not block a change for a document without them, and a fresh-clone run is a check the tester runs in the scratch directory.
 Rejected: a `builderMayRun` field set by the planner, which would depend on the same inconsistent labelling; and the latest plan's label only, which would refuse the build again in the next milestone.
 
+## A test pass runs in stages, and stops where it can no longer succeed
+
+**Choice.** After a change, the tester gets the fast checks and the builds first, then the slow checks that failed last time, then the other slow ones.
+A stage runs only when every required check before it passed, apart from failures the baseline already had.
+A check that did not run is listed as not run, and a pass with one never opens the gate: the judge is called only after every required check ran at that HEAD.
+What was not run is neither a failure nor a lack of progress; getting past the fast checks counts as progress.
+`"slowChecks": "always"` runs everything in every pass, for a project where seeing every failure at once is worth the time.
+The baseline and `/areteloop:test` always run everything.
+
+**Why.** In a roadmap whose UI suite took 80 to 95 minutes, four of 18 full passes ran the suite although a lint, a build or a `grep` had failed in the same pass: 475 minutes that could not change the outcome (#125).
+The cost is one more tester call in a pass that has slow checks.
+
+**Rejected.** Running only the slow checks the diff can affect, or the full set once per milestone: the gate means that every required check passed at the final HEAD, and a declared list of paths is a claim.
+
 ## A check that runs past its time limit runs again with a longer one
 
 **Choice.** A check's time limit is what the plan says (default 300 seconds), raised to twice the longest time it has taken in this run or an earlier milestone, at most 30 minutes.

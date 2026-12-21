@@ -23,6 +23,8 @@ export const meta = {
 const PLUGIN = 'areteloop'
 const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper', 'scoper']
 const PATHS = ['auto', 'light', 'full']
+// When the slow checks of a test pass run: once the fast ones and the builds passed, or always.
+const SLOW_CHECKS = ['afterFast', 'always']
 // The light path is for work a single task covers: at most this many files.
 const LIGHT_MAX_FILES = 8
 const MODES = ['plan', 'local', 'pr']
@@ -359,6 +361,8 @@ const S = {
   // Checks near the time limit the planner was asked to split in this invocation, and splits
   // already logged (`split <name>`, `kept <name>`).
   splitAsked: [],
+  // Required checks whose last result in this run, or before a resume, was not a pass.
+  failedLast: new Set(((A.lastPass && A.lastPass.checks) || []).filter(c => c.status !== 'passed').map(c => c.name)),
   // Names of planned checks that could not fail, moved to plan.readFirst.
   readOnlyChecks: [],
   // Commands any plan in this loop called a build (issue #64).
@@ -527,8 +531,11 @@ async function loop() {
       throw halt('judge_blocked', judge.rationale)
     }
 
-    const signature = gate.reasons.slice().sort().join('|')
-    const score = gate.reasons.length
+    // What a pass did not reach is no failure of its own: it neither hides a repeated one nor counts
+    // against progress. Getting past the fast checks is progress, however much fails after them.
+    const failures = gate.reasons.filter(r => r !== notRun(ev))
+    const signature = failures.slice().sort().join('|')
+    const score = (ev.fastFailed ? 10000 : 0) + failures.length
     if (signature === prevSignature) {
       throw halt('repeated_failure', `The same failures were reported in two consecutive iterations:\n${gate.reasons.join('\n')}`)
     }
@@ -889,7 +896,7 @@ function recordHead(out, repo) {
 // `only` limits the run to those checks: a second run with longer limits, or (fresh) the checks a
 // reused baseline lacks.
 // again: 'limits' runs checks again with longer limits, 'missing' asks for checks the last report left out.
-async function testOnce(phaseTitle, it, only, again) {
+async function testOnce(phaseTitle, it, only, again, stage) {
   const baseline = phaseTitle === 'Baseline'
   const retry = again === 'limits'
   const planned = S.plan ? S.plan.checks : []
@@ -917,7 +924,7 @@ async function testOnce(phaseTitle, it, only, again) {
     PARTS.length ? `Also report heads: the HEAD of each other writable repository after the checks (\`git -C <path> rev-parse HEAD\`): ${PARTS.map(r => `${r.id} at ${r.root}`).join(', ')}. workingTreeClean is true only when \`git status --porcelain\` is empty in the repository root and in each of them.` : '',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
-  const label = `${baseline ? 'baseline' : `test #${it}`}${retry ? ', longer limits' : again === 'missing' ? ', left out' : ''}`
+  const label = `${baseline ? 'baseline' : `test #${it}`}${stage === 'slow' ? ', slow checks' : ''}${retry ? ', longer limits' : again === 'missing' ? ', left out' : ''}`
   const out = await call('tester', phaseTitle, it, prompt, TEST_SCHEMA, { label })
   const normalized = normalizeTest(out, checks)
   // Judged against what was known before this run: a check that used to finish well within its
@@ -979,21 +986,64 @@ async function testOrReuse(it) {
   const ran = missing.length ? await runTests('Test', it, missing) : { headSha: S.head, checks: [], workingTreeClean: true, notes: '' }
   const results = S.plan.checks.map(c => {
     const p = passed(c)
-    if (!p) return ran.checks.find(x => x.name === c.name)
+    if (!p) return ran.checks.find(x => x.name === c.name) // none when it was deferred
     return { name: c.name, command: c.command, exitCode: 0, status: 'passed', failures: [], errorKind: 'none', outputExcerpt: '', durationSeconds: p.durationSeconds, attempts: 1, required: c.required }
-  })
+  }).filter(Boolean)
   S.lastTest = Object.assign({}, ran, { checks: results })
   return S.lastTest
 }
 
+// One test pass, in stages (#125): the fast checks and the builds, then the slow checks that failed
+// last time, then the other slow ones. A stage runs only when every required check before it passed:
+// a pass that has failed already cannot open the gate, however long its suites run. What did not run
+// is listed as deferred, and evaluate() and gateOf() never take a pass with one as a pass.
 async function runTests(phaseTitle, it, only) {
-  let { test, atLimit } = await testOnce(phaseTitle, it, only)
+  if (phaseTitle === 'Baseline') return runStage(phaseTitle, it, only)
+  const stages = testStages(only)
+  let test = null
+  for (let i = 0; i < stages.length; i++) {
+    const names = stages[i].map(c => c.name)
+    const part = await runStage(phaseTitle, it, stages.length > 1 || only ? names : undefined, i ? 'slow' : undefined)
+    // A tester that ran more than its stage is not believed about the rest: the stage it belongs to says.
+    if (stages.length > 1) part.checks = part.checks.filter(c => names.includes(c.name))
+    test = !test ? part : Object.assign({}, part, { checks: test.checks.concat(part.checks), workingTreeClean: test.workingTreeClean !== false && part.workingTreeClean !== false })
+    for (const c of part.checks) if (c.status === 'passed') S.failedLast.delete(c.name); else S.failedLast.add(c.name)
+    const rest = stages.slice(i + 1).flat()
+    const ev = evaluate(test)
+    if (rest.length && (ev.failing.length || ev.dirty)) {
+      log(`${rest.length} slow check(s) are not run, because this pass cannot succeed any more: ${rest.map(c => c.name).join(', ')}`)
+      S.trace.push({ iteration: it, event: 'checks_deferred', checks: rest.map(c => c.name) })
+      test = Object.assign({}, test, { fastFailed: !stages[i].some(waitsForFast), deferred: rest.map(c => ({ name: c.name, required: c.required === true })) })
+      break
+    }
+  }
+  S.lastTest = test
+  return test
+}
+
+function testStages(only) {
+  const checks = (S.plan ? S.plan.checks : []).filter(c => !only || only.includes(c.name))
+  if (ONLY === 'test' || A.slowChecks === 'always') return [checks]
+  const first = checks.filter(c => !waitsForFast(c))
+  const slow = checks.filter(c => !first.includes(c))
+  const stages = [first, slow.filter(c => S.failedLast.has(c.name)), slow.filter(c => !S.failedLast.has(c.name))].filter(s => s.length)
+  return stages.length ? stages : [checks]
+}
+
+// A probe of kind e2e counts as slow until it was measured quick: a stage of its own costs a tester.
+// Builds never wait: the suites that drive a built app need them.
+function waitsForFast(c) {
+  return c.kind !== 'build' && (c.slow === true || S.measuredSlow.has(c.name) || (c.kind === 'e2e' && !S.measured.has(c.name)))
+}
+
+async function runStage(phaseTitle, it, only, stage) {
+  let { test, atLimit } = await testOnce(phaseTitle, it, only, undefined, stage)
   // A check the tester ran but left out of its report is asked for once more, before it counts as a
   // failure: sending it to a builder only cost an iteration that found nothing to fix.
   const left = test.checks.filter(c => c.failures.some(f => f.id === 'not-run')).map(c => c.name)
   if (left.length) {
     log(`${left.length} planned check(s) were left out of the tester's report; it runs them again (${left.join(', ')})`)
-    const more = await testOnce(phaseTitle, it, left, 'missing')
+    const more = await testOnce(phaseTitle, it, left, 'missing', stage)
     test = Object.assign({}, more.test, {
       checks: test.checks.map(c => more.test.checks.find(x => x.name === c.name) || c),
       workingTreeClean: test.workingTreeClean !== false && more.test.workingTreeClean !== false,
@@ -1008,14 +1058,13 @@ async function runTests(phaseTitle, it, only) {
     const raised = atLimit.map(x => ({ name: x.c.name, from: x.ranWith, to: limitOf(x.c.name) }))
     log(`${raised.length} required check(s) were still running at their time limit; they run again with longer limits (${raised.map(x => `${x.name}: ${x.from} s to ${x.to} s`).join(', ')})`)
     S.trace.push({ iteration: it, event: 'limits_raised', checks: raised })
-    const again = await testOnce(phaseTitle, it, raised.map(x => x.name), 'limits')
+    const again = await testOnce(phaseTitle, it, raised.map(x => x.name), 'limits', stage)
     test = Object.assign({}, again.test, {
       checks: test.checks.map(c => again.test.checks.find(x => x.name === c.name) || c),
       workingTreeClean: test.workingTreeClean !== false && again.test.workingTreeClean !== false,
     })
     atLimit = again.atLimit
   }
-  if (phaseTitle !== 'Baseline') S.lastTest = test
   return test
 }
 
@@ -1231,7 +1280,9 @@ function evaluate(test) {
   // Success needs positive evidence: at least one required check that passed, or that fails
   // only on failures the baseline already had. An empty report proves nothing.
   const evidence = test.checks.some(c => c.required && c.status === 'passed') || preexisting.length > 0
-  return { pass: failing.length === 0 && !dirty && evidence, failing, dirty, evidence }
+  // A required check this pass did not reach is not evidence of anything.
+  const deferred = (test.deferred || []).filter(c => c.required).map(c => c.name)
+  return { pass: failing.length === 0 && !dirty && evidence && !deferred.length, failing, dirty, evidence, deferred, fastFailed: test.fastFailed === true }
 }
 
 function blockingFindings(r) {
@@ -1242,6 +1293,10 @@ function isBlocking(f) {
   return f.blocking === true && BLOCKING_SEVERITIES.includes(f.severity) && !!f.evidence && !!f.evidence.trim() && !!f.file
 }
 
+function notRun(ev) {
+  return `required check(s) not run, because another one failed first: ${ev.deferred.join(', ')}`
+}
+
 function gateOf(ev, blocking, judge) {
   const reasons = repositoryReasons()
   for (const c of ev.failing) {
@@ -1250,6 +1305,7 @@ function gateOf(ev, blocking, judge) {
   }
   if (ev.dirty) reasons.push('uncommitted changes were left in the working tree')
   if (!ev.evidence) reasons.push('no required verification check passed')
+  if (ev.deferred.length) reasons.push(notRun(ev))
   for (const f of blocking) reasons.push(`blocking finding ${f.id} at ${f.file}:${f.line}`)
   if (ev.pass && !blocking.length) {
     if (!judge) {
@@ -2385,7 +2441,7 @@ function summarize() {
     changedChecks: [...S.checkChanges.values()].map(c => `${c.name}: \`${c.from}\` -> \`${c.to}\``),
     baselineReused: S.baselineReused || [],
     testReused: S.testReused || [],
-    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
+    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`).concat((t.deferred || []).map(c => `not run ${c.name}${c.required ? '' : ' (optional)'}: another check failed first`)) : [],
     readOnlyChecks: S.readOnlyChecks,
     // A slow check that failed and then passed on its own: passed, but worth a look.
     flaky: t ? t.checks.filter(c => c.status === 'passed' && c.attempts > 1).map(c => `${c.name}: failed once, then passed when run on its own`) : [],
@@ -2509,6 +2565,7 @@ function validateArgs(a) {
   }
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
+  if (a.slowChecks !== undefined && !SLOW_CHECKS.includes(a.slowChecks)) p.push(`slowChecks must be one of ${SLOW_CHECKS.join(', ')}`)
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
   if (a.lastPass !== undefined && !(a.lastPass && typeof a.lastPass.headSha === 'string' && Array.isArray(a.lastPass.checks) && a.lastPass.checks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string' && typeof c.status === 'string'))) p.push('lastPass must be {headSha, checks}')
   if (a.priorFixes !== undefined && !(Array.isArray(a.priorFixes) && a.priorFixes.every(f => f && typeof f.title === 'string'))) p.push('priorFixes must be a list of {title, details, files}')

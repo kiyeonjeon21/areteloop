@@ -79,6 +79,11 @@ test('keepAwake takes true, false or "display", and nothing else', () => {
   }
 })
 
+test('slowChecks takes "afterFast" or "always", and nothing else', () => {
+  for (const v of ['afterFast', 'always']) assert.deepEqual(validateConfig({ slowChecks: v }, 'f'), [])
+  for (const v of ['never', '', true, null]) assert.deepEqual(validateConfig({ slowChecks: v }, 'f'), ['f: slowChecks must be "afterFast" or "always"'])
+})
+
 test('the watcher ends when the run stops, its state is gone, or nothing was recorded for its idle limit', () => {
   const now = Date.parse('2026-12-06T12:00:00Z')
   assert.equal(endReason({ status: 'running' }, now - 1000, now), '')

@@ -745,7 +745,7 @@ test('a check the shell rejects goes back to the planner, never to a builder, an
   let m = 0
   const probe = await runLoop(baseArgs({ repo: { ...baseArgs().repo, shell: 'zsh' } }), happy({
     planner: ({ opts }) => (opts.label === 'revise checks' ? { checks: probePlan().checks.map(c => (c.name === 'probe' ? { ...c, command: `${c.command} --quoted` } : c)), notes: '' } : probePlan()),
-    tester: ({ prompt }) => (!prompt.includes('"probe"') ? testOut([check('suite')]) : ++m === 1 ? testOut([check('suite'), unrunnableCheck('probe', 'shell'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])),
+    tester: staged(({ prompt }) => (!prompt.includes('"probe"') ? testOut([check('suite')]) : ++m === 1 ? testOut([check('suite'), unrunnableCheck('probe', 'shell'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')]))),
   }))
   assert.equal(probe.result.status, 'ready')
   assert.ok(probe.calls.some(c => c.label === 'revise checks'))
@@ -878,6 +878,8 @@ test('three substantial lanes cost one integration call, and a conflict rebuilds
 // Baseline and check time limits (issue #24)
 // ---------------------------------------------------------------------------
 
+// `syntax` is an end-to-end probe, so it runs in the stage of the slow checks (#125).
+const staged = respond => ctx => (/"name": "(suite|probe)"/.test(ctx.prompt) ? respond(ctx) : testOut([check('syntax')]))
 const probePlan = (over = {}) => plan({ checks: [
   { name: 'suite', command: 'npm test', kind: 'test', required: true },
   { name: 'probe', command: 'node --test --test-name-pattern=visibility tests/state.test.mjs', kind: 'other', required: true, ...over },
@@ -889,13 +891,14 @@ test('the baseline runs only project-wide checks; probes for the change run afte
   const prompts = []
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: probePlan(),
-    tester: ({ prompt }) => { prompts.push(prompt); return testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])]) },
+    tester: staged(({ prompt }) => { prompts.push(prompt); return testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])]) }),
   }))
   assert.equal(result.status, 'ready')
   const baseline = calls.find(c => c.label === 'baseline').prompt
   assert.match(baseline, /"suite"/)
   assert.doesNotMatch(baseline, /"probe"|"syntax"/)
-  assert.match(calls.find(c => c.label === 'test #1').prompt, /"probe"[\s\S]*"syntax"/)
+  assert.match(calls.find(c => c.label === 'test #1').prompt, /"probe"/)
+  assert.match(calls.find(c => c.label === 'test #1, slow checks').prompt, /"syntax"/)
 })
 
 test('a probe failing after the build is never treated as pre-existing, because the baseline has none', async () => {
@@ -921,11 +924,12 @@ test('a plan with only probes skips the baseline instead of asking the tester to
 test('every check reaches the tester with a time limit, one at a time, stopped at its limit', async () => {
   const { calls } = await runLoop(baseArgs(), happy({
     planner: probePlan({ timeoutSeconds: 5000 }),
-    tester: ({ prompt }) => testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])]),
+    tester: staged(({ prompt }) => testOut([check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])])),
   }))
   const first = calls.find(c => c.label === 'test #1').prompt
   assert.match(first, /"name": "probe"[\s\S]*?"timeoutSeconds": 1800/, 'clamped to the maximum')
-  assert.match(first, /"name": "syntax"[\s\S]*?"timeoutSeconds": 300/, 'the default')
+  assert.match(first, /"name": "suite"[\s\S]*?"timeoutSeconds": 300/, 'the default')
+  assert.match(calls.find(c => c.label === 'test #1, slow checks').prompt, /"name": "syntax"[\s\S]*?"timeoutSeconds": 300/)
   assert.match(first, /one at a time, never two at once/)
   assert.match(first, /Bash tool's timeout set to that limit, at most 600 seconds/)
   assert.match(first, /moves the check to the background, wait for it to finish until its timeoutSeconds have passed/)
@@ -939,11 +943,11 @@ test('a check still running at its limit runs again alone with twice the limit, 
   const prompts = []
   const { result, calls, roles } = await runLoop(baseArgs(), happy({
     planner: probePlan(),
-    tester: ({ prompt }) => {
+    tester: staged(({ prompt }) => {
       prompts.push(prompt)
       if (/Run these verification checks again/.test(prompt)) return testOut([{ ...check('probe'), durationSeconds: 310 }])
       return testOut([check('suite'), ...(prompt.includes('"probe"') ? [timedOut('probe', 300), check('syntax')] : [])])
-    },
+    }),
   }))
   assert.equal(result.status, 'ready')
   assert.equal(roles.filter(r => r === 'builder').length, 1, 'only the planned build')
@@ -982,10 +986,10 @@ test('a check that finished well within its limit before and now does not is han
   let n = 0
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: probePlan(),
-    tester: ({ prompt }) => {
+    tester: staged(({ prompt }) => {
       if (!prompt.includes('"probe"')) return testOut([{ ...check('suite'), durationSeconds: 20 }])
       return ++n === 1 ? testOut([timedOut('suite', 300), check('probe'), check('syntax')]) : testOut([check('suite'), check('probe'), check('syntax')])
-    },
+    }),
   }))
   assert.equal(result.status, 'ready')
   assert.ok(!calls.some(c => /longer limits/.test(c.label)))
@@ -1099,14 +1103,14 @@ test('a check the baseline measures near the limit is split before the build; on
 test('a baseline check still running at its limit runs again with a longer one', async () => {
   const { result, calls } = await runLoop(baseArgs(), happy({
     planner: probePlan(),
-    tester: ({ prompt }) => {
+    tester: staged(({ prompt, opts }) => {
       if (/Run these verification checks again/.test(prompt)) return testOut([{ ...check('suite'), durationSeconds: 450 }])
-      return testOut([prompt.includes('"probe"') ? check('suite') : timedOut('suite', 300), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])])
-    },
+      return testOut([opts.label === 'baseline' ? timedOut('suite', 300) : check('suite'), ...(prompt.includes('"probe"') ? [check('probe'), check('syntax')] : [])])
+    }),
   }))
   assert.equal(result.status, 'ready')
   assert.ok(calls.some(c => c.label === 'baseline, longer limits'))
-  assert.match(calls.find(c => c.label === 'test #1').prompt, /"name": "suite"[\s\S]*?"timeoutSeconds": 900/)
+  assert.match(calls.find(c => c.label === 'test #1, slow checks').prompt, /"name": "suite"[\s\S]*?"timeoutSeconds": 900/)
 })
 
 test('commit shas are constrained by the schema, so a malformed one is retried by the runtime', async () => {
@@ -1399,7 +1403,8 @@ test('builders run fast checks and leave slow suites to the tester: planned slow
   assert.match(slow, /write down how to run it, not a result: the tester's report is the record/)
   assert.match(builder, /## Notes from the planner on the code you will change\nHandlers live in src\/routes/)
   // The tester reports durations, and retries a failing slow check once on its own.
-  const test1 = calls.find(c => c.label === 'test #1').prompt
+  assert.doesNotMatch(calls.find(c => c.label === 'test #1').prompt, /These checks are slow/)
+  const test1 = calls.find(c => c.label === 'test #1, slow checks').prompt
   assert.match(test1, /durationSeconds/)
   assert.match(test1, /These checks are slow: "world", "e2e", "integration"\. If one fails, run it once more on its own/)
   assert.doesNotMatch(calls.find(c => c.label === 'baseline').prompt, /These checks are slow/)
@@ -1643,7 +1648,7 @@ test('an answer that asks for code becomes a task, built before any check runs',
   assert.equal(r.result.status, 'ready', r.result.detail)
   assert.deepEqual(labels(r).slice(0, 3), ['apply answer', 'build A1.1', 'test #1'])
   // The code changed, so nothing of the earlier pass stands.
-  assert.deepEqual(Object.keys(commandsOf(r.calls[2].prompt)), ['test', 'ui'])
+  assert.deepEqual(r.calls.filter(c => c.role === 'tester').map(c => Object.keys(commandsOf(c.prompt))), [['test'], ['ui']])
   assert.ok(r.result.trace.some(t => t.event === 'answer_applied' && t.tasks[0] === 'A1.1'))
 })
 
@@ -1651,7 +1656,7 @@ test('an answer that needs no code reuses what passed on the same commit and run
   const fixed = [doneChecks[0], { ...doneChecks[1], command: 'npm run ui -- --retry' }, { name: 'extra', command: 'npm run extra', kind: 'other', required: true }]
   const r = await runLoop(doneArgs({ guidance: 'Use --retry.' }), happy({ planner: answered([], fixed), builder: never('builder'), tester: echo }))
   assert.equal(r.result.status, 'ready', r.result.detail)
-  assert.deepEqual(commandsOf(r.calls.find(c => c.role === 'tester').prompt), { ui: 'npm run ui -- --retry', extra: 'npm run extra' })
+  assert.deepEqual(r.calls.filter(c => c.role === 'tester').map(c => commandsOf(c.prompt)), [{ extra: 'npm run extra' }, { ui: 'npm run ui -- --retry' }])
   assert.deepEqual(r.result.summary.testReused, [`test, from the pass at ${DONE.slice(0, 8)}`])
   assert.deepEqual(r.result.summary.verification.map(v => v.split(',')[0]), ['passed (exit 0) test', 'passed (exit 0) ui', 'passed (exit 0) extra'])
   // Everything passed there: no tester at all, but the reviewer and judge still decide.
@@ -1661,7 +1666,7 @@ test('an answer that needs no code reuses what passed on the same commit and run
 })
 
 test('a result is reused only when it passed, on this commit, with one repository', async () => {
-  const names = async over => Object.keys(commandsOf((await runLoop(doneArgs(over), happy({ planner: never('planner'), builder: never('builder'), tester: echo }))).calls.find(c => c.role === 'tester').prompt))
+  const names = async over => (await runLoop(doneArgs(over), happy({ planner: never('planner'), builder: never('builder'), tester: echo }))).calls.filter(c => c.role === 'tester').flatMap(c => Object.keys(commandsOf(c.prompt)))
   // A failed check may have failed because of the machine, which the user has fixed since.
   assert.deepEqual(await names({ lastPass: { headSha: DONE, checks: [passedAt('test'), passedAt('ui', { status: 'failed', exitCode: 1 })] } }), ['ui'])
   assert.deepEqual(await names({ lastPass: { headSha: 'd'.repeat(40), checks: [passedAt('test'), passedAt('ui')] } }), ['test', 'ui'])
@@ -1677,7 +1682,7 @@ test('only the first pass of a resume reuses results; the next one runs every ch
     tester: ctx => (ctx.prompt.includes('extra -x') ? testOut([unrunnableCheck('extra', 'usage', 'npm run extra -x')]) : echo(ctx)),
   }))
   assert.equal(r.result.status, 'ready', r.result.detail)
-  assert.deepEqual(r.calls.filter(c => c.role === 'tester').map(c => Object.keys(commandsOf(c.prompt))), [['extra'], ['test', 'ui', 'extra']])
+  assert.deepEqual(r.calls.filter(c => c.role === 'tester').map(c => Object.keys(commandsOf(c.prompt))), [['extra'], ['test', 'extra'], ['ui']])
 })
 
 test('a failing check that runs again after a reuse still closes the gate', async () => {
@@ -1703,4 +1708,124 @@ test('new tasks get ids no earlier answer used, and an answer keeps to the check
   assert.equal(bad.result.terminationReason, 'invalid_plan')
   const pending = await runLoop(doneArgs({ completedTaskIds: [], guidance: 'x' }), happy({ planner: ({ opts }) => { assert.equal(opts.label, 'revise checks'); return { checks: doneChecks, notes: '' } }, tester: echo }))
   assert.deepEqual(labels(pending).slice(0, 2), ['revise checks', 'build T1'])
+})
+
+// ---------------------------------------------------------------------------
+// A test pass in stages (issue #125)
+// ---------------------------------------------------------------------------
+
+const suiteOf = (...extra) => plan({ checks: [
+  { name: 'ui a', command: 'npm run ui:a', kind: 'test', required: true, slow: true },
+  { name: 'lint', command: 'npm run lint', kind: 'lint', required: true },
+  { name: 'ui b', command: 'npm run ui:b', kind: 'test', required: true, slow: true },
+  { name: 'app build', command: 'npm run app', kind: 'build', required: true, slow: true },
+  ...extra,
+] })
+// Fails what `failing(name, pass)` names; the baseline always passes.
+const failingWhen = failing => {
+  const seen = {}
+  return ({ prompt, opts }) => testOut(Object.entries(commandsOf(prompt)).map(([name, command]) => {
+    if (/^baseline/.test(opts.label)) return { ...check(name), command }
+    seen[name] = (seen[name] || 0) + 1
+    return { ...(failing(name, seen[name]) ? check(name, 'failed', [{ id: `${name} ${seen[name]}`, message: '' }]) : check(name)), command }
+  }))
+}
+const passes = r => r.calls.filter(c => c.role === 'tester' && !/^baseline/.test(c.label)).map(c => [c.label, Object.keys(commandsOf(c.prompt))])
+
+test('slow checks run only after the fast checks and the builds passed, those that failed last first', async () => {
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: failingWhen((name, n) => (name === 'lint' && n === 1) || (name === 'ui b' && n < 3)) }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r), [
+    ['test #1', ['lint', 'app build']],
+    ['test #2', ['lint', 'app build']], ['test #2, slow checks', ['ui a', 'ui b']],
+    ['test #3', ['lint', 'app build']], ['test #3, slow checks', ['ui b']],
+    ['test #4', ['lint', 'app build']], ['test #4, slow checks', ['ui b']], ['test #4, slow checks', ['ui a']],
+  ])
+  assert.deepEqual(r.result.trace.filter(t => t.event === 'checks_deferred').map(t => [t.iteration, t.checks]), [[1, ['ui a', 'ui b']], [3, ['ui a']]])
+  // The judge gets one pass with every check at the final HEAD.
+  const evidence = r.calls.find(c => c.role === 'judge').prompt.split('## Verification evidence')[1].split('## Baseline')[0]
+  for (const name of ['lint', 'app build', 'ui a', 'ui b']) assert.match(evidence, new RegExp(`"name": "${name}"`))
+})
+
+test('a pass with checks that were not run never opens the gate, and says which they are', async () => {
+  const r = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ planner: suiteOf(), tester: failingWhen(name => name === 'lint'), reviewer: never('reviewer'), judge: never('judge'), shipper: never('shipper') }))
+  assert.equal(r.result.gatePassed, false)
+  assert.ok(r.result.unresolved.some(u => /not run, because another one failed first: ui a, ui b/.test(u)))
+  assert.ok(r.result.summary.verification.includes('not run ui a: another check failed first'))
+})
+
+test('getting past the fast checks counts as progress, even when more fails after them', async () => {
+  const three = [1, 2, 3].map(n => ({ id: `x${n}`, message: '' }))
+  let pass = 0
+  const tester = ({ prompt, opts }) => {
+    const names = Object.keys(commandsOf(prompt))
+    if (/^baseline/.test(opts.label)) return testOut(names.map(n => check(n)))
+    if (names.includes('lint')) pass++
+    return testOut(names.map(n => (n === 'lint' && pass === 1 ? check(n, 'failed', [{ id: 'l', message: '' }]) : n === 'ui a' && pass < 4 ? check(n, 'failed', three.slice(0, 5 - pass).map(f => ({ ...f, id: `${f.id} ${pass}` }))) : check(n))))
+  }
+  const r = await runLoop(baseArgs({ limits: { maxStalled: 1 } }), happy({ planner: suiteOf(), tester }))
+  assert.equal(r.result.status, 'ready', `${r.result.terminationReason} ${r.result.detail}`)
+})
+
+test('pre-existing failures of a fast check do not hold the slow ones back, optional ones neither', async () => {
+  const old = check('lint', 'failed', [{ id: 'old', message: '' }])
+  const r = await runLoop(baseArgs(), happy({
+    planner: suiteOf({ name: 'style', command: 'npm run style', kind: 'other', required: false }),
+    tester: ({ prompt }) => testOut(Object.keys(commandsOf(prompt)).map(n => (n === 'lint' ? old : n === 'style' ? check(n, 'failed') : check(n)))),
+  }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.equal(passes(r).length, 2)
+})
+
+test('a dirty tree after the fast checks holds the slow ones back', async () => {
+  const r = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ planner: suiteOf(), tester: ctx => ({ ...echo(ctx), workingTreeClean: /^baseline/.test(ctx.opts.label) }), judge: never('judge') }))
+  assert.equal(passes(r).length, 1)
+  assert.equal(r.result.gatePassed, false)
+})
+
+test('a tester that reports checks of a later stage is not believed about them', async () => {
+  const r = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({
+    planner: suiteOf(), judge: never('judge'), shipper: never('shipper'),
+    tester: ({ prompt, opts }) => (/slow checks/.test(opts.label) ? testOut([check('ui a', 'failed'), check('ui b')]) : testOut(['lint', 'app build', 'ui a', 'ui b'].map(n => check(n)))),
+  }))
+  assert.equal(r.result.gatePassed, false)
+  assert.equal(r.result.summary.verification.length, 4)
+})
+
+test('slowChecks "always" runs every check in one pass, as before', async () => {
+  const r = await runLoop(baseArgs({ slowChecks: 'always' }), happy({ planner: suiteOf(), tester: failingWhen((name, n) => name === 'lint' && n === 1) }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r), [['test #1', ['ui a', 'lint', 'ui b', 'app build']], ['test #2', ['ui a', 'lint', 'ui b', 'app build']]])
+  const bad = await runLoop(baseArgs({ slowChecks: 'never' }), happy())
+  assert.equal(bad.result.terminationReason, 'invalid_args')
+})
+
+test('an end-to-end probe measured quick runs with the fast checks; the failed slow checks of a resume come first', async () => {
+  const quick = suiteOf({ name: 'probe', command: 'npm run probe', kind: 'e2e', required: true })
+  const r = await runLoop(baseArgs({ spec: spec(), plan: quick, durations: [{ name: 'probe', seconds: 3, finished: true }], lastPass: { headSha: 'f'.repeat(40), checks: [{ name: 'ui b', command: 'npm run ui:b', exitCode: 1, status: 'failed' }] } }), happy({ planner: never('planner'), tester: echo }))
+  assert.deepEqual(passes(r).map(p => p[1]), [['lint', 'app build', 'probe'], ['ui b'], ['ui a']])
+})
+
+test('the same failure twice is a repeated failure, whatever else was deferred the second time', async () => {
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: ({ prompt, opts }) => testOut(Object.keys(commandsOf(prompt)).map(n => (n === 'ui a' && !/^baseline/.test(opts.label) ? check(n, 'failed', [{ id: 'same', message: '' }]) : check(n)))) }))
+  assert.equal(r.result.terminationReason, 'repeated_failure')
+  assert.equal(r.result.iterations, 2)
+})
+
+test('a slow check that passed again no longer counts as the one that failed last', async () => {
+  // Iteration 2 fixes ui b; the judge sends the work back once, so iteration 3 runs with nothing failing before it.
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: failingWhen((name, n) => name === 'ui b' && n === 1), judge: [verdict('FAIL', { requiredFixes: [{ title: 'more', details: 'x', files: [] }] }), verdict('PASS')] }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r).slice(-2).map(p => p[1]), [['lint', 'app build'], ['ui a', 'ui b']])
+})
+
+test('a tree a slow check left dirty closes the gate, and a resumed pass lists what it deferred', async () => {
+  const dirty = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ planner: suiteOf(), tester: ctx => ({ ...echo(ctx), workingTreeClean: !/slow checks/.test(ctx.opts.label) }), judge: never('judge') }))
+  assert.ok(dirty.result.unresolved.some(u => /uncommitted changes/.test(u)))
+  const lost = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ planner: suiteOf(), tester: ctx => ({ ...echo(ctx), workingTreeClean: /slow checks|baseline/.test(ctx.opts.label) }), judge: never('judge') }))
+  assert.equal(lost.result.gatePassed, false)
+  const three = [...doneChecks, { name: 'extra', command: 'npm run extra', kind: 'other', required: true }]
+  const r = await runLoop(doneArgs({ plan: plan({ checks: three }), lastPass: { headSha: DONE, checks: [passedAt('test')] }, limits: { maxIterations: 1 } }), happy({ planner: never('planner'), tester: testOut([check('extra', 'failed')]), judge: never('judge') }))
+  assert.equal(r.result.terminationReason, 'max_iterations', r.result.detail)
+  assert.deepEqual(r.result.summary.verification.map(v => v.split(/[,:]/)[0]), ['passed (exit 0) test', 'failed (exit 1) extra', 'not run ui'])
 })

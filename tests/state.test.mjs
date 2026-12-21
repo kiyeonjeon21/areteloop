@@ -1715,11 +1715,19 @@ test('roadmap resume hands the next milestone the last passed milestone\'s final
     const check = (name, status) => ({ name, command: `npm run ${name}`, exitCode: status === 'passed' ? 0 : 1, status, failures: [], errorKind: 'none', outputExcerpt: 'long output', durationSeconds: 12 })
     addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { headSha: 'b'.repeat(40), checks: [check('test', 'failed')], workingTreeClean: true } })
     addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { headSha: 'c'.repeat(40), checks: [check('test', 'passed')], workingTreeClean: true } })
+    // The slow checks run in a stage of their own (#125): the pass is every stage at that HEAD.
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { headSha: 'c'.repeat(40), checks: [check('ui', 'passed')], workingTreeClean: true } })
     addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: true, requiredChecks: [] } } })
     finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
     const res = prepare({ phase: 'resume' }, r.dir)
     assert.equal(res.priorTest.headSha, 'c'.repeat(40))
-    assert.deepEqual(res.priorTest.checks, [{ name: 'test', command: 'npm run test', exitCode: 0, status: 'passed', failures: [], durationSeconds: 12 }])
+    assert.deepEqual(res.priorTest.checks, ['test', 'ui'].map(name => ({ name, command: `npm run ${name}`, exitCode: 0, status: 'passed', failures: [], durationSeconds: 12 })))
+    assert.equal(res.slowChecks, undefined)
+    // The setting is read at every resume.
+    mkdirSync(join(r.dir, '.claude'), { recursive: true })
+    writeFileSync(join(r.dir, '.claude', 'areteloop.local.json'), '{"slowChecks": "always"}\n')
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).slowChecks, 'always')
   } finally { r.cleanup() }
 })
 
