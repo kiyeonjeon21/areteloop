@@ -363,6 +363,11 @@ const S = {
   splitAsked: [],
   // Required checks whose last result in this run, or before a resume, was not a pass.
   failedLast: new Set(((A.lastPass && A.lastPass.checks) || []).filter(c => c.status !== 'passed').map(c => c.name)),
+  // The slow checks that passed at one commit, for the passes after it (#125). Runs with registered
+  // repositories keep none: a result there also depends on where the other repositories are.
+  slowPass: A.lastPass && !A.repos ? { headSha: A.lastPass.headSha, checks: A.lastPass.checks.filter(c => c.status === 'passed' && c.exitCode === 0) } : null,
+  // The tester's answer, checked by the plugin hook, on whether only documentation changed since then.
+  onlyDocsSince: false,
   // Names of planned checks that could not fail, moved to plan.readFirst.
   readOnlyChecks: [],
   // Commands any plan in this loop called a build (issue #64).
@@ -896,7 +901,7 @@ function recordHead(out, repo) {
 // `only` limits the run to those checks: a second run with longer limits, or (fresh) the checks a
 // reused baseline lacks.
 // again: 'limits' runs checks again with longer limits, 'missing' asks for checks the last report left out.
-async function testOnce(phaseTitle, it, only, again, stage) {
+async function testOnce(phaseTitle, it, only, again, stage = {}) {
   const baseline = phaseTitle === 'Baseline'
   const retry = again === 'limits'
   const planned = S.plan ? S.plan.checks : []
@@ -924,8 +929,9 @@ async function testOnce(phaseTitle, it, only, again, stage) {
     PARTS.length ? `Also report heads: the HEAD of each other writable repository after the checks (\`git -C <path> rev-parse HEAD\`): ${PARTS.map(r => `${r.id} at ${r.root}`).join(', ')}. workingTreeClean is true only when \`git status --porcelain\` is empty in the repository root and in each of them.` : '',
     !baseline && checks.some(isSlow) ? `These checks are slow: ${checks.filter(isSlow).map(c => `"${c.name}"`).join(', ')}. If one fails, run it once more on its own, after the others, and report the second run with attempts 2. Any other check has attempts 1.` : '',
   ].filter(Boolean).join('\n')
-  const label = `${baseline ? 'baseline' : `test #${it}`}${stage === 'slow' ? ', slow checks' : ''}${retry ? ', longer limits' : again === 'missing' ? ', left out' : ''}`
-  const out = await call('tester', phaseTitle, it, prompt, TEST_SCHEMA, { label })
+  const label = `${baseline ? 'baseline' : `test #${it}`}${stage.slow ? ', slow checks' : ''}${retry ? ', longer limits' : again === 'missing' ? ', left out' : ''}`
+  const out = await call('tester', phaseTitle, it, prompt, TEST_SCHEMA, { label, since: stage.since })
+  if (stage.since) S.onlyDocsSince = out.run.onlyDocsSince === true
   const normalized = normalizeTest(out, checks)
   // Judged against what was known before this run: a check that used to finish well within its
   // limit and now does not is hanging, which is the code's problem, not the limit's.
@@ -1000,10 +1006,14 @@ async function testOrReuse(it) {
 async function runTests(phaseTitle, it, only) {
   if (phaseTitle === 'Baseline') return runStage(phaseTitle, it, only)
   const stages = testStages(only)
+  // The fast checks always run. Their tester also reports whether only documentation changed since the
+  // slow checks last passed; the hook computes the answer from git, so no agent's word skips a check.
+  const base = S.slowPass && stages.length > 1 && !stages[0].some(waitsForFast) && stages.slice(1).flat().some(passedSlow) ? S.slowPass.headSha : ''
+  S.onlyDocsSince = false
   let test = null
   for (let i = 0; i < stages.length; i++) {
     const names = stages[i].map(c => c.name)
-    const part = await runStage(phaseTitle, it, stages.length > 1 || only ? names : undefined, i ? 'slow' : undefined)
+    const part = await runStage(phaseTitle, it, stages.length > 1 || only ? names : undefined, { slow: i > 0, since: i ? '' : base })
     // A tester that ran more than its stage is not believed about the rest: the stage it belongs to says.
     if (stages.length > 1) part.checks = part.checks.filter(c => names.includes(c.name))
     test = !test ? part : Object.assign({}, part, { checks: test.checks.concat(part.checks), workingTreeClean: test.workingTreeClean !== false && part.workingTreeClean !== false })
@@ -1016,9 +1026,25 @@ async function runTests(phaseTitle, it, only) {
       test = Object.assign({}, test, { fastFailed: !stages[i].some(waitsForFast), deferred: rest.map(c => ({ name: c.name, required: c.required === true })) })
       break
     }
+    if (!i && base && S.onlyDocsSince) {
+      const reused = rest.filter(passedSlow)
+      log(`iteration ${it}: only documentation changed since ${short(base)}, where ${reused.length} slow check(s) passed; they are not run again (${reused.map(c => c.name).join(', ')})`)
+      S.trace.push({ iteration: it, event: 'slow_reused', from: base, checks: reused.map(c => c.name) })
+      S.testReused = (S.testReused || []).filter(r => !reused.some(c => r.startsWith(`${c.name}, from`))).concat(reused.map(c => `${c.name}, from the pass at ${short(base)}`))
+      test = Object.assign({}, test, { checks: test.checks.concat(reused.map(c => ({ name: c.name, command: c.command, exitCode: 0, status: 'passed', failures: [], errorKind: 'none', outputExcerpt: '', durationSeconds: passedSlow(c).durationSeconds, attempts: 1, required: c.required, reusedFrom: passedSlow(c).reusedFrom || base }))) })
+      stages.splice(1, stages.length, ...stages.slice(1).map(st => st.filter(c => !reused.includes(c))).filter(st => st.length))
+    }
   }
+  // A pass that reached a slow check is where the next one starts from; a pass that stopped before
+  // them leaves the earlier results, which still hold for the commit they name.
+  const slow = test.checks.filter(c => c.status === 'passed' && (S.plan ? S.plan.checks : []).some(p => p.name === c.name && waitsForFast(p)))
+  if (slow.length && !A.repos && test.workingTreeClean !== false) S.slowPass = { headSha: S.head, checks: slow }
   S.lastTest = test
   return test
+}
+
+function passedSlow(c) {
+  return S.slowPass && S.slowPass.checks.find(x => x.name === c.name && normCommand(x.command) === normCommand(c.command))
 }
 
 function testStages(only) {
@@ -1036,7 +1062,7 @@ function waitsForFast(c) {
   return c.kind !== 'build' && (c.slow === true || S.measuredSlow.has(c.name) || (c.kind === 'e2e' && !S.measured.has(c.name)))
 }
 
-async function runStage(phaseTitle, it, only, stage) {
+async function runStage(phaseTitle, it, only, stage = {}) {
   let { test, atLimit } = await testOnce(phaseTitle, it, only, undefined, stage)
   // A check the tester ran but left out of its report is asked for once more, before it counts as a
   // failure: sending it to a builder only cost an iteration that found nothing to fix.
@@ -1226,7 +1252,7 @@ async function judgeRun(it) {
     S.lastReview ? section('Independent review findings', json(S.lastReview.findings)) : '',
     ...(S.checkChanges.size ? [section('Checks of earlier milestones whose command this milestone changed', `The planner changed the command of these required checks while revising them. Compare the old command with the new one: if the new one verifies less than the old one did, the verdict is FAIL, with a required fix that restores what was lost.\n${json([...S.checkChanges.values()])}`)] : []),
     readFirstSection(),
-    S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.` : '',
+    S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.${S.lastTest.checks.some(c => c.reusedFrom) ? ' A check with reusedFrom passed at that commit, and only documentation changed since, which the plugin computed from git.' : ''}` : '',
     S.judged && movedSince(S.judged) ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`${sinceIn(S.judged)}), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
   ].join('\n')
   const j = await call('judge', 'Judge', it, prompt, JUDGE_SCHEMA, { label: `judge #${it}` })
@@ -1642,7 +1668,7 @@ async function call(role, phaseTitle, it, prompt, schema, opts) {
       agentType: `${PLUGIN}:${role}`,
       label: o.label || role,
       phase: phaseTitle,
-      schema: stamp(schema, phaseTitle, it),
+      schema: stamp(schema, phaseTitle, it, BUDGETED, o.since),
     }
     if (models[i]) options.model = models[i]
     if (o.isolation) options.isolation = o.isolation
@@ -1684,10 +1710,14 @@ function budgetReached() {
   return `The run has used its ${limits}, as the plugin measured when the last agent reported (/areteloop:status shows which).`
 }
 
-function stamp(schema, phaseTitle, it, budgeted = BUDGETED) {
+function stamp(schema, phaseTitle, it, budgeted = BUDGETED, since) {
   const props = { runId: { type: 'string', const: RUN }, phase: { type: 'string', const: phaseTitle.toLowerCase() }, iteration: { type: 'integer', const: it } }
   if (MS) props.milestone = { type: 'string', const: MS.id }
   if (budgeted) props.withinBudget = { type: 'boolean', description: 'true; the plugin checks it against the run\'s limits and tells you when it must be false' }
+  if (since) {
+    props.slowPassedAt = { type: 'string', const: since }
+    props.onlyDocsSince = { type: 'boolean', description: `true when only documentation changed between ${since} and HEAD; the plugin computes it from git and tells you when your value is wrong` }
+  }
   const run = obj(props)
   return Object.assign({}, schema, {
     properties: Object.assign({ run }, schema.properties),
@@ -2321,7 +2351,7 @@ function testSummary(t) {
     headSha: t.headSha,
     heads: t.heads,
     workingTreeClean: t.workingTreeClean,
-    checks: t.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, required: c.required, failures: c.failures.slice(0, 20), durationSeconds: c.durationSeconds, attempts: c.attempts })),
+    checks: t.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, required: c.required, failures: c.failures.slice(0, 20), durationSeconds: c.durationSeconds, attempts: c.attempts, reusedFrom: c.reusedFrom })),
   }
 }
 

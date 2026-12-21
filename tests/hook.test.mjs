@@ -1140,3 +1140,35 @@ test('a lane applied with cherry-pick may have its worktree branch force-deleted
     assert.ok(denied(bash('reviewer', 'git branch -D worktree-lane1', r.dir)), 'read-only role')
   } finally { r.cleanup() }
 })
+
+test('onlyDocsSince is what git says between the two commits, never the tester\'s word (#125)', () => {
+  const r = tempRepo()
+  try {
+    const commit = files => {
+      for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(r.dir, f)), { recursive: true }); writeFileSync(join(r.dir, f), text) }
+      sh(r.dir, 'git', ['add', '-A']); sh(r.dir, 'git', ['commit', '-qm', 'x'])
+    }
+    const since = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim()
+    const say = (slowPassedAt, onlyDocsSince) => screenOutput({ agent_type: 'areteloop:tester', tool_input: { run: { slowPassedAt, onlyDocsSince } }, cwd: r.dir })
+    const is = (base, value, what) => {
+      assert.equal(say(base, value), null, what)
+      assert.match(whyOf(say(base, !value)), new RegExp(`onlyDocsSince is ${value}`), what)
+    }
+    commit({ 'src/long.js': 'export const a = 1\nexport const b = 2\nexport const c = 3\n' })
+    const base = since()
+    is(base, true, 'the same commit')
+    commit({ 'README.md': 'new\n', 'docs/a.rst': 'new\n' })
+    is(base, true, 'documentation')
+    commit({ 'src/x.js': '1\n' })
+    is(base, false, 'code, with documentation')
+    for (const f of ['requirements.txt', 'CMakeLists.txt', 'site/page.mdx', 'tests/fixtures/a.md']) {
+      const at = since(); commit({ [f]: 'x\n' }); is(at, false, f)
+    }
+    const at = since()
+    sh(r.dir, 'git', ['mv', 'src/long.js', 'long.md']); commit({})
+    is(at, false, 'code renamed to a document')
+    is('0'.repeat(40), false, 'an unknown commit')
+    is('--output=x', false, 'not a commit')
+    assert.equal(screenOutput({ agent_type: 'areteloop:tester', tool_input: { run: {} }, cwd: r.dir }), null)
+  } finally { r.cleanup() }
+})

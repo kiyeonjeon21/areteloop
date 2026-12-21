@@ -40,6 +40,8 @@ function makeRuntime(responders, budget) {
     if ('withinBudget' in opts.schema.properties.run.properties) run.withinBudget = responders.withinBudget ? !!responders.withinBudget(ctx) : true
     // So is stopAfterMilestone: set it with a `stopAfterMilestone` responder; otherwise no stop was asked.
     if ('stopAfterMilestone' in opts.schema.properties.run.properties) run.stopAfterMilestone = responders.stopAfterMilestone ? !!responders.stopAfterMilestone(ctx) : false
+    // And onlyDocsSince: set it with an `onlyDocsSince` responder; otherwise code changed.
+    if ('onlyDocsSince' in opts.schema.properties.run.properties) run.onlyDocsSince = responders.onlyDocsSince ? !!responders.onlyDocsSince({ ...ctx, since: run.slowPassedAt }) : false
     const value = { run, ...r }
     const errors = validate(opts.schema, value)
     if (errors.length) throw new Error(`mock for ${role} does not match schema: ${errors.join('; ')}`)

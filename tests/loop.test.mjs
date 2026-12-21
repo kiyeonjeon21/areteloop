@@ -1829,3 +1829,66 @@ test('a tree a slow check left dirty closes the gate, and a resumed pass lists w
   assert.equal(r.result.terminationReason, 'max_iterations', r.result.detail)
   assert.deepEqual(r.result.summary.verification.map(v => v.split(/[,:]/)[0]), ['passed (exit 0) test', 'failed (exit 1) extra', 'not run ui'])
 })
+
+// Slow results after a commit that changed only documentation (issue #125, suggestion 2). The hook
+// computes the answer (hook.test.mjs); here the responder gives it.
+const sendBack = (n = 1) => Array.from({ length: n }, (_, i) => verdict('FAIL', { requiredFixes: [{ title: `fix the guide ${i}`, details: 'x', files: ['GUIDE.md'] }] })).concat(verdict('PASS'))
+
+test('after a documentation commit the slow checks that passed are not run again; the fast ones are', async () => {
+  const asked = []
+  let n = 0
+  const builder = ({ prompt }) => built([...prompt.matchAll(/"id": "([TF][\d.]+)"/g)].map(m => m[1]), sha(10 + n++))
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), builder, tester: echo, judge: sendBack(2), onlyDocsSince: ({ since }) => { asked.push(since); return true } }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r).map(p => p[0]), ['test #1', 'test #1, slow checks', 'test #2', 'test #3'])
+  const first = r.calls.find(c => c.label === 'test #1, slow checks').result.run
+  assert.equal('onlyDocsSince' in first, false, 'asked only where it decides something')
+  // The second reuse builds on the first, and still names the commit the checks really ran at.
+  assert.equal(new Set(asked).size, 2)
+  const judges = r.calls.filter(c => c.role === 'judge').map(c => c.prompt)
+  assert.doesNotMatch(judges[0], /reusedFrom/)
+  for (const j of judges.slice(1)) assert.match(j, new RegExp(`"name": "ui a"[\\s\\S]*?"reusedFrom": "${asked[0]}"[\\s\\S]*which the plugin computed from git`))
+  assert.deepEqual(r.result.summary.testReused, ['ui a', 'ui b'].map(n => `${n}, from the pass at ${asked[1].slice(0, 8)}`))
+  assert.deepEqual(r.result.trace.filter(t => t.event === 'slow_reused').map(t => t.checks), [['ui a', 'ui b'], ['ui a', 'ui b']])
+})
+
+test('code changes, a failed slow check, several repositories and "always" reuse nothing', async () => {
+  const slowRuns = r => passes(r).filter(p => /slow/.test(p[0])).map(p => p[1])
+  const code = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: echo, judge: sendBack() }))
+  assert.deepEqual(slowRuns(code), [['ui a', 'ui b'], ['ui a', 'ui b']])
+  // ui a passed and ui b failed: after a documentation commit only ui b runs.
+  const failed = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: failingWhen((name, n) => name === 'ui b' && n === 1), onlyDocsSince: () => true }))
+  assert.equal(failed.result.status, 'ready', failed.result.detail)
+  assert.deepEqual(slowRuns(failed), [['ui a', 'ui b'], ['ui b']])
+  const never2 = () => { throw new Error('not asked') }
+  const all = await runLoop(baseArgs({ slowChecks: 'always' }), happy({ planner: suiteOf(), tester: echo, judge: sendBack(), onlyDocsSince: never2 }))
+  assert.equal(all.result.status, 'ready', all.result.detail)
+  const repos = [{ id: 'app', root: '/tmp/repo', primary: true, access: 'read-write', visibility: 'private' }, { id: 'docs', root: '/tmp/docs', primary: false, access: 'read-only', visibility: 'private' }]
+  const withRepo = p => ({ ...p, tasks: p.tasks.map(t => ({ ...t, repo: 'app' })) })
+  const multi = await runLoop(baseArgs({ repos }), happy({ planner: withRepo(suiteOf()), tester: echo, judge: sendBack(), onlyDocsSince: never2 }))
+  assert.equal(multi.result.status, 'ready', multi.result.detail)
+})
+
+test('a pass that stopped at the fast checks keeps the earlier slow results; a revised command does not', async () => {
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), tester: failingWhen((name, n) => name === 'lint' && n === 2), judge: sendBack(), onlyDocsSince: () => true }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r).map(p => p[0]), ['test #1', 'test #1, slow checks', 'test #2', 'test #3'])
+  const other = plan({ checks: suiteOf().checks.map(c => (c.name === 'ui a' ? { ...c, command: 'npm run ui:a -- --new' } : c)) })
+  const replanned = await runLoop(baseArgs(), happy({ planner: [suiteOf(), other], tester: echo, judge: [verdict('FAIL', { rootCause: 'architecture', requiredFixes: [] }), verdict('PASS')], onlyDocsSince: () => true }))
+  assert.equal(replanned.result.status, 'ready', replanned.result.detail)
+  assert.deepEqual(passes(replanned).at(-1)[1], ['ui a'])
+})
+
+test('a resume starts from the slow checks that passed before it', async () => {
+  const lastPass = { headSha: 'd'.repeat(40), checks: [passedAt('test'), passedAt('ui')] }
+  const r = await runLoop(doneArgs({ lastPass }), happy({ planner: never('planner'), builder: never('builder'), tester: echo, onlyDocsSince: ({ since }) => since === lastPass.headSha }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r).map(p => p[1]), [['test']])
+})
+
+test('slow checks that left the tree dirty are run again, even after a documentation commit', async () => {
+  let n = 0
+  const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), onlyDocsSince: () => true, tester: ctx => ({ ...echo(ctx), workingTreeClean: !(/slow checks/.test(ctx.opts.label) && n++ === 0) }) }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(passes(r).map(p => p[0]), ['test #1', 'test #1, slow checks', 'test #2', 'test #2, slow checks'])
+})

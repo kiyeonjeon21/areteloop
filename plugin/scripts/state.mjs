@@ -2119,7 +2119,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     }
     list('Questions:', sum.questions)
     list('Checks that ran once because another check ran the same thing:', sum.mergedChecks)
-    list('Checks not run again, because they had passed on the same commit:', sum.testReused)
+    list('Checks not run again, because no code changed since they passed:', sum.testReused)
     list('Checks of earlier milestones whose command was corrected (old -> new):', sum.changedChecks)
     list('Planned checks that cannot fail, given to the reviewer and judge to read instead:', sum.readOnlyChecks)
     list('Review findings:', sum.findings)
