@@ -293,6 +293,15 @@ const PARTS = A.repos ? A.repos.filter(r => !r.primary && r.access === 'read-wri
 // With them, a check may also name the repositories it runs together (\`covers\`, an integration check).
 const PLAN_SCHEMA = A.repos ? withTaskRepos(PARTS.length ? withCheckCovers(PLAN) : PLAN) : PLAN
 const REVISED_SCHEMA = PARTS.length ? withCheckCovers(REVISED_CHECKS) : REVISED_CHECKS
+// The planner's reading of a resume answer (#124): checks, and the tasks the answer asks for. They are
+// `newTasks`, not `tasks`, so the evidence tells them from a new plan (state.mjs isPlan). The runtime
+// enforces their ids, so they cannot repeat an id whose task is already done.
+const answerSchema = n => {
+  const item = PLAN_SCHEMA.properties.tasks.items
+  const id = { type: 'string', pattern: `^A${n}\\.[0-9]+$`, description: `A${n}.1, A${n}.2, ...` }
+  const newTasks = { type: 'array', items: Object.assign({}, item, { properties: Object.assign({}, item.properties, { id }) }), description: 'the code changes the answer asks for that HEAD does not have yet; empty when it needs none' }
+  return Object.assign({}, REVISED_SCHEMA, { properties: Object.assign({ newTasks }, REVISED_SCHEMA.properties), required: ['newTasks'].concat(REVISED_SCHEMA.required) })
+}
 const TEST_SCHEMA = PARTS.length ? withHeads(TEST) : TEST
 // A finding or a required fix names the repository it is in, so its fix goes to that repository's builder.
 const REVIEW_SCHEMA = PARTS.length ? withItemRepo(REVIEW, 'findings') : REVIEW
@@ -406,8 +415,11 @@ async function main() {
   requireChecks()
   await requireRepoChecks(S.iteration)
 
-  // Guidance given on resume reaches the stored plan's checks, which would otherwise be reused as they are.
-  if (A.guidance && A.plan) {
+  // Guidance given on resume reaches the stored plan, which would otherwise be reused as it is: its
+  // checks, and when every task is done, new tasks, so the answer is built before it is tested.
+  if (A.guidance && A.plan && ONLY === 'all' && !pendingTasks(S.plan.tasks).length) {
+    await applyAnswer(S.iteration)
+  } else if (A.guidance && A.plan) {
     await reviseChecks([], 'The user gave guidance when resuming this run. Apply it where it concerns the checks; if it does not, return the checks unchanged.', S.iteration)
   }
 
@@ -469,7 +481,7 @@ async function loop() {
       prevSignature = null
     }
 
-    const test = await runTests('Test', it)
+    const test = it === startIteration ? await testOrReuse(it) : await runTests('Test', it)
     // A check that cannot run is not failing code: it goes back to the planner, never to the
     // builder, and never counts toward repeated_failure or no_progress.
     const blocked = unrunnable(test, ['blocked'])
@@ -948,6 +960,30 @@ async function baselineOrReuse() {
   for (const c of reused) noteDuration(c.name, c.durationSeconds, true)
   const ran = missing.length ? await runTests('Baseline', 0, missing) : { checks: [] }
   return { headSha: here, ...(PARTS.length ? { heads: Object.assign({}, S.heads) } : {}), checks: reused.concat(ran.checks || []), workingTreeClean: ran.workingTreeClean !== false, notes: `reused from ${prior.headSha}` }
+}
+
+// The first pass of a resume that left HEAD where it was (#124): a check that passed on this very commit, with
+// this command, is not run again. One that failed always is, since the user may have fixed the
+// machine rather than the code. Runs with registered repositories test everything: a result there
+// also depends on where the other repositories are.
+async function testOrReuse(it) {
+  const prior = A.lastPass
+  if (!prior || A.repos || !sameSha(prior.headSha, S.head)) return runTests('Test', it)
+  const passed = c => prior.checks.find(x => x.status === 'passed' && x.exitCode === 0 && x.name === c.name && normCommand(x.command) === normCommand(c.command))
+  const reused = S.plan.checks.filter(passed)
+  if (!reused.length) return runTests('Test', it)
+  const missing = S.plan.checks.filter(c => !passed(c)).map(c => c.name)
+  log(`iteration ${it}: ${reused.length} check(s) passed on this commit before and are not run again${missing.length ? `; running ${missing.length} other(s)` : ''}`)
+  S.trace.push({ iteration: it, event: 'test_reused', headSha: S.head, reused: reused.map(c => c.name), ran: missing })
+  S.testReused = reused.map(c => `${c.name}, from the pass at ${short(S.head)}`)
+  const ran = missing.length ? await runTests('Test', it, missing) : { headSha: S.head, checks: [], workingTreeClean: true, notes: '' }
+  const results = S.plan.checks.map(c => {
+    const p = passed(c)
+    if (!p) return ran.checks.find(x => x.name === c.name)
+    return { name: c.name, command: c.command, exitCode: 0, status: 'passed', failures: [], errorKind: 'none', outputExcerpt: '', durationSeconds: p.durationSeconds, attempts: 1, required: c.required }
+  })
+  S.lastTest = Object.assign({}, ran, { checks: results })
+  return S.lastTest
 }
 
 async function runTests(phaseTitle, it, only) {
@@ -2136,13 +2172,47 @@ async function reviseChecks(bad, why, it) {
     'Return the complete list of checks. Keep a check\'s name when it still verifies the same thing, and fix its command. Never drop a required check without one that verifies the same thing. Confirm each new command is accepted by its tool before you return it.',
   ].join('\n')
   const out = await call('planner', 'Plan', it, prompt, REVISED_SCHEMA, { label: 'revise checks' })
+  return takeChecks(out.checks, it)
+}
+
+function takeChecks(checks, it) {
   const before = new Map(S.plan.checks.map(c => [c.name, c.command]))
-  S.plan = settleChecks(Object.assign({}, S.plan, { checks: out.checks }), true)
+  S.plan = settleChecks(Object.assign({}, S.plan, { checks }), true)
   requireChecks()
   const changed = S.plan.checks.filter(c => before.get(c.name) !== c.command).map(c => c.name)
   if (S.baseline) S.baseline = Object.assign({}, S.baseline, { checks: S.baseline.checks.filter(c => !changed.includes(c.name)) })
   S.trace.push({ iteration: it, event: 'checks_revised', changed })
   return changed
+}
+
+// A resume answer when every planned task is done (#124). It used to reach only the checks, so the run
+// tested the unchanged commit first, and built the answer only if a new check happened to fail.
+async function applyAnswer(it) {
+  const n = 1 + Math.max(0, ...S.plan.tasks.map(t => Number((/^A(\d+)\./.exec(t.id) || [])[1]) || 0))
+  const fixes = Array.isArray(A.priorFixes) ? A.priorFixes : []
+  const prompt = [
+    'The user answered when resuming this run, and every planned task is done. Turn the answer into the work still to do.',
+    section('Guidance the user gave when resuming', A.guidance),
+    fixes.length ? section('What the judge last required', `Some of it may be done already: check it against the code at HEAD.\n${json(fixes)}`) : '',
+    section('Specification', json(S.spec)),
+    section('Tasks already done', json(S.plan.tasks.map(t => ({ id: t.id, title: t.title, files: t.files })))),
+    section('Current checks', json(S.plan.checks)),
+    'In newTasks, return a task for each code change the answer asks for, and for each required fix above that HEAD still lacks and the answer does not drop. They are built before any check runs. Return no task when the answer needs no change to the code, for example when it only corrects a command or says that the machine was fixed. Never add a check only to make sure that a request is built: that is what a task is for.',
+    'In checks, return the complete list. Change a check only where the answer concerns it or a new task needs one. Keep a check\'s name when it still verifies the same thing. Never drop a required check without one that verifies the same thing. Confirm each new command is accepted by its tool before you return it.',
+    shellNote(),
+    measuredTimes(true),
+  ].filter(Boolean).join('\n')
+  const out = await call('planner', 'Plan', it, prompt, answerSchema(n), { label: 'apply answer' })
+  const plan = Object.assign({}, S.plan, { tasks: S.plan.tasks.concat(out.newTasks) })
+  const issue = planIssue(plan)
+  if (issue) throw halt('invalid_plan', issue)
+  const readOnly = readOnlyTasks(plan)
+  if (readOnly) throw halt('read_only_repository', readOnly)
+  S.plan = plan
+  const changed = takeChecks(out.checks, it)
+  if (out.newTasks.length) await requireRepoChecks(it)
+  log(`the answer adds ${out.newTasks.length} task(s) and changes ${changed.length} check(s)`)
+  S.trace.push({ iteration: it, event: 'answer_applied', tasks: out.newTasks.map(t => t.id) })
 }
 
 // A check that could not run as written cannot run after a revision that kept its command either, so
@@ -2314,6 +2384,7 @@ function summarize() {
     mergedChecks: S.mergedChecks,
     changedChecks: [...S.checkChanges.values()].map(c => `${c.name}: \`${c.from}\` -> \`${c.to}\``),
     baselineReused: S.baselineReused || [],
+    testReused: S.testReused || [],
     verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
     readOnlyChecks: S.readOnlyChecks,
     // A slow check that failed and then passed on its own: passed, but worth a look.
@@ -2439,6 +2510,8 @@ function validateArgs(a) {
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
+  if (a.lastPass !== undefined && !(a.lastPass && typeof a.lastPass.headSha === 'string' && Array.isArray(a.lastPass.checks) && a.lastPass.checks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string' && typeof c.status === 'string'))) p.push('lastPass must be {headSha, checks}')
+  if (a.priorFixes !== undefined && !(Array.isArray(a.priorFixes) && a.priorFixes.every(f => f && typeof f.title === 'string'))) p.push('priorFixes must be a list of {title, details, files}')
   if (a.checksRevised !== undefined && typeof a.checksRevised !== 'boolean') p.push('checksRevised must be true or false')
   if (a.durations !== undefined && (!Array.isArray(a.durations) || !a.durations.every(d => d && typeof d.name === 'string' && Number.isInteger(d.seconds) && d.seconds > 0))) p.push('durations must be a list of {name, seconds}')
   if (a.carriedChecks !== undefined) {

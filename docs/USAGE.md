@@ -268,6 +268,8 @@ areteloop keeps these apart from failing tests:
 
 Answers you give with `/areteloop:resume` reach the stored plan: the planner applies them to the checks before testing, and builders see them too.
 So "use `--project=unauthenticated` for the e2e check" in a resume answer corrects that command.
+When every planned task is done, the planner also turns the answer, and what the judge last required, into new tasks, and they are built before the checks run.
+A resume does not run a check again that passed on the same commit with the same command; `/areteloop:status` lists those checks. Checks that failed run again.
 Every answer is kept, with when you gave it, and agents read them as a list, oldest first, where a later answer overrides an earlier one: to withdraw an answer, say so in a new one.
 In a roadmap, an answer is for the milestone the run continues with, and reaches that milestone and the ones after it only until it passes: then it is in that milestone's code. An answer given before any milestone started reaches every milestone, and the roadmapper sees every answer when it plans again.
 A check whose command changes loses its old baseline result, so its failures are never treated as pre-existing.

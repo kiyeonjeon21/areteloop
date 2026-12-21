@@ -690,6 +690,41 @@ test('an attempt whose workflow refused its arguments leaves the run as it was (
   } finally { r.cleanup() }
 })
 
+test('resume hands over the last pass, the judge\'s last fixes and the tasks an answer added (#124)', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('all', 'Add a flag'), r.dir) } finally { process.chdir(cwd) }
+    const add = (role, phase, iteration, output) => addEvent(r.dir, a.runId, { role, phase, iteration, output })
+    const c = (name, status = 'passed') => ({ name, command: `run ${name}`, exitCode: status === 'passed' ? 0 : 1, status, failures: [], durationSeconds: 9 })
+    const [old, now] = ['1'.repeat(40), '2'.repeat(40)]
+    const pass = (headSha, checks, clean = true) => ({ headSha, checks, workingTreeClean: clean })
+    const resume = () => { finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir); return prepare({ phase: 'resume' }, r.dir) }
+    add('definer', 'define', 0, { blockingQuestions: [], acceptanceCriteria: [] })
+    add('planner', 'plan', 0, { tasks: [{ id: 'T1' }], checks: [{ name: 'unit', command: 'run unit' }] })
+    add('tester', 'test', 1, pass(old, [c('unit'), c('gone')]))
+    add('tester', 'test', 2, pass(now, [c('unit'), c('ui', 'failed'), c('dirty')]))
+    add('tester', 'test', 2, pass(now, [c('ui')]))
+    add('tester', 'test', 2, pass(now, [c('dirty')], false))
+    add('judge', 'judge', 2, { verdict: 'FAIL', requiredFixes: [{ title: 'Trim', details: '', files: [] }] })
+    const first = resume()
+    assert.equal(first.lastPass.headSha, now)
+    assert.deepEqual(first.lastPass.checks.map(x => `${x.name} ${x.status}`), ['unit passed', 'ui passed'])
+    assert.deepEqual(first.priorFixes.map(f => f.title), ['Trim'])
+    // The answer's tasks join the plan, and only they are pending once the plan's own are done.
+    add('builder', 'build', 1, { status: 'done', completedTaskIds: ['T1'], worktreePath: r.dir })
+    add('planner', 'plan', 0, { newTasks: [{ id: 'A1.1' }], checks: [{ name: 'unit', command: 'run unit2' }], notes: '' })
+    add('judge', 'judge', 3, { verdict: 'PASS', requiredFixes: [{ title: 'left over', details: '', files: [] }] })
+    const second = resume()
+    assert.deepEqual(second.plan.tasks.map(t => t.id), ['T1', 'A1.1'])
+    assert.equal(second.plan.checks[0].command, 'run unit2')
+    assert.deepEqual(second.completedTaskIds, ['T1'])
+    assert.equal(second.priorFixes, undefined)
+  } finally { r.cleanup() }
+})
+
 test('resume carries a corrected check command forward, and marks a revised plan (#123)', () => {
   const r = tempRepo()
   try {
@@ -704,8 +739,9 @@ test('resume carries a corrected check command forward, and marks a revised plan
     add('recorder', 'milestone', undefined, { result: { milestone: 'M2', gatePassed: true, requiredChecks: [build('new', { covers: ['app'] })], checkChanges: [{ name: 'app build', from: 'old', to: 'new' }, { name: 'unit', from: 'u', to: 'u2' }] } })
     add('definer', 'define', 'M3', { blockingQuestions: [], acceptanceCriteria: [] })
     add('planner', 'plan', 'M3', { tasks: [{ id: 'T1' }], checks: [build('new')] })
-    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', summary: { changedChecks: ['M2 app build: `old` -> `new`'] } }, r.dir)
+    finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', summary: { changedChecks: ['M2 app build: `old` -> `new`'], testReused: ['unit, from the pass at 1234'] } }, r.dir)
     assert.match(status(a.runId, r.dir), /command was corrected \(old -> new\):\n  - M2 app build: `old` -> `new`/)
+    assert.match(status(a.runId, r.dir), /passed on the same commit:\n  - unit, from the pass at 1234/)
     const first = prepare({ phase: 'resume' }, r.dir)
     assert.deepEqual(first.carriedChecks, [build('new', { covers: ['app'] }), { name: 'unit', command: 'u2', kind: 'test', required: true }])
     assert.equal(first.resumeMilestone.checksRevised, undefined)
