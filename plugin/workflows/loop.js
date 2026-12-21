@@ -345,6 +345,8 @@ const S = {
   light: A.light === true,
   withinBudget: true,
   mergedChecks: [],
+  // Checks carried from earlier milestones whose command a revision changed: name -> {name, from, to}.
+  checkChanges: new Map(),
   // Checks near the time limit the planner was asked to split in this invocation, and splits
   // already logged (`split <name>`, `kept <name>`).
   splitAsked: [],
@@ -398,7 +400,7 @@ async function main() {
   if (ONLY === 'define') return single('define')
 
   if (!S.plan) S.plan = await makePlan()
-  S.plan = settleChecks(S.plan)
+  S.plan = settleChecks(S.plan, A.checksRevised === true)
   if (ONLY === 'plan' || MODE === 'plan') return report('planned', 'plan_only', 'Plan-only mode: no files were changed.')
 
   requireChecks()
@@ -422,7 +424,8 @@ async function main() {
     const bad = unrunnable(S.baseline, ['blocked', 'usage', 'shell'])
     if (bad.length) {
       log(`${bad.length} required check(s) could not run on the unchanged code; the planner revises them`)
-      await reviseChecks(bad, 'These required checks could not run on the unchanged code: the plugin refused them, the shell rejected the command line, or the tool rejected their options or arguments. A builder cannot fix that, so the commands must change.', 0)
+      const changed = await reviseChecks(bad, 'These required checks could not run on the unchanged code: the plugin refused them, the shell rejected the command line, or the tool rejected their options or arguments. A builder cannot fix that, so the commands must change.', 0)
+      stopIfUnchanged(bad, changed)
       S.baseline = await runTests('Baseline', 0)
       const still = unrunnable(S.baseline, ['blocked'])
       if (still.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard even after revision:\n${describeChecks(still)}`)
@@ -477,7 +480,8 @@ async function loop() {
       if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
       checksRevised = true
       log(`iteration ${it}: ${invalid.length} required check(s) were rejected by the shell or their own tool; the planner revises them`)
-      await reviseChecks(invalid, `These required checks could not run: the shell rejected the command line, or the tool rejected their options or arguments, before running any test. A builder cannot fix that, so the commands must change.`, it)
+      const changed = await reviseChecks(invalid, `These required checks could not run: the shell rejected the command line, or the tool rejected their options or arguments, before running any test. A builder cannot fix that, so the commands must change.`, it)
+      stopIfUnchanged(invalid, changed)
       tasks = []
       continue
     }
@@ -933,7 +937,7 @@ async function baselineOrReuse() {
   const reused = []
   const missing = []
   for (const c of wanted) {
-    const p = prior.checks.find(x => x && (x.name === c.name || sameCommand(x.command, c.command)) && (x.status === 'passed' || x.status === 'failed'))
+    const p = prior.checks.find(x => x && ((x.name === c.name && !S.checkChanges.has(c.name)) || sameCommand(x.command, c.command)) && (x.status === 'passed' || x.status === 'failed'))
     if (p) reused.push({ name: c.name, command: c.command, exitCode: p.exitCode, status: p.status, failures: Array.isArray(p.failures) ? p.failures : [], errorKind: 'none', outputExcerpt: '', durationSeconds: p.durationSeconds, attempts: 1, required: c.required })
     else missing.push(c.name)
   }
@@ -1135,6 +1139,7 @@ async function judgeRun(it) {
     section('Verification evidence (commands and exit codes)', json(testSummary(S.lastTest))),
     S.baseline ? section('Baseline before any change', json(testSummary(S.baseline))) : '',
     S.lastReview ? section('Independent review findings', json(S.lastReview.findings)) : '',
+    ...(S.checkChanges.size ? [section('Checks of earlier milestones whose command this milestone changed', `The planner changed the command of these required checks while revising them. Compare the old command with the new one: if the new one verifies less than the old one did, the verdict is FAIL, with a required fix that restores what was lost.\n${json([...S.checkChanges.values()])}`)] : []),
     readFirstSection(),
     S.lastTest ? `The tester ran the checks above at ${S.lastTest.headSha}. Do not run them again: their exit codes are the verification evidence, and the plugin refuses the slow ones. Re-run a check only when its evidence is in doubt, narrowed to the part in doubt. Spend your time reading the diff and observing what users will notice.` : '',
     S.judged && movedSince(S.judged) ? section('Your previous verdict', `At ${S.judged.head} you returned ${S.judged.verdict} with the fixes below. Check those first (\`git diff ${S.judged.head}..HEAD\`${sinceIn(S.judged)}), then evaluate every criterion and user-visible change again as usual.\n${json(S.judged.requiredFixes)}`) : '',
@@ -1839,12 +1844,13 @@ function markDone(reported, tasks) {
 
 // The plan's checks with earlier milestones' carried in, duplicates merged, composites expanded, and
 // commands that cannot fail moved to the material the reviewer and judge read.
-function settleChecks(plan) {
+// `revised` says that the checks come from a revision, not from a first plan.
+function settleChecks(plan, revised = false) {
   for (const c of Array.isArray(plan.checks) ? plan.checks : []) if (c && c.kind === 'build') S.builds.add(canonical(c.command))
   for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) if (c && c.kind === 'build') S.builds.add(canonical(c.command))
   const readFirst = Array.isArray(plan.readFirst) ? plan.readFirst.slice() : []
   const checks = []
-  for (const c of withCarriedChecks(plan.checks)) {
+  for (const c of withCarriedChecks(plan.checks, revised)) {
     if (!cannotFail(c.command)) { checks.push(c); continue }
     if (!readFirst.some(r => sameCommand(r.command, c.command))) readFirst.push({ name: c.name, command: c.command, why: 'planned as a check, but this command exits 0 whatever it shows' })
     if (!S.readOnlyChecks.includes(c.name)) {
@@ -1870,11 +1876,18 @@ function cannotFail(command) {
 // Earlier milestones' required checks stay required, so a later milestone cannot break them.
 // A check with the same name or the same command as an earlier one is the same check: it runs
 // once, under the earlier name, required if either copy was, with the longer time limit.
-function withCarriedChecks(checks) {
+function withCarriedChecks(checks, revised) {
+  noteCheckChanges(checks, revised)
   // A carried check's measured time is already in S.measured; agents get the check alone.
   const carried = Array.isArray(A.carriedChecks) ? A.carriedChecks.map(c => {
     const x = Object.assign({}, c, { required: true })
     delete x.durationSeconds
+    const change = S.checkChanges.get(c.name)
+    if (change) {
+      x.command = change.to
+      // What the old command covered says nothing about the new one: its planned copy says it.
+      delete x.covers
+    }
     return x
   }) : []
   const out = []
@@ -1892,6 +1905,27 @@ function withCarriedChecks(checks) {
     }
   }
   return expandComposites(withSplits(out))
+}
+
+// A revision that changes a carried check's command replaces it (#123): the planner saw the command
+// that ran and corrected it. A first plan never does: its planner may reuse a name for a narrower
+// command without knowing the check exists. The judge sees every change next to the old command.
+function noteCheckChanges(checks, revised) {
+  for (const c of Array.isArray(A.carriedChecks) ? A.carriedChecks : []) {
+    const p = checks.find(x => x.name === c.name)
+    if (!p) continue
+    const now = S.checkChanges.has(c.name) ? S.checkChanges.get(c.name).to : c.command
+    if (sameCommand(p.command, now)) continue
+    const why = !revised ? 'only a revision of the checks changes the command of an earlier milestone\'s check'
+      : cannotFail(p.command) ? 'the new command exits 0 whatever it shows' : ''
+    if (why) {
+      log(`check "${c.name}" keeps its command \`${now}\` from an earlier milestone, not the planned \`${p.command}\`: ${why}`)
+      continue
+    }
+    if (sameCommand(p.command, c.command)) S.checkChanges.delete(c.name)
+    else S.checkChanges.set(c.name, { name: c.name, from: c.command, to: p.command })
+    log(`check "${c.name}" of an earlier milestone now runs \`${p.command}\` instead of \`${now}\`; the judge compares them`)
+  }
 }
 
 // A required check near the time limit, carried or planned, gives way to the parts that replace it:
@@ -2103,12 +2137,21 @@ async function reviseChecks(bad, why, it) {
   ].join('\n')
   const out = await call('planner', 'Plan', it, prompt, REVISED_SCHEMA, { label: 'revise checks' })
   const before = new Map(S.plan.checks.map(c => [c.name, c.command]))
-  S.plan = settleChecks(Object.assign({}, S.plan, { checks: out.checks }))
+  S.plan = settleChecks(Object.assign({}, S.plan, { checks: out.checks }), true)
   requireChecks()
   const changed = S.plan.checks.filter(c => before.get(c.name) !== c.command).map(c => c.name)
   if (S.baseline) S.baseline = Object.assign({}, S.baseline, { checks: S.baseline.checks.filter(c => !changed.includes(c.name)) })
   S.trace.push({ iteration: it, event: 'checks_revised', changed })
   return changed
+}
+
+// A check that could not run as written cannot run after a revision that kept its command either, so
+// no test pass is spent on it (#123: two passes, 141 and 99 minutes, could not have passed).
+function stopIfUnchanged(bad, changed) {
+  const same = bad.filter(b => S.plan.checks.some(c => c.required && (c.name === b.name ? !changed.includes(c.name) : normCommand(c.command) === normCommand(b.command))))
+  if (!same.length) return
+  if (same.some(c => c.errorKind === 'blocked')) throw halt('check_blocked', `These required checks are refused by the plugin's guard, and their revision kept the same command:\n${describeChecks(same)}`)
+  throw halt('check_invalid', `These required checks could not run as written, and their revision kept the same command, so nothing was run again:\n${describeChecks(same)}`)
 }
 
 function requireChecks() {
@@ -2229,6 +2272,7 @@ function report(status, reason, detail, output) {
     preexistingFailures: S.preexisting,
     // With the planned limit and the longest finished run, so later milestones give the check enough time.
     requiredChecks: S.plan ? S.plan.checks.filter(c => c.required).map(c => carriedCheck(c)) : [],
+    checkChanges: S.checkChanges.size ? [...S.checkChanges.values()] : undefined,
     milestone: MS ? MS.id : undefined,
     // The last test pass, so the next milestone can reuse it as its baseline when HEAD is unchanged.
     finalTest: MS && S.lastTest ? Object.assign(testSummary(S.lastTest), S.docsOnlyHead ? { docsOnlyHead: S.docsOnlyHead } : {}) : undefined,
@@ -2268,6 +2312,7 @@ function summarize() {
     tasks: S.plan ? S.plan.tasks.map(x => `${x.id}: ${x.title}${x.files.length ? ` [${x.files.join(', ')}]` : ''}`) : [],
     checks: S.plan ? S.plan.checks.filter(c => c.required).map(c => `${c.name}: ${c.command}`) : [],
     mergedChecks: S.mergedChecks,
+    changedChecks: [...S.checkChanges.values()].map(c => `${c.name}: \`${c.from}\` -> \`${c.to}\``),
     baselineReused: S.baselineReused || [],
     verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`) : [],
     readOnlyChecks: S.readOnlyChecks,
@@ -2394,6 +2439,7 @@ function validateArgs(a) {
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')
+  if (a.checksRevised !== undefined && typeof a.checksRevised !== 'boolean') p.push('checksRevised must be true or false')
   if (a.durations !== undefined && (!Array.isArray(a.durations) || !a.durations.every(d => d && typeof d.name === 'string' && Number.isInteger(d.seconds) && d.seconds > 0))) p.push('durations must be a list of {name, seconds}')
   if (a.carriedChecks !== undefined) {
     if (!Array.isArray(a.carriedChecks) || !a.carriedChecks.every(c => c && typeof c.name === 'string' && typeof c.command === 'string' && (c.covers === undefined || (Array.isArray(c.covers) && c.covers.every(id => typeof id === 'string'))))) p.push('carriedChecks must be a list of {name, command}')

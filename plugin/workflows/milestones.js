@@ -105,6 +105,7 @@ const S = {
   checkpoint: null,
   withinBudget: true,
   mergedChecks: [],
+  changedChecks: [],
   readOnlyChecks: [],
 }
 
@@ -178,9 +179,10 @@ async function main() {
     log(`milestone ${m.id} passed (${S.passed.size} of ${ms.length} done): ${stat.iterations} iteration(s), ${stat.agentCalls} agent call(s), ${stat.tokens} output tokens`)
     if (SHA.test(String(res.head || ''))) S.head = res.head
     for (const [id, h] of Object.entries(res.heads || {})) if (id in S.heads && SHA.test(String(h || ''))) S.heads[id] = h
-    S.carriedChecks = mergeChecks(S.carriedChecks, res.requiredChecks || [])
+    S.carriedChecks = mergeChecks(withChanges(S.carriedChecks, res.checkChanges), res.requiredChecks || [])
     if (res.finalTest) S.priorTest = res.finalTest
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
+    for (const n of (res.summary && res.summary.changedChecks) || []) if (!S.changedChecks.includes(`${m.id} ${n}`)) S.changedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
     const rest = ms.length - i - 1
     // A person looks at what a checkpoint milestone produced before the rest is built, or before it
@@ -342,7 +344,7 @@ async function runMilestone(m, index, total) {
     S.guidanceUsed = true
   }
   if (resume) {
-    for (const k of ['spec', 'plan', 'baseline', 'completedTaskIds', 'iterationsUsed', 'simplifyDone', 'durations']) {
+    for (const k of ['spec', 'plan', 'baseline', 'completedTaskIds', 'iterationsUsed', 'simplifyDone', 'durations', 'checksRevised']) {
       if (resume[k] !== undefined) childArgs[k] = resume[k]
     }
   }
@@ -415,6 +417,7 @@ async function recordMilestone(m, res, stat) {
     gatePassed: !!(res && res.gatePassed === true),
     head: res && SHA.test(String(res.head || '')) ? res.head : '',
     requiredChecks: res && Array.isArray(res.requiredChecks) ? res.requiredChecks : [],
+    ...(res && Array.isArray(res.checkChanges) ? { checkChanges: res.checkChanges } : {}),
     unresolved: res && Array.isArray(res.unresolved) ? res.unresolved : [],
   }
   // The milestone record also says whether the user asked the roadmap to stop here (issue #47).
@@ -507,6 +510,7 @@ function report(status, reason, detail) {
       questions: S.roadmap ? S.roadmap.questions : [],
       verification: last && last.summary ? last.summary.verification : [],
       mergedChecks: S.mergedChecks,
+      changedChecks: S.changedChecks,
       readOnlyChecks: S.readOnlyChecks,
       verdict: last && last.summary ? last.summary.verdict : '',
     },
@@ -601,6 +605,17 @@ function roadmapIssue(r, kept = []) {
     seen.add(m.id)
   }
   return ''
+}
+
+// A passed milestone's corrections to the commands of earlier checks (#123), which its judge accepted.
+function withChanges(carried, changes) {
+  return carried.map(c => {
+    const change = (changes || []).find(x => x.name === c.name)
+    if (!change) return c
+    const next = Object.assign({}, c, { command: change.to })
+    delete next.covers
+    return next
+  })
 }
 
 // A check keeps its planned limit, its slow mark and the longest time it took in any milestone, so

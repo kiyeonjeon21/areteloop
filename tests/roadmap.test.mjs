@@ -613,3 +613,54 @@ test('a milestone gets only the answers that still concern it, dated, oldest fir
     assert.equal(r.result.terminationReason, 'invalid_args', JSON.stringify(bad))
   }
 })
+
+// ---------------------------------------------------------------------------
+// A carried check whose command is corrected (issue #123)
+// ---------------------------------------------------------------------------
+
+const APP_OLD = 'build-tool build'
+const APP_NEW = 'build-tool --trust-plugins build'
+const appBuild = command => ({ name: 'app build', command, kind: 'build', required: true })
+// From M2 on, the tool rejects the old command.
+function correctedResponders(over = {}) {
+  let id = ''
+  return milestoneResponders({
+    planner: ({ prompt, opts }) => {
+      if (opts.label === 'revise checks') return { checks: [appBuild(APP_NEW)], notes: 'the plugin must be trusted' }
+      id = /milestone (M\d)/.exec(prompt)[1]
+      return plan({ tasks: [task('T1', [`src/${id}.js`])], checks: id === 'M1' ? [appBuild(APP_OLD)] : [{ name: `test-${id}`, command: `npm test -- ${id}`, kind: 'test', required: true }] })
+    },
+    tester: ({ prompt }) => testOut([...prompt.matchAll(/"name": "([^"]+)",\s*"command": "([^"]+)"/g)].map(([, name, command]) => (command === APP_OLD && id !== 'M1'
+      ? { ...check(name, 'error', [], 64), command, errorKind: 'usage', outputExcerpt: 'plugin must be trusted' }
+      : { ...check(name), command }))),
+    ...over,
+  })
+}
+
+test('a revised command replaces the carried one, in this milestone and the ones after it', async () => {
+  const { result, workflows, calls, recorded, logs } = await runRoadmap(roadmapArgs(), correctedResponders())
+  assert.equal(result.status, 'ready', result.detail)
+  assert.equal(calls.filter(c => c.label === 'revise checks').length, 1, 'corrected once, not in every milestone')
+  assert.equal(workflows[1].args.carriedChecks.find(c => c.name === 'app build').command, APP_OLD)
+  assert.equal(workflows[2].args.carriedChecks.find(c => c.name === 'app build').command, APP_NEW)
+  assert.match(calls.filter(c => c.role === 'tester').at(-1).prompt, /--trust-plugins/)
+  // The change is never silent: the log, M2's judge, its record and the report name both commands.
+  assert.ok(logs.some(l => l.includes(APP_OLD) && l.includes(APP_NEW)))
+  const judges = calls.filter(c => c.role === 'judge').map(c => c.prompt)
+  assert.doesNotMatch(judges[0], /changed the command/)
+  assert.match(judges[1], /changed the command[\s\S]*"build-tool build"[\s\S]*"build-tool --trust-plugins build"/)
+  assert.doesNotMatch(judges[2], /changed the command/)
+  const m2 = recorded.find(r => r.result.result && r.result.result.milestone === 'M2').result.result
+  assert.deepEqual(m2.checkChanges, [{ name: 'app build', from: APP_OLD, to: APP_NEW }])
+  assert.deepEqual(result.summary.changedChecks, [`M2 app build: \`${APP_OLD}\` -> \`${APP_NEW}\``])
+})
+
+test('a milestone resumed after a revision gets the corrected command, not the carried one', async () => {
+  const { workflows, calls } = await runRoadmap(roadmapArgs({
+    roadmap: roadmapOut(['M1', 'M2', 'M3']), passedMilestones: [{ id: 'M1' }], carriedChecks: [{ ...appBuild(APP_OLD), covers: ['app', 'lib'] }],
+    resumeMilestone: { id: 'M2', spec: spec(), plan: plan({ checks: [appBuild(APP_NEW)] }), checksRevised: true },
+  }), correctedResponders())
+  assert.equal(workflows[0].args.checksRevised, true)
+  assert.match(calls.find(c => c.role === 'tester').prompt, /--trust-plugins/)
+  assert.deepEqual(workflows[1].args.carriedChecks.find(c => c.name === 'app build'), appBuild(APP_NEW))
+})

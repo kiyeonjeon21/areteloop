@@ -260,6 +260,8 @@ areteloop keeps these apart from failing tests:
 - If a required check cannot run on the unchanged code, the planner revises the checks once and the baseline is measured again. A check the guard still refuses stops the run with `check_blocked`.
 - Checks run in your login shell, through Claude Code's Bash tool, and the planner is told which one. In zsh, an unquoted glob that matches no file stops the command with "no matches found".
 - In the Test phase, a refused check stops the run with `check_blocked`; a check rejected by the shell or by its own tool goes back to the planner once, and if it still fails that way the run stops with `check_invalid`. Neither counts as a failing check, so they never lead to `repeated_failure`.
+  If the planner's revision keeps the same command, the run stops at once instead of running the checks again.
+- A corrected command also replaces the one an earlier milestone of the roadmap recorded for that check. The judge compares the two, and `/areteloop:status` lists them.
 - A check the machine kept from running, such as a UI test behind a locked screen, stops the run with `check_environment`, at baseline or in the Test phase, before any builder is sent after it.
 - A builder that finds a failing check cannot pass whatever the code does, because the command itself is wrong (for example an inline `node -e` script that does not parse), names it instead of failing the build. That check goes back to the planner, within the same one revision per run; the tester then runs the revised command, and its result decides.
 - The tester has to report a refused check as blocked, and only such a check, and a command the shell rejected as `shell`, not as a failing check; the plugin checks both.
