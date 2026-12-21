@@ -741,7 +741,7 @@ test('resume carries a corrected check command forward, and marks a revised plan
     add('planner', 'plan', 'M3', { tasks: [{ id: 'T1' }], checks: [build('new')] })
     finish(a.runId, { status: 'stopped', terminationReason: 'milestone_failed', summary: { changedChecks: ['M2 app build: `old` -> `new`'], testReused: ['unit, from the pass at 1234'] } }, r.dir)
     assert.match(status(a.runId, r.dir), /command was corrected \(old -> new\):\n  - M2 app build: `old` -> `new`/)
-    assert.match(status(a.runId, r.dir), /passed on the same commit:\n  - unit, from the pass at 1234/)
+    assert.match(status(a.runId, r.dir), /no code changed since they passed:\n  - unit, from the pass at 1234/)
     const first = prepare({ phase: 'resume' }, r.dir)
     assert.deepEqual(first.carriedChecks, [build('new', { covers: ['app'] }), { name: 'unit', command: 'u2', kind: 'test', required: true }])
     assert.equal(first.resumeMilestone.checksRevised, undefined)

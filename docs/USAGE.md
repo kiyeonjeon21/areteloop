@@ -208,6 +208,7 @@ Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 
 The tester runs the checks one at a time.
 In a test pass, the fast checks and the builds run first, then the slow checks that failed last time, then the other slow ones; the pass stops at the first of these stages with a failing required check, and lists the rest as not run.
 The gate still needs every required check to pass on the final commit.
+When only Markdown, reStructuredText or AsciiDoc files outside test directories changed since the slow checks last passed, those results stand and only the fast checks run; the plugin computes this from git, and `/areteloop:status` names the checks and the commit.
 Set `slowChecks` to `"always"` to run everything in every pass.
 A check longer than the Bash tool's own limit (10 minutes) is moved to the background by Claude Code, and the tester waits for it until its limit has passed.
 A check still running at its limit is stopped and runs again on its own with twice the limit, on the same code, with no builder in between.

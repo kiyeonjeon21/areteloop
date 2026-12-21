@@ -322,6 +322,21 @@ The cost is one more tester call in a pass that has slow checks.
 
 **Rejected.** Running only the slow checks the diff can affect, or the full set once per milestone: the gate means that every required check passed at the final HEAD, and a declared list of paths is a claim.
 
+## Slow results survive a documentation commit, and git says what one is
+
+**Choice.** When only documentation changed since the slow checks last passed, those that passed are not run again; the fast checks are.
+The tester of the fast checks reports `onlyDocsSince`, and the hook accepts only the answer it computes from `git diff` between that commit and HEAD, as it does for `withinBudget`.
+Documentation here is Markdown, reStructuredText and AsciiDoc outside test and fixture directories.
+A `.txt` file (`requirements.txt`), an `.mdx` file and code renamed to `.md` are not.
+No change at all counts too, for example after a simplification was reverted.
+The judge, the report and `/areteloop:status` name the commit each reused check ran at.
+Runs with registered repositories and `"slowChecks": "always"` reuse nothing.
+
+**Why.** One iteration of a real roadmap changed two Markdown files and cost a 97-minute pass (#125).
+Checks that read documents are fast ones, and those still run.
+
+**Rejected.** Reading the builder's `filesChanged`: a claim would then decide whether a check runs.
+
 ## A check that runs past its time limit runs again with a longer one
 
 **Choice.** A check's time limit is what the plan says (default 300 seconds), raised to twice the longest time it has taken in this run or an earlier milestone, at most 30 minutes.

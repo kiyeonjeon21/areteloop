@@ -9,6 +9,13 @@ import { homedir } from 'node:os'
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
 export const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,80}$/
+// Documentation, for deciding that a slow check's last result still holds (#125): Markdown,
+// reStructuredText and AsciiDoc outside test and fixture directories. Not .txt (requirements.txt,
+// CMakeLists.txt) and not .mdx, which can hold code.
+export function onlyDocs(files) {
+  return files.every(f => /\.(md|rst|adoc)$/i.test(f) && !/(^|\/)(tests?|__tests__|specs?|fixtures?|e2e|snapshots?|__snapshots__)\//i.test(f))
+}
+
 export const ROLES = ['definer', 'planner', 'builder', 'tester', 'reviewer', 'simplifier', 'judge', 'shipper', 'roadmapper', 'scoper']
 export const PATHS = ['auto', 'light', 'full']
 export const MODES = ['plan', 'local', 'pr']

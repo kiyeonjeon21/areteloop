@@ -14,7 +14,7 @@
 
 import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn } from './lib.mjs'
+import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn, onlyDocs } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
@@ -315,6 +315,19 @@ export function screenStopRequest(out, cwd) {
   return deny(`stopAfterMilestone is ${requested} for this run (${requested ? 'the user asked the roadmap to stop after this milestone' : 'no stop was requested'}). Submit again with stopAfterMilestone ${requested}.`)
 }
 
+// The tester's onlyDocsSince decides whether the slow checks' last results stand (#125), so only the
+// answer git gives is accepted. Both names of a renamed file count: code renamed to .md is a change
+// to code. A commit git cannot compare means false.
+export function screenDocsSince(out, cwd) {
+  const { onlyDocsSince: claimed, slowPassedAt: since } = out.run || {}
+  if (typeof claimed !== 'boolean') return null
+  const known = typeof since === 'string' && /^[0-9a-f]{7,40}$/.test(since)
+  const changed = known ? git(['diff', '--name-only', '--no-renames', since, 'HEAD', '--'], cwd, { allowFail: true }) : null
+  const actual = typeof changed === 'string' && onlyDocs(changed.split('\n').filter(Boolean))
+  if (claimed === actual) return null
+  return deny(`onlyDocsSince is ${actual}: ${actual ? 'only documentation changed' : 'more than documentation changed'} between ${known ? since.slice(0, 10) : 'that commit'} and HEAD. Submit again with onlyDocsSince ${actual}.`)
+}
+
 // Screens a plan and a test report against the guard before they are accepted. A denied
 // StructuredOutput makes the agent correct its output and submit it again (docs/RESEARCH.md).
 // - planner: every check must be a command the read-only tester is allowed to run;
@@ -323,7 +336,7 @@ export function screenOutput(input) {
   const role = String(input.agent_type || '')
   const out = input.tool_input || {}
   const cwd = input.cwd || process.cwd()
-  const budget = screenBudget(out, cwd) || screenStopRequest(out, cwd)
+  const budget = screenBudget(out, cwd) || screenStopRequest(out, cwd) || screenDocsSince(out, cwd)
   if (budget) return budget
   // In a run with several writable repositories a builder works in the one its call names
   // (\`repo\`, a schema constant), so its HEAD and commits are checked there.
