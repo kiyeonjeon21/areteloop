@@ -888,21 +888,22 @@ function loopResume(evs, kept = () => true) {
   return extra
 }
 
-// The latest result of each check at the commit the tester last tested, from every pass there: a
+// The latest result of each check at the commit the tester last tested, from every pass and stage there: a
 // resume that builds nothing does not run again what passed on that commit (#124).
 function lastPass(evs) {
   const passes = evs.filter(e => e.role === 'tester' && e.phase === 'test' && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
   if (!passes.length) return null
-  const headSha = passes[passes.length - 1].output.headSha
+  const { headSha, heads } = passes[passes.length - 1].output
+  const at = JSON.stringify(heads || {})
   const byName = new Map()
-  for (const { output } of passes.filter(e => e.output.headSha === headSha)) {
+  for (const { output } of passes.filter(e => e.output.headSha === headSha && JSON.stringify(e.output.heads || {}) === at)) {
     for (const c of output.checks) {
       // What a pass that left the tree dirty showed was not this commit's alone.
       if (output.workingTreeClean === false) byName.delete(c.name)
-      else byName.set(c.name, { name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, durationSeconds: c.durationSeconds })
+      else byName.set(c.name, { name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })
     }
   }
-  return byName.size ? { headSha, checks: [...byName.values()] } : null
+  return { headSha, ...(heads && typeof heads === 'object' ? { heads } : {}), checks: [...byName.values()] }
 }
 
 function checkDurations(checks) {
@@ -955,8 +956,8 @@ function roadmapResume(run, evs) {
   // The last passed milestone's last test pass, so the next milestone's baseline can reuse it when
   // HEAD has not moved since (#73).
   const lastPassed = passed[passed.length - 1]
-  const lastTest = lastPassed && [...evs].reverse().find(e => e.role === 'tester' && e.milestone === lastPassed.id && e.output && Array.isArray(e.output.checks) && typeof e.output.headSha === 'string')
-  if (lastTest) extra.priorTest = { headSha: lastTest.output.headSha, ...(lastTest.output.heads && typeof lastTest.output.heads === 'object' ? { heads: lastTest.output.heads } : {}), checks: lastTest.output.checks.map(c => ({ name: c.name, command: c.command, exitCode: c.exitCode, status: c.status, failures: Array.isArray(c.failures) ? c.failures.slice(0, 20) : [], durationSeconds: c.durationSeconds })) }
+  const lastTest = lastPassed && lastPass(evs.filter(e => e.milestone === lastPassed.id))
+  if (lastTest) extra.priorTest = lastTest
   const next = roadmap.milestones.find(m => !passedSet.has(m.id))
   // Every milestone passed, and the run stopped before shipping (the last one's checkpoint, #71):
   // hand over the last milestone's specification and plan, so the gate can run again before ship.
@@ -1058,6 +1059,8 @@ function workflowArgs(run, phase, facts, extra) {
     limits: run.limits,
     models: run.models,
     path: run.path || undefined,
+    // Read at every start and resume, so a changed setting applies to the next attempt.
+    slowChecks: loadConfig(run.repo.root).config.slowChecks === 'always' ? 'always' : undefined,
     repo: {
       root: run.repo.root,
       baseSha: run.repo.baseSha,

@@ -306,6 +306,7 @@ async function shipFinal(m, index, total) {
     clarifications: answersFor(m) || undefined,
     limits: childLimits(),
     models: A.models || {},
+    ...(A.slowChecks ? { slowChecks: A.slowChecks } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     milestone: { id: m.id, title: m.title, index, total, last: true },
@@ -330,6 +331,7 @@ async function runMilestone(m, index, total) {
     clarifications: answersFor(m) || undefined,
     limits: childLimits(),
     models: A.models || {},
+    ...(A.slowChecks ? { slowChecks: A.slowChecks } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     // A last milestone with a checkpoint does not ship yet: a person looks first (#71).

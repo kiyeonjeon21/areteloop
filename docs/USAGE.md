@@ -206,6 +206,9 @@ After a simplification that changed only documentation (Markdown, reStructuredTe
 
 Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 seconds), raised to twice the longest time the check has taken in this run or an earlier milestone, and at most 1800 seconds (30 minutes).
 The tester runs the checks one at a time.
+In a test pass, the fast checks and the builds run first, then the slow checks that failed last time, then the other slow ones; the pass stops at the first of these stages with a failing required check, and lists the rest as not run.
+The gate still needs every required check to pass on the final commit.
+Set `slowChecks` to `"always"` to run everything in every pass.
 A check longer than the Bash tool's own limit (10 minutes) is moved to the background by Claude Code, and the tester waits for it until its limit has passed.
 A check still running at its limit is stopped and runs again on its own with twice the limit, on the same code, with no builder in between.
 Only a check that used to finish in under half its limit is treated as hanging, and counts as a failing check for the builders to fix.
@@ -316,7 +319,8 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "limits": { "maxIterations": 5, "maxStalled": 2, "maxAgents": 60, "maxParallel": 3 },
   "models": { "builder": "opus", "judge": "fable" },
   "allowCoAuthorTrailer": false,
-  "keepAwake": true
+  "keepAwake": true,
+  "slowChecks": "afterFast"
 }
 ```
 
@@ -329,6 +333,8 @@ It ends when the run ends, is stopped or stops for you (a checkpoint, `needs_rev
 Closing a laptop lid still sleeps the machine; keep the lid open while a run works.
 If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.
 Set it to `false` to let the machine sleep. The standalone runner does not start a watcher.
+
+`slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks and the builds passed, or `"always"`. A changed value applies from the next start or resume.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
 It also runs once, with `ARETELOOP_REASON=newer_plugin_installed`, when a newer areteloop is installed while a run works: the run keeps the version it started with until it is stopped and resumed, and `/areteloop:status` says so while it runs.

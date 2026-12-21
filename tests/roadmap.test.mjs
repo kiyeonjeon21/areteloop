@@ -674,3 +674,8 @@ test('a resumed milestone gets its last pass and the judge\'s last fixes (#124)'
   assert.deepEqual([workflows[0].args.lastPass, workflows[0].args.priorFixes], [lastPass, priorFixes])
   assert.equal(workflows[1].args.lastPass, undefined)
 })
+
+test('every milestone gets the slowChecks setting (#125)', async () => {
+  const { workflows } = await runRoadmap(roadmapArgs({ slowChecks: 'always' }), milestoneResponders())
+  assert.deepEqual(workflows.map(w => w.args.slowChecks), ['always', 'always', 'always'])
+})
