@@ -4,6 +4,17 @@
 
 All notable changes to this project are listed here.
 
+## [0.15.1] - 2026-12-21
+
+### Bug fixes
+
+- **loop:** Let a revision correct the command of a carried check (#128)
+- **loop:** Build a resume answer before testing the unchanged commit (#129)
+
+### Documentation
+
+- Set version 0.15.1
+
 ## [0.15.0] - 2026-12-14
 
 ### Features
