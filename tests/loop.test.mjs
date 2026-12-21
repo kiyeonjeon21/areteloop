@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   runLoop, runRoadmap, baseArgs, happy, spec, plan, task, check, testOut, green, red, built, finding, reviewOut,
   noSimplify, verdict, shipped, sha, unrunnableCheck, countingBudget, integrated,
@@ -139,7 +140,8 @@ test('a simplification that changed only documentation is not tested again; one 
   assert.equal(ms.result.finalTest.docsOnlyHead, sha(5))
   const next = await runLoop(baseArgs({ repo: { ...baseArgs().repo, headSha: sha(5) }, milestone: { ...milestone, id: 'M2', index: 1 }, priorTest: ms.result.finalTest }), happy())
   assert.ok(!next.calls.some(c => c.label === 'baseline'))
-  for (const files of [['README.md', 'src/sum.js'], ['test/fixtures/expected.md'], []]) {
+  // requirements.txt, CMakeLists.txt and MDX pages are not documentation: they change what is built.
+  for (const files of [['README.md', 'src/sum.js'], ['test/fixtures/expected.md'], ['requirements.txt'], ['CMakeLists.txt'], ['site/page.mdx'], []]) {
     const r = await runLoop(baseArgs(), happy({ simplifier: { changed: true, commitSha: sha(5), filesChanged: files, rationale: 'tidy' } }))
     const rs = r.calls.map(c => c.role)
     assert.deepEqual(rs.slice(rs.indexOf('simplifier'), rs.indexOf('simplifier') + 2), ['simplifier', 'tester'], files.join(','))
@@ -1891,4 +1893,10 @@ test('slow checks that left the tree dirty are run again, even after a documenta
   const r = await runLoop(baseArgs(), happy({ planner: suiteOf(), onlyDocsSince: () => true, tester: ctx => ({ ...echo(ctx), workingTreeClean: !(/slow checks/.test(ctx.opts.label) && n++ === 0) }) }))
   assert.equal(r.result.status, 'ready', r.result.detail)
   assert.deepEqual(passes(r).map(p => p[0]), ['test #1', 'test #1, slow checks', 'test #2', 'test #2, slow checks'])
+})
+
+test('the workflow and the plugin mean the same by documentation', () => {
+  // The workflow cannot import, so it has its own copy of lib.mjs onlyDocs.
+  const pattern = file => /\/\\\.\(md[^\n]*?\/i\.test\(f\) && !\S+/.exec(readFileSync(new URL(file, import.meta.url), 'utf8'))[0]
+  assert.equal(pattern('../plugin/workflows/loop.js'), pattern('../plugin/scripts/lib.mjs'))
 })
