@@ -579,12 +579,18 @@ function estimateText(count) {
   const ok = r => Array.isArray(r) && r.length === 2 && r.every(Number.isInteger)
   if (!e || !Number.isInteger(e.milestones) || !ok(e.minutes)) return 'There are no earlier milestones in this repository to estimate the time from.'
   const span = (r, unit, k = 1) => (r[0] === r[1] ? `${r[0] * k}` : `${r[0] * k} to ${r[1] * k}`) + unit
+  // The estimate has the median and the middle half of recent milestones (#127): the usual value
+  // first, then the range it names. An estimate from an older plugin has only a range.
+  const median = e.median || {}
+  const spread = e.spread === 'middle half' ? 'middle half' : 'range'
+  const usual = (key, r, unit, k = 1) => (Number.isInteger(median[key]) && r[0] !== r[1] ? `usually ${median[key] * k}${unit} (${spread} ${span(r, '', k)})` : span(r, unit, k))
   const parts = [
-    `Estimate from ${e.milestones} milestone(s) built in this repository before: ${span(e.minutes, ' minutes')} per milestone`,
-    ok(e.agents) ? `${span(e.agents, ' agent outputs')} each` : '',
-    ok(e.tokens) ? `${span(e.tokens, ' output tokens')} each` : '',
+    `Estimate from the ${e.milestones} most recent milestone(s) built in this repository: ${usual('minutes', e.minutes, ' minutes')} per milestone`,
+    ok(e.agents) ? `${usual('agents', e.agents, ' agent outputs')} each` : '',
+    ok(e.tokens) ? `${usual('tokens', e.tokens, ' output tokens')} each` : '',
   ].filter(Boolean)
-  return `${parts.join(', ')}; about ${span(e.minutes, ' minutes', count)} for these ${count}.`
+  const total = usual('minutes', e.minutes, ' minutes', count)
+  return `${parts.join(', ')}; ${total.startsWith('usually') ? `for these ${count}, ${total}` : `about ${total} for these ${count}`}.`
 }
 
 // With several writable repositories, each milestone lists the ones it changes (at least one), so

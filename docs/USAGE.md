@@ -146,6 +146,7 @@ How the limits are measured:
 When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
 The estimate uses only the 20 most recently passed milestones, as older ones were built by earlier versions and on a smaller project.
 Its range is the middle half of them (25th to 75th percentile, by nearest rank), so one unusually small or large milestone does not widen it; with fewer than 4 milestones it is the full range.
+The report names the usual value first, for example `usually 22 minutes (middle half 15 to 40) per milestone; for these 3, usually 66 minutes (middle half 45 to 120)`.
 `/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.
 While a roadmap runs with unfinished milestones, status also estimates the time they need, for example `Remaining (estimate): 3 milestone(s) x ~22 min = about 66 min (60 to 84 min, middle half, from 12 milestone(s)); one test pass takes about 4 min`.
 That is the number of unfinished milestones times the median milestone's minutes, the range times the same number, and how many milestones it comes from.
@@ -352,6 +353,7 @@ A changed value applies from the next start or resume.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
 It also runs with `ARETELOOP_REASON=screen_taken` when the tester starts a check that takes the screen (`usesScreen`), and with `screen_free` when that tester reports; `/areteloop:status` shows the screen in use meanwhile.
+It also runs once per milestone, with `ARETELOOP_REASON=over_estimate`, when a roadmap milestone has worked past the upper end of the estimate given when the roadmap started or resumed; the detail says which iteration it is in and which checks took the longest, so you can decide whether to let it go on.
 It also runs once, with `ARETELOOP_REASON=newer_plugin_installed`, when a newer areteloop is installed while a run works: the run keeps the version it started with until it is stopped and resumed, and `/areteloop:status` says so while it runs.
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
 For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
