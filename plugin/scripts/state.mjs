@@ -1551,6 +1551,8 @@ export function finalizeRun(root, runId, result) {
   writeJSON(join(dir, 'result.json'), clean)
   run.status = kept.status === 'done' ? 'idle' : kept.status
   run.terminationReason = kept.terminationReason
+  // A tester that never reported leaves the screen marked: the run's end is its end too.
+  delete run.screen
   // A workflow that refused its arguments dispatched nothing, so the run is as it was before the
   // attempt: a finished run stays finished (#105). The attempt itself stays in the history.
   if (kept.terminationReason === 'invalid_args' && last.before && typeof last.before.status === 'string') {
@@ -1602,6 +1604,44 @@ export function newerPluginNote(run, installed = PLUGIN_VERSION) {
 
 // Called by the hook as it records each step: the first time a newer plugin is seen, the run
 // records it in run.json and the user's notifyCommand runs, once per installed version.
+// Checks that take the screen (#126): every one any plan or revision of the run marked usesScreen,
+// in any milestone, so a carried check is known too.
+export function screenChecks(evs) {
+  const out = []
+  for (const e of evs) {
+    if (!['planner', 'scoper'].includes(e.role) || !e.output) continue
+    const checks = e.role === 'scoper' ? e.output.plan && e.output.plan.checks : e.output.checks
+    for (const c of Array.isArray(checks) ? checks : []) {
+      if (c && c.usesScreen === true && typeof c.command === 'string' && !out.some(x => x.name === c.name && x.command === c.command)) out.push({ name: c.name, command: c.command })
+    }
+  }
+  return out
+}
+
+// The user hears when a check takes the screen and when it is free again, once each: run.json holds
+// which tester took it. Started from the hook, which sees the tester's command before it runs.
+export function takeScreen(root, runId, agentId, checks) {
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  if (!run || run.screen || !checks.length) return false
+  run.screen = { since: new Date().toISOString(), agentId: agentId || null, checks }
+  writeJSON(path, run)
+  notify(root, runId, { status: 'running', terminationReason: 'screen_taken', detail: `Checks that take the screen, keyboard and mouse started: ${checks.join(', ')}. areteloop tells you when they finish.` })
+  return true
+}
+
+export function freeScreen(root, runId, agentId) {
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  if (!run || !run.screen || (agentId !== undefined && run.screen.agentId !== agentId)) return false
+  const { since, checks } = run.screen
+  delete run.screen
+  writeJSON(path, run)
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(since)) / 60000))
+  notify(root, runId, { status: 'running', terminationReason: 'screen_free', detail: `The screen is free again: ${checks.join(', ')} finished after ${minutes} min.` })
+  return true
+}
+
 export function noteNewerPlugin(root, runId, installed = PLUGIN_VERSION) {
   const path = join(runDir(root, runId), 'run.json')
   const run = readJSON(path)
@@ -1706,6 +1746,7 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
   run.status = 'stopped'
   run.terminationReason = 'stopped_by_user'
+  delete run.screen
   writeJSON(path, run)
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
@@ -2008,6 +2049,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (newer) lines.push(newer)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
   if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
+  if (run.status === 'running' && run.screen) lines.push(`Screen in use since ${when(run.screen.since, now)}: ${run.screen.checks.join(', ')}`)
   const att = d.attempt
   lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
   if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)

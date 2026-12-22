@@ -344,6 +344,7 @@ Those checks run as the last stage of a pass, together, after every other check 
 With `"screenChecks": "ask"`, the workflow stops with `screen_checks_waiting` before each run of them, naming them and how long they took last time; resuming that run is the user's go for one run of them, on the commit the other checks just passed at.
 A roadmap pauses the milestone in progress instead of failing it, and the go belongs to that milestone only.
 The default, `"always"`, runs them without asking, as before.
+Either way the user's `notifyCommand` hears `screen_taken` when the tester starts such a check and `screen_free` when that tester reports or stops; the plugin hook sees the tester's command before it runs and matches it to the plans' checks as the guard does, so the notice comes from the command itself, not from a guess about when a stage starts.
 
 **Why.** An unattended run took the user's Mac without warning for an 80-minute UI suite, several times a day (#126).
 
