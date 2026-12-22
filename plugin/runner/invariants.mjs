@@ -11,8 +11,8 @@
 
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { git, runDir, loadConfig } from '../plugin/scripts/lib.mjs'
-import { READ_ONLY_ROLES, AI_TRAILER } from '../plugin/scripts/guard.mjs'
+import { git, runDir, loadConfig, readJSON } from '../scripts/lib.mjs'
+import { READ_ONLY_ROLES, AI_TRAILER } from '../scripts/guard.mjs'
 
 // Roles that may change files and commit, on the run branch only.
 const WRITERS = ['builder', 'simplifier']
@@ -34,12 +34,22 @@ export function snapshot(root, runId) {
   }
 }
 
-// Names and sizes of the run's state files: the runner writes them, never an agent.
+// What other processes may write while an agent works: the keep-awake watcher's files and the runner's
+// own log. None of them is evidence.
+const NOT_EVIDENCE = ['awake.json', 'sleep.jsonl', 'runner.log']
+
+// Names and sizes of the run's state files: the runner writes them, never an agent. run.json is
+// compared by content, without the user's request to stop after the milestone, which arrives from
+// another terminal at any time.
 function stateFingerprint(root, runId) {
   if (!runId) return ''
   const dir = runDir(root, runId)
   try {
-    return readdirSync(dir).sort().map(f => `${f}:${statSync(join(dir, f)).size}`).join(',')
+    return readdirSync(dir).filter(f => !NOT_EVIDENCE.includes(f)).sort().map(f => {
+      if (f !== 'run.json') return `${f}:${statSync(join(dir, f)).size}`
+      const { stopAfterMilestone, ...run } = readJSON(join(dir, f), {})
+      return `${f}:${JSON.stringify(run)}`
+    }).join(',')
   } catch {
     return ''
   }

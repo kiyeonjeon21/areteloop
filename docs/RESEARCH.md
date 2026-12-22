@@ -293,6 +293,20 @@ Checked by hand on 2026-12-15 on macOS, before run 61, with one small call to ea
 - **verified** Codex CLI 0.177.3, `codex exec --json`, emits only `thread.started`, `item.completed`, `turn.started` and `turn.completed` events, and none of them carries a model ID. The runner therefore records the model Codex used as `"unknown"`.
 - **verified** `claude -p --output-format json` returns `modelUsage`, keyed by the real model ID: `--model haiku` gave `claude-haiku-5-5`. The runner's Claude Code adapter reports the keys of `modelUsage` and reads no other field for the model.
 
+## Learned while preparing a Codex plugin
+
+Codex CLI 0.177.3 on macOS, 2026-12-22, with a throwaway `CODEX_HOME` and throwaway repositories.
+
+- **docs** Codex installs plugins from marketplaces and accepts Claude-compatible manifests ([Build plugins](https://developers.openai.com/codex/plugins/build)). A plugin's hooks run only after the user trusts them.
+- **verified** Codex reads this repository's `.claude-plugin/marketplace.json`: `codex plugin marketplace add` and `codex plugin add areteloop@areteloop` installed a copy of `plugin/` only.
+- **verified** With both `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json`, Codex uses the first: its version, and its `skills` path (`./codex/skills/`), so the Claude Code skills in `skills/` are not offered. A plugin skill is named `areteloop:<skill>` and Codex knows its file's absolute path (`skills/list` of `codex app-server`).
+- **verified** Codex also loads `hooks/hooks.json`, as untrusted hooks. `"hooks": {}` in `.codex-plugin/plugin.json` keeps them out; `[]` does not.
+- **verified** `claude plugin validate --strict` passes with the additional Codex files.
+- **verified** Inside `codex sandbox`, a second Codex sandbox starts only when its mode is the same as the outer one; with a different mode it fails with `sandbox_apply: Operation not permitted` (exit 71). The runner needs both modes, so it cannot work there.
+- **verified** Commands in the sandbox get `CODEX_SANDBOX=seatbelt` and `CODEX_SANDBOX_NETWORK_DISABLED=1`, no network, and a read-only `.git`; `ps` is refused, and a signal to an outside process gives `EPERM`.
+- **verified** A detached process started in the sandbox lives on after the command returns, with the sandbox still around it.
+- **unverified** Which of these variables Codex sets on Linux.
+
 ## Unverified
 
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.

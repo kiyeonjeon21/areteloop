@@ -293,6 +293,7 @@ export function prepare(input, cwd) {
   const { config, errors, warnings } = loadConfig(root, input.flags || {})
   if (errors.length) throw new UserError(`Invalid configuration:\n${errors.join('\n')}`)
 
+  refuseWhileRunnerWorks(root, [readCurrent(root), input.runId])
   ensureExcluded(root)
 
   const out = (() => {
@@ -1416,6 +1417,71 @@ export function stopKeepAwake(root, runId) {
   return !!pid
 }
 
+// ---------------------------------------------------------------------------
+// The standalone runner's process (plugin/runner)
+// ---------------------------------------------------------------------------
+
+const runnerFile = (root, runId) => join(runDir(root, runId), 'runner.json')
+export const runnerLog = (root, runId) => join(runDir(root, runId), 'runner.log')
+
+// Records the process that works on the run's current attempt, so status can say whether it is still
+// there and stop can end it. A pid alone may be reused, so its start time is kept with it.
+export function noteRunner(root, runId, { pid, harness, log = null }) {
+  const run = readJSON(join(runDir(root, runId), 'run.json'))
+  writeJSON(runnerFile(root, runId), { pid, started: processStart(pid), harness, attempt: run ? run.history.length : 0, log })
+}
+
+// When a process started (ms), 0 when there is no such process, null when this process may not look:
+// inside a coding tool's sandbox `ps` is refused.
+function processStart(pid) {
+  const r = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
+  if (r.error || typeof r.status !== 'number') return null
+  if (r.status !== 0) return 0
+  return Date.parse(`${r.stdout.trim()} UTC`) || null
+}
+
+// The runner of a running run: { state: 'working' | 'gone' | 'unknown', pid, harness, log }, or null
+// when no runner drives the current attempt (the Claude Code plugin does).
+export function runnerOf(root, run) {
+  if (!run || run.status !== 'running') return null
+  const m = readJSON(runnerFile(root, run.runId))
+  if (!m || !Number.isInteger(m.pid) || m.pid <= 1 || m.attempt !== run.history.length) return null
+  const out = state => ({ state, pid: m.pid, harness: m.harness, log: m.log })
+  try { process.kill(m.pid, 0) } catch (e) { if (e.code === 'ESRCH') return out('gone') }
+  const started = processStart(m.pid)
+  if (started === 0) return out('gone')
+  if (started === null || !Number.isFinite(m.started) || !m.started) return out('unknown')
+  // Linux derives the start time from the boot time, which can differ by a second between two reads.
+  return out(Math.abs(started - m.started) <= 2000 ? 'working' : 'gone')
+}
+
+// Two runners in one working tree would build over each other.
+function refuseWhileRunnerWorks(root, ids) {
+  for (const id of ids) {
+    if (typeof id !== 'string' || !SAFE_ID.test(id)) continue
+    const r = runnerOf(root, readJSON(join(runDir(root, id), 'run.json')))
+    if (r && r.state !== 'gone') throw new UserError(`Run ${id} is still being worked on by the areteloop runner (process ${r.pid}). Wait for it to finish, or stop it first.`)
+  }
+}
+
+// How long stop waits for a runner to end the agents it started and exit; it gives them 2 seconds.
+const RUNNER_STOP_MS = 10 * 1000
+
+// Ends the run's runner, which ends its agents. Nothing else is changed until it is gone: an agent
+// still working could commit after the run is marked stopped.
+function stopRunner(root, run) {
+  const r = runnerOf(root, run)
+  if (!r || r.state === 'gone') return false
+  if (r.state === 'unknown') throw new UserError(`Run ${run.runId} has a runner (process ${r.pid}) that cannot be checked from here, so nothing was changed. Run this outside the coding tool's sandbox.`)
+  try { process.kill(r.pid, 'SIGTERM') } catch (e) { if (e.code !== 'ESRCH') throw new UserError(`The runner of run ${run.runId} (process ${r.pid}) could not be stopped (${e.code}); nothing was changed.`) }
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  for (const end = Date.now() + RUNNER_STOP_MS; Date.now() < end;) {
+    if (runnerOf(root, run).state === 'gone') return true
+    Atomics.wait(wait, 0, 0, 100)
+  }
+  throw new UserError(`The runner of run ${run.runId} (process ${r.pid}) did not end within ${RUNNER_STOP_MS / 1000} seconds; the run was not marked stopped.`)
+}
+
 function resolveBase(root, base, facts) {
   if (base) {
     const sha = git(['rev-parse', '--verify', '-q', `${base}^{commit}`], root, { allowFail: true })
@@ -1797,6 +1863,9 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
     writeJSON(path, run)
     return `Run ${id} will stop after the milestone in progress passes or fails its quality gate. Nothing else changes; /areteloop:resume builds the next milestone later.`
   }
+  const ended = stopRunner(root, run)
+  // The runner may have finished the run in the meantime: its own result stands.
+  if (ended && readJSON(path).status !== 'running') return `Run ${id} ended before it could be stopped.\n\n${status(id, cwd)}`
   closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
   run.status = 'stopped'
   run.terminationReason = 'stopped_by_user'
@@ -1809,7 +1878,7 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   releaseParticipants(run)
   stopKeepAwake(root, id)
   notify(root, id, { status: 'stopped', terminationReason: 'stopped_by_user', detail: '' })
-  return [`Run ${id} is marked stopped.${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
+  return [`Run ${id} is marked stopped.${ended ? ' Its runner and the agents it started were ended.' : ''}${removed.length ? ` Removed its leftover build worktrees: ${removed.join(', ')}.` : ''}`, '', status(id, cwd)].join('\n')
 }
 
 export function note(runId, pair, cwd) {
@@ -1928,7 +1997,7 @@ export function statusData(runId, cwd) {
     }
     recovery = { problems, notes: problems.length ? [] : repoChanges(run, ev).notes }
   }
-  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones, remaining, passSeconds }
+  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones, remaining, passSeconds, runner: runnerOf(root, run) }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -2118,6 +2187,13 @@ export function status(runId, cwd, { asJson = false } = {}) {
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
   if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
   if (run.status === 'running' && run.screen) lines.push(`Screen in use since ${when(run.screen.since, now)}: ${run.screen.checks.join(', ')}`)
+  if (d.runner) {
+    const { state, pid, harness, log } = d.runner
+    const says = state === 'working' ? `working (process ${pid}, ${harness})`
+      : state === 'gone' ? `no longer working (process ${pid} is gone, ${harness}). Resume the run to continue it`
+      : `process ${pid} (${harness}); whether it is still working cannot be checked from here`
+    lines.push(`Runner: ${says}${log ? `; log ${log}` : ''}`)
+  }
   const att = d.attempt
   lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
   if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)

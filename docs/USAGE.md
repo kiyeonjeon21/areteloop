@@ -465,15 +465,15 @@ It never applies to a repository that already has commits.
 
 ## Other coding tools
 
-The same loop runs with other coding-agent CLIs through `areteloop`, a command-line runner in this repository (`runner/`).
+The same loop runs with other coding-agent CLIs through `areteloop`, a command-line runner in this repository (`plugin/runner/`).
 It drives the plugin's own workflow scripts, schemas, gate, run state and reports; only the agents come from the other tool.
 
 ```sh
 git clone https://github.com/kiyeonjeon21/areteloop && cd your-project
-node /path/to/areteloop/runner/cli.mjs run "Add a --shout flag" --harness codex
-node /path/to/areteloop/runner/cli.mjs run "Add a --shout flag" --harness opencode --harness-model google/gemini-3.6-flash
-node /path/to/areteloop/runner/cli.mjs roadmap docs/SPEC.md --auto --until M1 --harness codex
-node /path/to/areteloop/runner/cli.mjs status
+node /path/to/areteloop/plugin/runner/cli.mjs run "Add a --shout flag" --harness codex
+node /path/to/areteloop/plugin/runner/cli.mjs run "Add a --shout flag" --harness opencode --harness-model google/gemini-3.6-flash
+node /path/to/areteloop/plugin/runner/cli.mjs roadmap docs/SPEC.md --auto --until M1 --harness codex
+node /path/to/areteloop/plugin/runner/cli.mjs status
 ```
 
 | Tool | How the runner calls it | Answer format | Sandbox |
@@ -481,6 +481,21 @@ node /path/to/areteloop/runner/cli.mjs status
 | Codex (`codex exec`) | one ephemeral session per agent | enforced by `--output-schema` (converted to OpenAI's strict form) | read-only for the definer, planner, reviewer, roadmapper, scoper and shipper; the workspace for the tester and judge; the workspace and `.git` for the builder and simplifier |
 | OpenCode (`opencode run`) | one session per agent; needs `--harness-model` | asked for in the prompt, checked by the runner | none of its own: read-only roles use its `plan` agent |
 | Claude Code (`claude -p`) | one session per agent | asked for in the prompt, checked by the runner | read-only roles get no edit tools |
+
+`--detach` starts the run in the background and returns at once with the run id, the branch and the path of the log (`runner.log` in the run's directory).
+The run goes on when the terminal or the coding tool that started it is closed.
+`status` names the runner's process and says whether it is still working; `stop` ends it together with the agents it started, and `stop --after-milestone` lets a roadmap finish its current milestone.
+While a runner works on a run, nothing else starts or resumes in that repository.
+
+With `-` in place of the text, the requirement and areteloop's own flags are read from standard input, so no shell quoting touches them; the runner's flags (`--harness`, `--harness-model`, `--agent-timeout`, `--detach`) stay on the command line:
+
+```sh
+node /path/to/areteloop/plugin/runner/cli.mjs run - --harness codex --detach < requirement.txt
+```
+
+The runner refuses to start inside Codex's sandbox: its agents need the network and set up a sandbox of their own, which macOS refuses within another.
+Run it in a terminal, or approve running it outside the sandbox.
+Like the plugin, the runner keeps the machine from idle sleep while a run works (see `keepAwake`).
 
 `--agent-timeout MINUTES` limits how long one agent call may run; the default is 240 minutes (4 hours).
 A call still running at the limit is ended, and the run stops with `agent_timeout`: its detail names the role and the limit, the call is not retried, and no later agent runs.

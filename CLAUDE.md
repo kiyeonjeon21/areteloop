@@ -21,7 +21,7 @@ Everything else (docs, tests, tooling) stays out of what users install.
 - Workflows are plain JavaScript; the runtime forbids imports, filesystem access, `Date.now()`, `Math.random()` and argument-less `new Date()`.
 - `plugin/agents/*.md`: one role per file. Read-only roles must not get Edit or Write tools.
 - `plugin/skills/*/SKILL.md`: entry points. They share `plugin/references/procedure.md`, which `state.mjs procedure` prints into the skill; `${CLAUDE_PLUGIN_ROOT}` is not substituted inside it. Never inject plugin files with `cat`: manual mode blocks reading files outside the project.
-- `plugin/scripts/state.mjs`: the only writer of run state. `plugin/scripts/hook.mjs`: hook entry and evidence recorder. `plugin/scripts/guard.mjs`: the permission guard. `plugin/scripts/lib.mjs`: shared helpers. `plugin/scripts/awake.mjs`: the keep-awake watcher, the one process that outlives a command; besides its pid file it writes only the run's `sleep.jsonl`.
+- `plugin/scripts/state.mjs`: the only writer of run state. `plugin/scripts/hook.mjs`: hook entry and evidence recorder. `plugin/scripts/guard.mjs`: the permission guard. `plugin/scripts/lib.mjs`: shared helpers. `plugin/runner/`: the same loop with other coding tools' agents, `cli.mjs` its entry point; with `--detach` it too outlives a command. `plugin/scripts/awake.mjs`: the keep-awake watcher, which outlives a command; besides its pid file it writes only the run's `sleep.jsonl`.
 
 ## Development rules
 
@@ -43,6 +43,7 @@ It syntax-checks the scripts, runs all tests, and validates the plugin (`--stric
 
 - `tests/loop.test.mjs`: workflow scenarios with mocked agents. Every new branch in `loop.js` gets a scenario.
 - `tests/hook.test.mjs`, `tests/state.test.mjs`: guard, recorder, redaction and state, against throwaway git repositories.
+- `tests/runner.test.mjs`, `tests/detach.test.mjs`: the standalone runner with fake tools (`tests/fake-tools.mjs`), and its own process: detached runs, status and stop.
 - `tests/topology.test.mjs`: single-repository and monorepo behavior (Cargo, JavaScript workspaces, several services) that multi-repository work must not change, and a stored copy of every agent prompt of a single-repository run in `tests/fixtures/single-repo-calls.json`. A prompt change shows up as a diff there; review it, then regenerate with `UPDATE_GOLDEN=1 node --test tests/topology.test.mjs`.
 - `tests/multirepo.test.mjs` (registry and read-only repositories), `tests/writable.test.mjs` (writable repositories: branches, guard, hook, gate, integration checks), `tests/recovery.test.mjs` (resume, stop and status across repositories) and `tests/hardening.test.mjs` (commands built to get around the guard, read-only snapshots, disclosure) against throwaway repositories and mocked workflows. Any change near the repository rules in `guard.mjs`, `hook.mjs`, `startBranches`, `repositoryReasons`, the resume checks in `state.mjs` or the disclosure and snapshot helpers in `lib.mjs` needs a mutation that one of them catches.
 - Before a mutation in gate or guard logic is considered covered, break it on purpose and confirm a test fails.

@@ -227,7 +227,7 @@ Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
 
 ## Other coding tools
 
-`runner/cli.mjs` runs the same loop with Codex or OpenCode instead of Claude Code: the same workflow scripts, schemas, gate, run state and reports, with each tool's agents behind an adapter and a git-state check before and after every agent call in place of the plugin's hook.
+`plugin/runner/cli.mjs` runs the same loop with Codex or OpenCode instead of Claude Code: the same workflow scripts, schemas, gate, run state and reports, with each tool's agents behind an adapter and a git-state check before and after every agent call in place of the plugin's hook.
 See [Other coding tools](docs/USAGE.md#other-coding-tools).
 
 ## Limitations

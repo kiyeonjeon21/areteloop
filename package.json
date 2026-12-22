@@ -9,13 +9,12 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "for f in plugin/scripts/*.mjs runner/*.mjs runner/adapters/*.mjs; do node --check $f || exit 1; done && node --test && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"
+    "check": "for f in plugin/scripts/*.mjs plugin/runner/*.mjs plugin/runner/adapters/*.mjs; do node --check $f || exit 1; done && node --test && claude plugin validate --strict plugin && claude plugin validate .claude-plugin/marketplace.json"
   },
   "bin": {
-    "areteloop": "runner/cli.mjs"
+    "areteloop": "plugin/runner/cli.mjs"
   },
   "files": [
-    "runner/",
     "plugin/",
     "README.md",
     "LICENSE"

@@ -491,7 +491,7 @@ A separate backfill command: the numbers would stay wrong until someone knew to 
 
 `"keepAwake": "display"` adds `-d` on macOS, so the display stays on as well: `-i` alone let the display sleep and the session lock in an unattended run, and every UI test then failed at launch; its user kept `caffeinate -d` running by hand for the rest of the run ([#111](https://github.com/kiyeonjeon21/areteloop/issues/111)). It is not the default, because most runs need no screen. On Linux it runs the same `systemd-inhibit` command as `true`; its effect on the screen there is unverified.
 
-**Exception.** The plugin otherwise runs no process that outlives a command. The watcher holds no data, serves nothing and writes only its pid file and `sleep.jsonl`, and the rules above end it, so a session that dies without ending the run leaves it running for at most three hours.
+**Exception.** Apart from a detached runner (below), the plugin otherwise runs no process that outlives a command. The watcher holds no data, serves nothing and writes only its pid file and `sleep.jsonl`, and the rules above end it, so a session that dies without ending the run leaves it running for at most three hours.
 
 **Rejected.** Keeping the machine awake from the hook while agents run: hooks run only around tool calls, and a long test suite or a long model turn has none.
 
@@ -531,7 +531,7 @@ The constraints made the core output impossible to verify, so the loop optimized
 
 ## Other coding tools run the same scripts, and the guard checks what they left
 
-**Choice.** A runner (`runner/`) loads the plugin's workflow scripts and supplies what Claude Code supplies to them: `agent()`, `parallel()`, `workflow()` and a budget.
+**Choice.** A runner (`plugin/runner/`) loads the plugin's workflow scripts and supplies what Claude Code supplies to them: `agent()`, `parallel()`, `workflow()` and a budget.
 Each agent call goes to another tool's headless mode through an adapter, with the role's own instructions.
 The answer is validated against the same schema and screened by the hook's own checks, called directly, and evidence is recorded with the hook's own `record`.
 Without a hook before each command, the guard becomes two layers: the tool's sandbox, and a comparison of git and run state before and after every agent call, which throws the output away and stops the run with `guard_violation` when a role changed what it may not.
@@ -543,6 +543,21 @@ Porting the plugin to each tool's own plugin format would have moved the loop in
 
 **Rejected.** A guard inside each tool's hooks: Codex and Antigravity have deny hooks, OpenCode has plugins, but each needs files in the user's project or home configuration, and the before-and-after check works the same for every tool.
 Parallel worktree lanes and `pr` mode in the first version: both need the runner to manage worktrees and pushes itself, and the sequential path is the one every tool can run.
+
+## A detached runner records its own process
+
+**Choice.** With `--detach` the command prepares the run, starts itself again as a process of its own, and returns once that process has recorded its pid and start time in the run's `runner.json`.
+The process takes up only the attempt that was prepared for it.
+`status` reports it as working, gone or not checkable; `stop` signals it, waits until it is gone, and only then marks the run stopped; a new run or a resume is refused while it works.
+
+**Why.** A run takes minutes to hours, and a coding tool that starts one should not have to hold a command open for it.
+A pid alone may have been reused by the time someone stops a run, and signalling it could end an unrelated process, so the start time must match too.
+Where the start time cannot be read, as inside a coding tool's sandbox, nothing is signalled or claimed.
+An agent still working after a run is marked stopped could commit to it, so stop waits.
+
+**Rejected.** A daemon or a queue: one process per run, bounded by the run, needs neither.
+
+The before-and-after check leaves out what other processes may write while an agent works: the keep-awake watcher's files, the runner's log, and the user's request to stop after the milestone, which used to stop the run with `guard_violation`.
 
 ## The judge observes with the project's own tools, not with screen control
 

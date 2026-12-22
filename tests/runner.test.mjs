@@ -5,62 +5,16 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { spawn } from 'node:child_process'
 import { prepare, status } from '../plugin/scripts/state.mjs'
-import { runWorkflow, resolveModel } from '../runner/run.mjs'
-import { main } from '../runner/cli.mjs'
-import { strictSchema, dropNulls } from '../runner/adapters/codex.mjs'
-import { extractJson, runProcess, KILL_GRACE_MS, CLOSE_WAIT_MS } from '../runner/adapters/common.mjs'
+import { runWorkflow, resolveModel } from '../plugin/runner/run.mjs'
+import { main } from '../plugin/runner/cli.mjs'
+import { strictSchema, dropNulls } from '../plugin/runner/adapters/codex.mjs'
+import { extractJson, runProcess, KILL_GRACE_MS, CLOSE_WAIT_MS } from '../plugin/runner/adapters/common.mjs'
 import { spec, plan, task, testOut, check, reviewOut, verdict, noSimplify, shipped } from './harness.mjs'
 import { tempRepo, sh } from './helpers.mjs'
+import { fakeAdapter, fakeBin, CONFIG_OFF } from './fake-tools.mjs'
 import { ROLES } from '../plugin/scripts/lib.mjs'
 
-// The run stamp's constants, filled in as a tool that honours the schema would.
-function stamped(schema, value) {
-  const run = {}
-  for (const [k, s] of Object.entries(schema.properties.run.properties)) {
-    if (s.const !== undefined) run[k] = s.const
-    else if (k === 'withinBudget') run[k] = true
-    else if (k === 'stopAfterMilestone') run[k] = false
-  }
-  return { run, ...value }
-}
-
-// A fake tool: answers by role, and its builder really commits, so the git checks see real work.
-// reported, when given, is the model the tool says it used (a value, or a function of the request).
-function fakeAdapter(over = {}, { reported } = {}) {
-  const calls = []
-  return {
-    calls,
-    name: 'fake',
-    async run(req) {
-      calls.push(req)
-      const by = {
-        definer: () => spec(),
-        planner: () => plan({ checks: [{ name: 'test', command: 'npm test', kind: 'test', required: true }] }),
-        tester: () => testOut([check('test')]),
-        builder: ({ cwd }) => {
-          mkdirSync(join(cwd, 'src'), { recursive: true })
-          writeFileSync(join(cwd, 'src', 'sum.js'), 'export const sum = (a, b) => a + b\n')
-          sh(cwd, 'git', ['add', '.'])
-          sh(cwd, 'git', ['commit', '-qm', 'feat: add sum'])
-          const head = sh(cwd, 'git', ['rev-parse', 'HEAD'])
-          return { status: 'done', completedTaskIds: ['T1'], headSha: head, commits: [head], filesChanged: ['src/sum.js'], branch: sh(cwd, 'git', ['branch', '--show-current']), worktreePath: cwd, notes: '', blockers: [] }
-        },
-        reviewer: () => reviewOut(),
-        simplifier: ({ schema }) => (schema.properties.repo ? { ...noSimplify, repo: schema.properties.repo.const } : noSimplify),
-        judge: () => verdict('PASS'),
-        shipper: () => shipped(),
-        ...over,
-      }
-      const f = by[req.role]
-      const used = reported === undefined ? {} : { model: typeof reported === 'function' ? reported(req) : reported }
-      if (!f) return { output: null, error: `no fake for ${req.role}`, usage: {}, ...used }
-      const v = await f(req)
-      if (v && v.raw) return { output: v.raw, error: '', usage: { output: 10, turns: 1 }, ...used }
-      if (v && v.timedOut) return { output: null, error: 'fake timed out', usage: { input: 50, output: 3, turns: 1 }, timedOut: true, ...used }
-      return { output: v ? stamped(req.schema, v) : null, error: v ? '' : 'nothing', usage: { input: 100, output: 10, cacheRead: 5, cacheWrite: 1, turns: 1 }, ...used }
-    },
-  }
-}
+process.env.CLAUDE_CONFIG_DIR = CONFIG_OFF
 
 const FULL = { limits: {}, models: {}, path: 'full' }
 const readLines = path => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [])
@@ -199,14 +153,6 @@ test('the CLI refuses pr mode and an unknown tool, and passes the plugin\'s own 
   } finally { r.cleanup() }
 })
 
-// Fake CLIs on PATH: they record their arguments and answer, so the adapters' command lines are checked.
-function fakeBin(name, script) {
-  const dir = mkdtempSync(join(tmpdir(), 'areteloop-bin-'))
-  writeFileSync(join(dir, name), `#!/usr/bin/env node\n${script}\n`)
-  chmodSync(join(dir, name), 0o755)
-  return dir
-}
-
 test('the CLI passes --agent-timeout to every agent call in minutes, 240 by default, and refuses an invalid value', async () => {
   for (const [flags, minutes] of [[[], 240], [['--agent-timeout', '30'], 30], [['--agent-timeout=45'], 45]]) {
     const r = tempRepo()
@@ -246,7 +192,7 @@ test('a process its time limit ends is reported as timed out, and each adapter p
     const saved = process.env.PATH
     process.env.PATH = `${dir}:${saved}`
     try {
-      const adapter = await import(`../runner/adapters/${name}.mjs`)
+      const adapter = await import(`../plugin/runner/adapters/${name}.mjs`)
       const res = await adapter.run({ role: 'reviewer', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: tmpdir(), model: 'p/m', timeoutMs: 200 })
       assert.equal(res.timedOut, true, name)
       assert.equal(res.output, null, name)
@@ -370,7 +316,7 @@ test('no agent call starts while the runner stops on a signal', async () => {
   const bin = fakeBin('agent', `require('node:fs').writeFileSync(process.argv[2], 'x'); setTimeout(() => {}, 60000)`)
   const runner = join(dir, 'runner.mjs')
   // The runner's own handler runs first; this one then tries to start another call, as a second lane would.
-  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../plugin/runner/adapters/common.mjs', import.meta.url).href)}
 runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(started)}], { timeoutMs: 60000 })
 process.on('SIGINT', () => { runProcess(${JSON.stringify(join(bin, 'agent'))}, [${JSON.stringify(late)}], { timeoutMs: 60000 }) })
 setTimeout(() => {}, 60000)
@@ -412,7 +358,7 @@ require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
 process.on('SIGTERM', () => { require('node:fs').writeFileSync(${JSON.stringify(termed)}, 'x'); process.exit(143) })
 setTimeout(() => {}, 60000)`)
   const runner = join(dir, 'runner.mjs')
-  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../plugin/runner/adapters/common.mjs', import.meta.url).href)}
 await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
 process.exit(0)
 `)
@@ -451,7 +397,7 @@ spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'ignore' })
 require('node:fs').writeFileSync(${JSON.stringify(cliPid)}, String(process.pid))
 setTimeout(() => {}, 60000)`)
   const runner = join(dir, 'runner.mjs')
-  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../runner/adapters/common.mjs', import.meta.url).href)}
+  writeFileSync(runner, `import { runProcess } from ${JSON.stringify(new URL('../plugin/runner/adapters/common.mjs', import.meta.url).href)}
 await runProcess(${JSON.stringify(join(bin, 'agent'))}, [], { timeoutMs: 60000 })
 process.exit(0)
 `)
@@ -520,7 +466,7 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100,
   const saved = process.env.PATH
   process.env.PATH = `${bin}:${saved}`
   try {
-    const codex = await import('../runner/adapters/codex.mjs')
+    const codex = await import('../plugin/runner/adapters/codex.mjs')
     const schema = { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok'] }
     const res = {}
     for (const [role, readOnly] of [['planner', true], ['tester', true], ['builder', false]]) res[role] = await codex.run({ role, instructions: 'x', prompt: 'y', schema, readOnly, cwd: r.dir, scratch: join(r.dir, '.claude', 'scratch', 'areteloop-x'), writableDirs: role === 'builder' ? [] : ['/work/lib'] })
@@ -555,7 +501,7 @@ console.error(JSON.stringify(a))`)
   const saved = process.env.PATH
   process.env.PATH = `${bin}:${saved}`
   try {
-    const oc = await import('../runner/adapters/opencode.mjs')
+    const oc = await import('../plugin/runner/adapters/opencode.mjs')
     const base = { role: 'judge', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: tmpdir() }
     const ok = await oc.run({ ...base, model: 'google/m' })
     assert.deepEqual(ok.output, { ok: true })
@@ -677,7 +623,7 @@ console.log(JSON.stringify({ result: '{"ok": true}', usage: { input_tokens: 1, o
   const saved = process.env.PATH
   process.env.PATH = `${bin}:${saved}`
   try {
-    const claude = await import('../runner/adapters/claude.mjs')
+    const claude = await import('../plugin/runner/adapters/claude.mjs')
     const res = await claude.run({ role: 'builder', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: false, cwd: dirname(log), readDirs: ['/work/app', '/work/docs'] })
     assert.deepEqual(res.output, { ok: true })
     const argv = JSON.parse(readFileSync(log, 'utf8').trim())
@@ -855,7 +801,7 @@ test('the Claude adapter reports the models its session used from modelUsage, an
     const saved = process.env.PATH
     process.env.PATH = `${bin}:${saved}`
     try {
-      const claude = await import('../runner/adapters/claude.mjs')
+      const claude = await import('../plugin/runner/adapters/claude.mjs')
       const res = await claude.run({ role: 'planner', instructions: 'x', prompt: 'y', schema: { type: 'object' }, readOnly: true, cwd: bin, model: 'haiku' })
       assert.deepEqual(res.output, { ok: true })
       assert.equal(res.model, expected, JSON.stringify(modelUsage))
@@ -872,7 +818,7 @@ for (const e of [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.star
   const saved = process.env.PATH
   process.env.PATH = `${bin}:${saved}`
   try {
-    const codex = await import('../runner/adapters/codex.mjs')
+    const codex = await import('../plugin/runner/adapters/codex.mjs')
     const res = await codex.run({ role: 'planner', instructions: 'x', prompt: 'y', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }, readOnly: true, cwd: r.dir, model: 'gpt-x' })
     assert.deepEqual(res.output, { ok: true })
     assert.ok(res.model === undefined || res.model === 'unknown', String(res.model))

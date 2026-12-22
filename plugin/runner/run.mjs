@@ -11,18 +11,18 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { loadWorkflow, validate } from '../plugin/scripts/runtime.mjs'
-import { screenOutput, record } from '../plugin/scripts/hook.mjs'
-import { finalizeRun, budgetState } from '../plugin/scripts/state.mjs'
-import { READ_ONLY_ROLES } from '../plugin/scripts/guard.mjs'
+import { loadWorkflow, validate } from '../scripts/runtime.mjs'
+import { screenOutput, record } from '../scripts/hook.mjs'
+import { finalizeRun, budgetState } from '../scripts/state.mjs'
+import { READ_ONLY_ROLES } from '../scripts/guard.mjs'
 
 // Read-only roles that run the project's checks, which may write output in the repositories they cover.
 const RUNS_CHECKS = ['tester', 'judge']
-import { appendJSONL, runDir, readJSON, redact } from '../plugin/scripts/lib.mjs'
+import { appendJSONL, runDir, readJSON, redact } from '../scripts/lib.mjs'
 import { snapshot, violation, untouched } from './invariants.mjs'
 import { DEFAULT_TIMEOUT_MS } from './adapters/common.mjs'
 
-const PLUGIN = fileURLToPath(new URL('../plugin/', import.meta.url))
+const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
 const WORKFLOWS = { 'areteloop:loop': join(PLUGIN, 'workflows', 'loop.js'), 'areteloop:milestones': join(PLUGIN, 'workflows', 'milestones.js') }
 const MAX_ATTEMPTS = 3
 
