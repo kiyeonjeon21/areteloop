@@ -1,7 +1,7 @@
 {
   "name": "areteloop",
   "owner": { "name": "Kiyeon Jeon", "url": "https://github.com/kiyeonjeon21" },
-  "description": "The areteloop plugin for Claude Code.",
+  "description": "The areteloop plugin for Claude Code and Codex.",
   "plugins": [
     {
       "name": "areteloop",

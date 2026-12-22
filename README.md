@@ -48,6 +48,20 @@ claude plugin marketplace update areteloop
 claude plugin update areteloop@areteloop
 ```
 
+### In Codex
+
+Requires the Codex CLI, signed in, Node.js 20+, and git.
+
+```sh
+codex plugin marketplace add kiyeonjeon21/areteloop
+codex plugin add areteloop@areteloop
+```
+
+In a new Codex session, ask for it ("use areteloop to add a --json flag") or pick one of its skills with `$`: `run`, `roadmap`, `resume`, `status` or `stop`.
+Codex asks you to approve starting the run outside its sandbox, because every step gets a Codex session and a sandbox of its own.
+The run then goes on in the background, also when you close Codex.
+See [In Codex](docs/USAGE.md#in-codex) for what differs from Claude Code.
+
 ## Use
 
 Ask in your own words, as long as you mention areteloop:
@@ -227,7 +241,7 @@ Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
 
 ## Other coding tools
 
-`plugin/runner/cli.mjs` runs the same loop with Codex or OpenCode instead of Claude Code: the same workflow scripts, schemas, gate, run state and reports, with each tool's agents behind an adapter and a git-state check before and after every agent call in place of the plugin's hook.
+`plugin/runner/cli.mjs` runs the same loop with Codex or OpenCode instead of Claude Code, from a terminal or from the Codex plugin: the same workflow scripts, schemas, gate, run state and reports, with each tool's agents behind an adapter and a git-state check before and after every agent call in place of the plugin's hook.
 See [Other coding tools](docs/USAGE.md#other-coding-tools).
 
 ## Limitations

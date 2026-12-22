@@ -476,6 +476,25 @@ node /path/to/areteloop/plugin/runner/cli.mjs roadmap docs/SPEC.md --auto --unti
 node /path/to/areteloop/plugin/runner/cli.mjs status
 ```
 
+### In Codex
+
+The plugin has a Codex side too: a manifest and five skills (`run`, `roadmap`, `resume`, `status`, `stop`) that call this runner for you.
+
+```sh
+codex plugin marketplace add kiyeonjeon21/areteloop
+codex plugin add areteloop@areteloop
+```
+
+Ask Codex to use areteloop, or pick a skill with `$`.
+The start and stop commands run outside Codex's sandbox, so Codex asks you to approve them; without that approval nothing starts, and you can run the same command in a terminal.
+The run goes on in the background: ask for the areteloop status whenever you like.
+What the run may do is bounded by each step's own sandbox and the checks described below, not by the approval of the start command.
+
+To update, run `codex plugin marketplace upgrade areteloop`, then `codex plugin add areteloop@areteloop` again.
+The phase skills of Claude Code (`define`, `plan`, `build` and the others) are not offered; `--mode plan` makes a plan only.
+
+### How each tool is called
+
 | Tool | How the runner calls it | Answer format | Sandbox |
 |---|---|---|---|
 | Codex (`codex exec`) | one ephemeral session per agent | enforced by `--output-schema` (converted to OpenAI's strict form) | read-only for the definer, planner, reviewer, roadmapper, scoper and shipper; the workspace for the tester and judge; the workspace and `.git` for the builder and simplifier |
