@@ -322,7 +322,8 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "models": { "builder": "opus", "judge": "fable" },
   "allowCoAuthorTrailer": false,
   "keepAwake": true,
-  "slowChecks": "afterFast"
+  "slowChecks": "afterFast",
+  "screenChecks": "always"
 }
 ```
 
@@ -335,6 +336,12 @@ It ends when the run ends, is stopped or stops for you (a checkpoint, `needs_rev
 Closing a laptop lid still sleeps the machine; keep the lid open while a run works.
 If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.
 Set it to `false` to let the machine sleep. The standalone runner does not start a watcher.
+
+`screenChecks` (default `"always"`, in either file) says what happens before checks that open windows or take the keyboard and mouse (`usesScreen` in the plan, for example XCUITest or a headed browser): `"always"` runs them, `"ask"` stops the run with `screen_checks_waiting` first, every time they are about to run, the baseline included.
+Resuming such a run is your go for that one run of them; they run on the commit every other check just passed at, and later passes ask again.
+They always run last in a pass, together, so the machine is taken once and as briefly as possible.
+There is no time-window setting, such as only at night: a workflow cannot read the clock or wait on its own. With `notifyCommand` you hear when a run stops to ask, and resume when it suits you.
+A changed value applies from the next start or resume.
 
 `slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks, the builds, the review and the simplification passed, or `"always"`, in every pass before the review. A changed value applies from the next start or resume.
 
@@ -536,6 +543,7 @@ Termination reasons:
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_environment` | A required check could not run because of the machine, not the code, for example a locked screen in front of a UI test. Fix it and resume; for unattended checks that open windows on macOS, set `"keepAwake": "display"`. |
+| `screen_checks_waiting` | With `"screenChecks": "ask"`, the run is ready to run checks that take the screen, keyboard and mouse, and says which and for about how long. Resume when the machine is free; they run then. Passed milestones are kept. |
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option), or a builder still finds it cannot pass whatever the code does, after the planner revised it. Resume with the corrected command. |
 | `stopped_after_milestone` | The roadmap stopped after the milestone you named with `--until`, or after the one in progress when you ran `/areteloop:stop --after-milestone`. Resume to build the rest. |
 | `unknown_milestone` | `--until` named no milestone of the roadmap; nothing was built. |

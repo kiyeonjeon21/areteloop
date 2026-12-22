@@ -1980,3 +1980,67 @@ test('with no fast check to go first, the slow checks run before the review; a r
   assert.equal(resumed.result.status, 'ready', resumed.result.detail)
   assert.deepEqual(steps(resumed), ['review #1', 'test #1, slow checks ui', 'judge #1'])
 })
+
+// ---------------------------------------------------------------------------
+// Checks that take the screen (issue #126)
+// ---------------------------------------------------------------------------
+
+const onScreen = plan({ checks: [
+  { name: 'xcui', command: 'xcodebuild test -scheme UI', kind: 'e2e', required: true, usesScreen: true },
+  { name: 'lint', command: 'npm run lint', kind: 'lint', required: true },
+  { name: 'ui', command: 'npm run ui', kind: 'test', required: true, slow: true },
+  { name: 'app', command: 'npm run app', kind: 'build', required: true, usesScreen: true },
+] })
+// The baseline runs without the screen checks' measurements; these mocks pass everything.
+const asked = r => r.calls.filter(c => c.role === 'tester').map(c => `${c.label} ${Object.keys(commandsOf(c.prompt))}`)
+
+test('checks that take the screen run last, together, after every other check', async () => {
+  const r = await runLoop(baseArgs(), happy({ planner: onScreen, tester: echo }))
+  assert.equal(r.result.status, 'ready', r.result.detail)
+  assert.deepEqual(steps(r), ['build T1', 'test #1 lint', 'review #1', 'simplify #1', 'test #1, slow checks ui', 'test #1, slow checks xcui,app', 'judge #1'])
+  // "always" keeps them apart too, in the one pass before the review.
+  const all = await runLoop(baseArgs({ slowChecks: 'always' }), happy({ planner: onScreen, tester: echo }))
+  assert.deepEqual(steps(all).slice(1, 3), ['test #1 lint,ui', 'test #1, slow checks xcui,app'])
+  // A later milestone knows them.
+  assert.deepEqual(r.result.requiredChecks.filter(c => c.usesScreen).map(c => c.name), ['xcui', 'app'])
+})
+
+test('with screenChecks "ask" the run stops before them, once everything else passed', async () => {
+  const r = await runLoop(baseArgs({ screenChecks: 'ask', baseline: testOut(onScreen.checks.map(c => check(c.name))) }), happy({ planner: onScreen, tester: echo, judge: never('judge') }))
+  assert.equal(r.result.status, 'stopped')
+  assert.equal(r.result.terminationReason, 'screen_checks_waiting')
+  assert.match(r.result.detail, /^Iteration 1 is ready to run checks that take the screen, keyboard and mouse: xcui; app\. Every check before them passed at /)
+  assert.deepEqual(steps(r), ['build T1', 'test #1 lint', 'review #1', 'simplify #1', 'test #1, slow checks ui'])
+  assert.match(r.result.nextSteps[0], /Run \/areteloop:resume when the machine is free/)
+  assert.deepEqual(r.result.trace.filter(t => t.event === 'screen_checks_waiting').map(t => t.checks), [['xcui', 'app']])
+  // The detail says how long they took last time.
+  const timed = await runLoop(baseArgs({ screenChecks: 'ask', baseline: testOut(onScreen.checks.map(c => ({ ...check(c.name), durationSeconds: c.name === 'xcui' ? 600 : 5 }))) }), happy({ planner: onScreen, tester: echo, judge: never('judge') }))
+  assert.match(timed.result.detail, /xcui, about 10 min last time; app, under a minute last time\./)
+})
+
+test('resuming is the go for one run of them; the next pass asks again', async () => {
+  const r = await runLoop(baseArgs({ screenChecks: 'ask', screenGo: true, baseline: testOut(onScreen.checks.map(c => check(c.name))) }), happy({ planner: onScreen, tester: failingWhen((name, n) => name === 'xcui' && n === 1), judge: never('judge') }))
+  assert.equal(r.result.terminationReason, 'screen_checks_waiting')
+  assert.match(r.result.detail, /^Iteration 2 is ready/)
+  assert.equal(asked(r).filter(x => /xcui/.test(x)).length, 1)
+  // A baseline that needs them asks first, and a go spent there does not cover the pass after it.
+  const atBaseline = await runLoop(baseArgs({ screenChecks: 'ask' }), happy({ planner: onScreen, tester: echo, builder: never('builder') }))
+  assert.equal(atBaseline.result.terminationReason, 'screen_checks_waiting')
+  assert.match(atBaseline.result.detail, /^The baseline is ready to run checks that take the screen, keyboard and mouse: xcui; app\.$/)
+  assert.ok(!atBaseline.calls.some(c => c.role === 'tester'))
+  const baselineGo = await runLoop(baseArgs({ screenChecks: 'ask', screenGo: true }), happy({ planner: onScreen, tester: echo, judge: never('judge') }))
+  assert.equal(baselineGo.result.terminationReason, 'screen_checks_waiting')
+  assert.match(baselineGo.result.detail, /^Iteration 1 is ready/)
+})
+
+test('/areteloop:test and the default "always" never ask', async () => {
+  const always = await runLoop(baseArgs({ screenChecks: 'always' }), happy({ planner: onScreen, tester: echo }))
+  assert.equal(always.result.status, 'ready', always.result.detail)
+  const only = await runLoop(baseArgs({ phase: 'test', screenChecks: 'ask', spec: spec(), plan: onScreen }), happy({ tester: echo }))
+  assert.notEqual(only.result.terminationReason, 'screen_checks_waiting')
+  assert.ok(only.calls.some(c => c.role === 'tester' && /xcui/.test(c.prompt)))
+  for (const bad of [{ screenChecks: 'later' }, { screenGo: 'yes' }]) {
+    const r = await runLoop(baseArgs(bad), happy())
+    assert.equal(r.result.terminationReason, 'invalid_args', JSON.stringify(bad))
+  }
+})

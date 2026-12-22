@@ -262,12 +262,13 @@ function validateMultiRepo(m, source) {
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake', 'slowChecks', 'multiRepo'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake', 'slowChecks', 'screenChecks', 'multiRepo'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
   if (c.multiRepo !== undefined) errors.push(...validateMultiRepo(c.multiRepo, source))
   if (c.notifyCommand !== undefined && (typeof c.notifyCommand !== 'string' || !c.notifyCommand.trim() || c.notifyCommand.length > 1000)) errors.push(`${source}: notifyCommand must be a non-empty command of at most 1000 characters`)
   if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
   if (c.allowCoAuthorTrailer !== undefined && typeof c.allowCoAuthorTrailer !== 'boolean') errors.push(`${source}: allowCoAuthorTrailer must be true or false`)
   if (c.slowChecks !== undefined && !['afterFast', 'always'].includes(c.slowChecks)) errors.push(`${source}: slowChecks must be "afterFast" or "always"`)
+  if (c.screenChecks !== undefined && !['always', 'ask'].includes(c.screenChecks)) errors.push(`${source}: screenChecks must be "always" or "ask"`)
   if (c.keepAwake !== undefined && typeof c.keepAwake !== 'boolean' && c.keepAwake !== 'display') errors.push(`${source}: keepAwake must be true, false or "display"`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
   if (c.limits !== undefined) {
@@ -287,7 +288,7 @@ export function validateConfig(c, source) {
 }
 
 export function loadConfig(root, flags = {}) {
-  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false, notifyCommand: '', keepAwake: true, slowChecks: 'afterFast' }
+  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false, notifyCommand: '', keepAwake: true, slowChecks: 'afterFast', screenChecks: 'always' }
   const errors = []
   const warnings = []
   const sources = []
@@ -313,6 +314,7 @@ export function loadConfig(root, flags = {}) {
     if (c.path) merged.path = c.path
     if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
     if (c.slowChecks !== undefined) merged.slowChecks = c.slowChecks
+    if (c.screenChecks !== undefined) merged.screenChecks = c.screenChecks
     if (c.keepAwake !== undefined) merged.keepAwake = c.keepAwake
     Object.assign(merged.limits, c.limits || {})
     Object.assign(merged.models, c.models || {})

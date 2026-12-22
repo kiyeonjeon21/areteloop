@@ -679,3 +679,22 @@ test('every milestone gets the slowChecks setting (#125)', async () => {
   const { workflows } = await runRoadmap(roadmapArgs({ slowChecks: 'always' }), milestoneResponders())
   assert.deepEqual(workflows.map(w => w.args.slowChecks), ['always', 'always', 'always'])
 })
+
+test('a milestone that stops before checks that take the screen pauses the roadmap; the go is for that milestone only (#126)', async () => {
+  const screenPlan = id => plan({ tasks: [task('T1', [`src/${id}.js`])], checks: [{ name: `ui-${id}`, command: `npm run ui -- ${id}`, kind: 'test', required: true, usesScreen: true }] })
+  const { result, workflows } = await runRoadmap(roadmapArgs({ screenChecks: 'ask', baseline: testOut([]) }), milestoneResponders({
+    planner: ({ prompt }) => screenPlan(/milestone (M\d)/.exec(prompt)[1]),
+  }))
+  assert.equal(result.terminationReason, 'screen_checks_waiting')
+  assert.match(result.detail, /^Milestone M1 paused before checks that take the screen\./)
+  assert.deepEqual(workflows.map(w => w.args.screenChecks), ['ask'])
+  assert.match(result.nextSteps[0], /Run \/areteloop:resume when the machine is free/)
+  const resumed = await runRoadmap(roadmapArgs({
+    screenChecks: 'ask', screenGo: true, roadmap: roadmapOut(['M1', 'M2']), passedMilestones: [], resumeMilestone: { id: 'M1', spec: spec(), plan: screenPlan('M1'), baseline: testOut([check('ui-M1')]) },
+  }), milestoneResponders({ planner: ({ prompt }) => screenPlan(/milestone (M\d)/.exec(prompt)[1]) }))
+  assert.deepEqual(resumed.workflows.map(w => w.args.screenGo), [true, undefined])
+  assert.equal(resumed.result.terminationReason, 'screen_checks_waiting')
+  assert.match(resumed.result.detail, /^Milestone M2 paused/)
+  // Later milestones know which carried checks take the screen.
+  assert.deepEqual(resumed.workflows[1].args.carriedChecks.map(c => [c.name, c.usesScreen]), [['ui-M1', true]])
+})
