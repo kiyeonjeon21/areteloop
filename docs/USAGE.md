@@ -208,6 +208,7 @@ Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 
 The tester runs the checks one at a time.
 In a test pass, the fast checks and the builds run first, then the slow checks that failed last time, then the other slow ones; the pass stops at the first of these stages with a failing required check, and lists the rest as not run.
 The gate still needs every required check to pass on the final commit.
+The slow checks wait for the review and the simplification, and run once per iteration on the commit the judge sees; a review that sends the work back saves them for the fixed commit.
 When only Markdown, reStructuredText or AsciiDoc files outside test directories changed since the slow checks last passed, those results stand and only the fast checks run; the plugin computes this from git, and `/areteloop:status` names the checks and the commit.
 Set `slowChecks` to `"always"` to run everything in every pass.
 A check longer than the Bash tool's own limit (10 minutes) is moved to the background by Claude Code, and the tester waits for it until its limit has passed.
@@ -335,7 +336,7 @@ Closing a laptop lid still sleeps the machine; keep the lid open while a run wor
 If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.
 Set it to `false` to let the machine sleep. The standalone runner does not start a watcher.
 
-`slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks and the builds passed, or `"always"`. A changed value applies from the next start or resume.
+`slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks, the builds, the review and the simplification passed, or `"always"`, in every pass before the review. A changed value applies from the next start or resume.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
 It also runs once, with `ARETELOOP_REASON=newer_plugin_installed`, when a newer areteloop is installed while a run works: the run keeps the version it started with until it is stopped and resumed, and `/areteloop:status` says so while it runs.
