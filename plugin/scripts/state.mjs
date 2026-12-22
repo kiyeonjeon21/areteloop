@@ -1851,9 +1851,10 @@ export function statusData(runId, cwd) {
       remaining = { milestones: left, minutes: left * est.median.minutes, range: [left * est.minutes[0], left * est.minutes[1]], samples: est.milestones, spread: est.spread }
     }
   }
-  // How long the checks of the last complete test pass took: every tester step of the latest
-  // test phase's milestone and iteration, as a pass can run in stages.
-  const lastPassEvent = [...ev].reverse().find(e => e.role === 'tester' && e.phase === 'test')
+  // How long the checks of the last complete test pass took: every tester step of the iteration the
+  // judge last saw, as a pass runs in stages (#125). The judge is called only once every required
+  // check ran, so a pass still in its fast stage, or one that stopped early, is never taken for one.
+  const lastPassEvent = [...ev].reverse().find(e => e.role === 'judge')
   const passChecks = lastPassEvent ? ev.filter(e => e.role === 'tester' && e.phase === 'test' && e.milestone === lastPassEvent.milestone && e.iteration === lastPassEvent.iteration && e.output && Array.isArray(e.output.checks)).flatMap(e => e.output.checks) : []
   const passSeconds = passChecks.reduce((sum, c) => sum + (c && Number.isInteger(c.durationSeconds) && c.durationSeconds > 0 ? c.durationSeconds : 0), 0) || null
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
@@ -2141,7 +2142,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (d.remaining) {
     const r = d.remaining
     const span = r.range[0] === r.range[1] ? `${r.range[0]} min` : `${r.range[0]} to ${r.range[1]} min`
-    const pass = d.passSeconds ? `; one test pass takes about ${d.passSeconds < 60 ? `${d.passSeconds} s` : `${Math.round(d.passSeconds / 60)} min`}` : ''
+    const pass = d.passSeconds ? `; one test pass takes ${d.passSeconds < 60 ? 'under a minute' : `about ${Math.round(d.passSeconds / 60)} min`}` : ''
     lines.push(`Remaining (estimate): ${r.milestones} milestone(s) x ~${r.minutes / r.milestones} min = about ${r.minutes} min (${span}, ${r.spread}, from ${r.samples} milestone(s))${pass}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)

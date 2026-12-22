@@ -1230,7 +1230,7 @@ function roadmapRun(r, ids) {
 
 test('percentile takes the value at the nearest rank', () => {
   const v = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-  assert.deepEqual([percentile(v, 25), percentile(v, 50), percentile(v, 75), percentile(v, 100)], [3, 5, 8, 10])
+  assert.deepEqual([percentile(v, 0), percentile(v, 25), percentile(v, 50), percentile(v, 75), percentile(v, 100)], [1, 3, 5, 8, 10])
   assert.deepEqual([percentile([7], 25), percentile([7], 50)], [7, 7])
   // The median of an even count is the lower middle value, so it stays one of the values.
   assert.equal(percentile([10, 20], 50), 10)
@@ -1243,8 +1243,8 @@ test('the estimate uses the 20 most recent milestones, with their median and mid
     const { pass } = roadmapRun(r, ids)
     // M6 to M25 pass in order, 1 to 20 minutes each; written first, although they are the newest.
     for (let i = 6; i <= 25; i++) pass(`M${i}`, (26 - i) * 2000, { minutes: i - 5, agents: i - 5, tokens: (i - 5) * 1000 })
-    // M1 to M5 passed before all of them and took far longer; the estimate no longer uses them.
-    for (let i = 1; i <= 5; i++) pass(`M${i}`, 60000 - i * 2000, { minutes: 1000, agents: 30, tokens: 9000000 })
+    // M1 to M5 passed before all of them, each in a minute; the estimate no longer uses them.
+    for (let i = 1; i <= 5; i++) pass(`M${i}`, 60000 - i * 2000, { minutes: 1, agents: 1, tokens: 1 })
     assert.deepEqual(estimate(r.dir), { milestones: 20, minutes: [5, 15], agents: [5, 15], tokens: [5000, 15000], median: { minutes: 10, agents: 10, tokens: 10000 }, spread: 'middle half' })
   } finally { r.cleanup() }
 })
@@ -1287,14 +1287,18 @@ test('status estimates what the unfinished milestones of a running roadmap take,
     pass('M1', 5000, { minutes: 10 })
     pass('M2', 4000, { minutes: 20 })
     pass('M3', 3000, { minutes: 30 })
-    // An earlier milestone's test pass is not the last one.
-    addEvent(r.dir, a.runId, { at: t(2500), role: 'tester', phase: 'test', iteration: 1, milestone: 'M4', output: { checks: [timedCheck('unit', 999)] } })
+    // An earlier milestone's pass with the same iteration number is not part of the last one.
+    addEvent(r.dir, a.runId, { at: t(2500), role: 'tester', phase: 'test', iteration: 3, milestone: 'M4', output: { checks: [timedCheck('unit', 999)] } })
     pass('M4', 2000, { minutes: 40 })
     // The last pass ran in two stages; both count, and a baseline after them does not.
     addEvent(r.dir, a.runId, { at: t(30), role: 'tester', phase: 'test', iteration: 2, milestone: 'M5', output: { checks: [timedCheck('unit', 400)] } })
     addEvent(r.dir, a.runId, { at: t(20), role: 'tester', phase: 'test', iteration: 3, milestone: 'M5', output: { checks: [timedCheck('unit', 30), timedCheck('lint', 60)] } })
     addEvent(r.dir, a.runId, { at: t(10), role: 'tester', phase: 'test', iteration: 3, milestone: 'M5', output: { checks: [timedCheck('e2e', 90), timedCheck('skipped')] } })
+    addEvent(r.dir, a.runId, { at: t(15), role: 'judge', phase: 'judge', iteration: 3, milestone: 'M5', output: { verdict: 'FAIL' } })
     addEvent(r.dir, a.runId, { at: t(5), role: 'tester', phase: 'baseline', iteration: 0, milestone: 'M6', output: { checks: [timedCheck('unit', 500)] } })
+    // The next pass has run its fast stage only, and its slow one is still running: the judge has
+    // not seen it, so it is not the last complete pass.
+    addEvent(r.dir, a.runId, { at: t(4), role: 'tester', phase: 'test', iteration: 1, milestone: 'M6', output: { checks: [timedCheck('unit', 20)] } })
     const d = statusData(a.runId, r.dir)
     assert.equal(d.run.status, 'running')
     // Two milestones left, at a median of 20 minutes and a middle half of 10 to 30.
@@ -1330,14 +1334,29 @@ test('status gives no remaining time without unfinished milestones or an estimat
   } finally { r.cleanup() }
 })
 
-test('the last test pass of a run that only tests leaves out its baseline of the same iteration', () => {
+test('the last test pass is the one the judge saw, without the baseline of the same iteration', () => {
   const r = tempRepo()
   try {
     const a = prepare({ phase: 'all', requirement: 'Add sum' }, r.dir)
-    addEvent(r.dir, a.runId, { at: new Date().toISOString(), role: 'tester', phase: 'baseline', iteration: 0, output: { checks: [timedCheck('unit', 300)] } })
-    addEvent(r.dir, a.runId, { at: new Date().toISOString(), role: 'tester', phase: 'test', iteration: 0, output: { checks: [timedCheck('unit', 60)] } })
+    const now = () => new Date().toISOString()
+    addEvent(r.dir, a.runId, { at: now(), role: 'tester', phase: 'baseline', iteration: 1, output: { checks: [timedCheck('unit', 300)] } })
+    addEvent(r.dir, a.runId, { at: now(), role: 'tester', phase: 'test', iteration: 1, output: { checks: [timedCheck('unit', 40)] } })
+    // Before any judge, no pass is known to be complete.
+    assert.equal(statusData(a.runId, r.dir).passSeconds, null)
+    addEvent(r.dir, a.runId, { at: now(), role: 'judge', phase: 'judge', iteration: 1, output: { verdict: 'PASS' } })
     const d = statusData(a.runId, r.dir)
-    assert.deepEqual([d.passSeconds, d.remaining], [60, null])
+    assert.deepEqual([d.passSeconds, d.remaining], [40, null])
+  } finally { r.cleanup() }
+})
+
+test('a test pass under a minute is shown as such', () => {
+  const r = tempRepo()
+  try {
+    const { a, t, pass } = roadmapRun(r, ['M1', 'M2'])
+    addEvent(r.dir, a.runId, { at: t(60), role: 'tester', phase: 'test', iteration: 1, milestone: 'M1', output: { checks: [timedCheck('unit', 40)] } })
+    addEvent(r.dir, a.runId, { at: t(55), role: 'judge', phase: 'judge', iteration: 1, milestone: 'M1', output: { verdict: 'PASS' } })
+    pass('M1', 50, { minutes: 15 })
+    assert.match(status(a.runId, r.dir), /^Remaining \(estimate\): 1 milestone\(s\) x ~15 min = about 15 min \(15 min, full range, from 1 milestone\(s\)\); one test pass takes under a minute$/m)
   } finally { r.cleanup() }
 })
 

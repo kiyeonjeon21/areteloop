@@ -149,7 +149,7 @@ Its range is the middle half of them (25th to 75th percentile, by nearest rank),
 `/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.
 While a roadmap runs with unfinished milestones, status also estimates the time they need, for example `Remaining (estimate): 3 milestone(s) x ~22 min = about 66 min (60 to 84 min, middle half, from 12 milestone(s)); one test pass takes about 4 min`.
 That is the number of unfinished milestones times the median milestone's minutes, the range times the same number, and how many milestones it comes from.
-The test pass time adds up the checks of the last complete test pass, so you can see how much of a milestone goes to verification.
+The test pass time adds up the checks of the last test pass the judge saw, every stage of it, so you can see how much of a milestone goes to verification; a pass still running, or one that stopped at a failing check, is not counted.
 A milestone's minutes count only working time; when the run was stopped in between, the elapsed time is shown next to it.
 Its tokens are read from the agents' transcripts when each agent ends: output, input, and how much of the input came from the prompt cache.
 Status also lists tokens by role and the commands that took the most time, with how often each role ran them, so you can see when most of a run went to one slow test suite.
