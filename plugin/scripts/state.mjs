@@ -1278,7 +1278,7 @@ export function milestoneStats(root, runId, evs, run = readJSON(join(runDir(root
     const sum = sumUsage(mine)
     const worked = new Set(steps.map(e => e.agentId).filter(Boolean))
     stats.push({
-      runId, id, minutes, wallMinutes: wall, agents: steps.length,
+      runId, id, at: rec.at, minutes, wallMinutes: wall, agents: steps.length,
       tokens: measured ? sum.output : Number.isInteger(rec.output.result.tokens) ? rec.output.result.tokens : null,
       inputTokens: measured ? sum.allInput : null,
       measured,
@@ -1315,15 +1315,40 @@ export function runEstimate(root, exceptId) {
   return parts.length ? `Passed runs in this repository before: ${parts.join('; ')}.` : ''
 }
 
+// The p-th percentile of ascending values by the nearest-rank method: the value at rank
+// ceil(p / 100 * n), counted from 1. It is always one of the values, so minutes stay whole, and
+// the median (p 50) of an even count is the lower of the two middle values.
+export function percentile(sorted, p) {
+  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)]
+}
+
+// How many recent milestones an estimate learns from: older ones were built by earlier versions
+// and on a smaller project, and say less about the next one.
+const ESTIMATE_SAMPLES = 20
+
+// What a milestone usually takes in this repository, from its 20 most recently passed milestones:
+// per measure the median and the middle half (25th to 75th percentile), so one tiny or huge
+// milestone does not widen the range (#127). With fewer than 4 values the percentiles mean
+// little, so the range is then the full one, and spread says which it is.
 export function estimate(root) {
   const all = []
   for (const id of listRuns(root)) all.push(...milestoneStats(root, id, events(root, id)))
   if (!all.length) return null
+  const recent = all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).slice(-ESTIMATE_SAMPLES)
+  let full = false
+  const median = {}
   const range = key => {
-    const v = all.map(s => s[key]).filter(Number.isInteger)
-    return v.length ? [Math.min(...v), Math.max(...v)] : null
+    const v = recent.map(s => s[key]).filter(Number.isInteger).sort((a, b) => a - b)
+    median[key] = v.length ? percentile(v, 50) : null
+    if (!v.length) return null
+    if (v.length < 4) {
+      full = true
+      return [v[0], v[v.length - 1]]
+    }
+    return [percentile(v, 25), percentile(v, 75)]
   }
-  return { milestones: all.length, minutes: range('minutes'), agents: range('agents'), tokens: range('tokens') }
+  const out = { milestones: recent.length, minutes: range('minutes'), agents: range('agents'), tokens: range('tokens') }
+  return { ...out, median, spread: full ? 'full range' : 'middle half' }
 }
 
 // The full workflow args (specification, plan, baseline, roadmap) can be tens of kilobytes on a
@@ -1797,6 +1822,7 @@ export function statusData(runId, cwd) {
   const current = !!(result && attempt.endedAt && attempt.status === result.status && attempt.terminationReason === result.terminationReason)
   const previous = result && !current ? [...run.history].reverse().find(h => h.endedAt && h.status === result.status && h.terminationReason === result.terminationReason) : null
   let milestones = null
+  let remaining = null
   if (run.kind === 'roadmap') {
     const rm = [...ev].reverse().find(e => e.role === 'roadmapper')
     const results = ev.filter(e => e.role === 'recorder' && e.phase === 'milestone' && e.output.result)
@@ -1817,7 +1843,19 @@ export function statusData(runId, cwd) {
       const shape = r && typeof r.shape === 'string' && r.shape ? r.shape : plan ? `tasks ${plan.tasks.length}` : ''
       return { id: m.id, title: m.title, ...(Array.isArray(m.repos) ? { repos: m.repos.filter(x => typeof x === 'string') } : {}), state, shape, minutes: st ? st.minutes : null, wallMinutes: st ? st.wallMinutes : null, agents: st ? st.agents : null, tokens: st ? st.tokens : null, inputTokens: st ? st.inputTokens : null, measured: st ? st.measured : false, agentsMeasured: st ? st.agentsMeasured : 0, agentsWorked: st ? st.agentsWorked : 0 }
     }) : []
+    // What the unfinished milestones of a running roadmap would take at the usual pace here (#127):
+    // their count times the median, and times the ends of the estimate's range.
+    const left = milestones.filter(m => m.state !== 'passed').length
+    const est = running && left > 0 ? estimate(root) : null
+    if (est && est.minutes && Number.isInteger(est.median.minutes)) {
+      remaining = { milestones: left, minutes: left * est.median.minutes, range: [left * est.minutes[0], left * est.minutes[1]], samples: est.milestones, spread: est.spread }
+    }
   }
+  // How long the checks of the last complete test pass took: every tester step of the latest
+  // test phase's milestone and iteration, as a pass can run in stages.
+  const lastPassEvent = [...ev].reverse().find(e => e.role === 'tester' && e.phase === 'test')
+  const passChecks = lastPassEvent ? ev.filter(e => e.role === 'tester' && e.phase === 'test' && e.milestone === lastPassEvent.milestone && e.iteration === lastPassEvent.iteration && e.output && Array.isArray(e.output.checks)).flatMap(e => e.output.checks) : []
+  const passSeconds = passChecks.reduce((sum, c) => sum + (c && Number.isInteger(c.durationSeconds) && c.durationSeconds > 0 ? c.durationSeconds : 0), 0) || null
   const head = run.repo.runBranch && git(['rev-parse', '--verify', '-q', `refs/heads/${run.repo.runBranch}`], root, { allowFail: true })
   const change = head && head !== run.repo.baseSha ? diffSplit(root, run.repo.baseSha, head) : null
   const promisesUsers = ev.some(e => e.role === 'definer' && e.output && Array.isArray(e.output.userVisibleChanges) && e.output.userVisibleChanges.length > 0)
@@ -1860,7 +1898,7 @@ export function statusData(runId, cwd) {
     }
     recovery = { problems, notes: problems.length ? [] : repoChanges(run, ev).notes }
   }
-  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones }
+  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones, remaining, passSeconds }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -2099,6 +2137,12 @@ export function status(runId, cwd, { asJson = false } = {}) {
     const tokens = m => (m.tokens === null ? '' : m.measured ? `, ${fmtTokens(m.tokens)} output and ${fmtTokens(m.inputTokens)} input tokens${partial(m)}` : `, ${fmtTokens(m.tokens)} output tokens (runtime count)`)
     const cost = m => (m.minutes === null ? '' : `  (${m.minutes} min working${m.wallMinutes > m.minutes ? ` of ${m.wallMinutes} elapsed` : ''}, ${m.agents} agent outputs${tokens(m)})`)
     for (const m of d.milestones) lines.push(`  ${m.id.padEnd(4)} ${m.state.padEnd(w)}  ${m.title}${m.repos && m.repos.length ? ` (in ${m.repos.join(', ')})` : ''}${m.shape ? ` [${m.shape}]` : ''}${cost(m)}`)
+  }
+  if (d.remaining) {
+    const r = d.remaining
+    const span = r.range[0] === r.range[1] ? `${r.range[0]} min` : `${r.range[0]} to ${r.range[1]} min`
+    const pass = d.passSeconds ? `; one test pass takes about ${d.passSeconds < 60 ? `${d.passSeconds} s` : `${Math.round(d.passSeconds / 60)} min`}` : ''
+    lines.push(`Remaining (estimate): ${r.milestones} milestone(s) x ~${r.minutes / r.milestones} min = about ${r.minutes} min (${span}, ${r.spread}, from ${r.samples} milestone(s))${pass}`)
   }
   lines.push(`Agent outputs recorded: ${d.events}${Object.keys(d.byRole).length ? ` (${Object.entries(d.byRole).map(([r, n]) => `${r} ${n}`).join(', ')})` : ''}`)
   const b = d.budget

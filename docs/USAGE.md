@@ -144,7 +144,12 @@ How the limits are measured:
 - The workflow cannot read a clock or a file. With a limit, every agent also reports whether the run is still within it, the plugin's hook accepts only the true answer, and the workflow reads the latest one before each milestone and iteration. No agent is spent on the check.
 
 When a roadmap stops after listing its milestones, the report gives an estimate from milestones built in the same repository before (minutes, agent outputs and output tokens per milestone), or says that there is nothing to estimate from.
+The estimate uses only the 20 most recently passed milestones, as older ones were built by earlier versions and on a smaller project.
+Its range is the middle half of them (25th to 75th percentile, by nearest rank), so one unusually small or large milestone does not widen it; with fewer than 4 milestones it is the full range.
 `/areteloop:status` shows the time and tokens used against the limits, and each passed milestone's minutes, agent outputs and tokens.
+While a roadmap runs with unfinished milestones, status also estimates the time they need, for example `Remaining (estimate): 3 milestone(s) x ~22 min = about 66 min (60 to 84 min, middle half, from 12 milestone(s)); one test pass takes about 4 min`.
+That is the number of unfinished milestones times the median milestone's minutes, the range times the same number, and how many milestones it comes from.
+The test pass time adds up the checks of the last complete test pass, so you can see how much of a milestone goes to verification.
 A milestone's minutes count only working time; when the run was stopped in between, the elapsed time is shown next to it.
 Its tokens are read from the agents' transcripts when each agent ends: output, input, and how much of the input came from the prompt cache.
 Status also lists tokens by role and the commands that took the most time, with how often each role ran them, so you can see when most of a run went to one slow test suite.
