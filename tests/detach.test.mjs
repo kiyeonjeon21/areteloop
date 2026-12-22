@@ -146,7 +146,10 @@ test('the detached half takes up only the attempt it was started for', async () 
 test('inside a coding tool\'s sandbox nothing starts, and the message says what to do', async () => {
   const r = tempRepo()
   try {
-    for (const env of [{ CODEX_SANDBOX: 'seatbelt' }, { CODEX_SANDBOX_NETWORK_DISABLED: '1' }]) {
+    // In a sandbox, a second one starts only in the mode of the first.
+    for (const [mark, works] of [[{ CODEX_SANDBOX: 'seatbelt' }, 'read-only'], [{ CODEX_SANDBOX_NETWORK_DISABLED: '1' }, 'workspace-write']]) {
+      const bin = fakeBin('codex', `process.exit(process.argv.includes('sandbox_mode="${works}"') ? 0 : 71)`)
+      const env = { ...process.env, ...mark, PATH: `${bin}:${process.env.PATH}` }
       let err = ''
       const adapter = fakeAdapter()
       assert.equal(await main(['plan', 'Add sum', '--harness', 'codex'], { cwd: r.dir, out: () => {}, err: s => { err += s }, adapters: { codex: adapter }, env }), 2)
@@ -155,6 +158,17 @@ test('inside a coding tool\'s sandbox nothing starts, and the message says what 
     }
     assert.equal(existsSync(join(r.dir, '.git', 'areteloop')), false)
   } finally { r.cleanup() }
+})
+
+test('a command approved to run outside the sandbox starts, though Codex\'s sandbox variables are still set', async () => {
+  const r = tempRepo()
+  const bin = fakeBin('codex', 'process.exit(process.argv[2] === "sandbox" ? 0 : 1)')
+  try {
+    const env = { ...process.env, CODEX_SANDBOX: 'seatbelt', CODEX_SANDBOX_NETWORK_DISABLED: '1', PATH: `${bin}:${process.env.PATH}` }
+    assert.equal(await main(['plan', 'Add sum', '--full', '--harness', 'codex'], { cwd: r.dir, out: () => {}, err: () => {}, adapters: { codex: fakeAdapter() }, env }), 0)
+    assert.equal(env.CODEX_SANDBOX, undefined, 'the agents do not inherit them')
+    assert.equal(env.CODEX_SANDBOX_NETWORK_DISABLED, undefined)
+  } finally { r.cleanup(); rmSync(bin, { recursive: true, force: true }) }
 })
 
 test('the runner keeps the user\'s text exactly, and - takes nothing beside it', async () => {
