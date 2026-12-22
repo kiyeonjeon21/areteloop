@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runProcess, TOOL_NOTE, timeoutError, DEFAULT_TIMEOUT_MS } from './common.mjs'
-import { git } from '../../plugin/scripts/lib.mjs'
+import { git } from '../../scripts/lib.mjs'
 
 export const name = 'codex'
 

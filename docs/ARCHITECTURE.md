@@ -14,13 +14,13 @@ The scripts need Node.js 20 or newer and git.
 
 ## Two ways to run the same loop
 
-| | Claude Code plugin | Runner (`runner/`) |
+| | Claude Code plugin | Runner (`plugin/runner/`) |
 |---|---|---|
 | Orchestration | `plugin/workflows/*.js` in Claude Code's workflow runtime | the same scripts, loaded by `plugin/scripts/runtime.mjs` |
-| Agents | plugin agents (`plugin/agents/*.md`) | the same instructions, sent to another tool's headless mode by an adapter (`runner/adapters/`) |
+| Agents | plugin agents (`plugin/agents/*.md`) | the same instructions, sent to another tool's headless mode by an adapter (`plugin/runner/adapters/`) |
 | Answer check | the runtime's schema validation, then `hook.mjs` `screenOutput` | `runtime.mjs` `validate`, then the same `screenOutput`, called directly |
 | Evidence | `hook.mjs` `record` on `PostToolUse` | the same `record`, called by the runner |
-| Guard | `guard.mjs` on every Bash, Edit and Write call | the tool's sandbox, then `runner/invariants.mjs` before and after every agent call, in every registered repository |
+| Guard | `guard.mjs` on every Bash, Edit and Write call | the tool's sandbox, then `plugin/runner/invariants.mjs` before and after every agent call, in every registered repository |
 | Run state | `state.mjs` | `state.mjs` |
 
 ## Control flow
@@ -107,7 +107,7 @@ Only `.claude/worktrees/` and `.claude/scratch/` are added to `.git/info/exclude
 | `run.json` | `state.mjs` | requirement, mode, limits, models, base and run branch, status, per-attempt start, end, duration and plugin version, and a pending stop request |
 | `args.json` | `state.mjs` `prepare` | the full workflow args of the latest attempt, which `hook.mjs` puts into the Workflow call in place of the reference `{areteloopArgs: {runId, attempt}}` |
 | `events.jsonl` | `hook.mjs` | every validated agent output, with role, phase, iteration, agent id and timestamp |
-| `usage.jsonl` | `hook.mjs` on `SubagentStop`; `state.mjs` status for agents of ended attempts that have none (`backfilled`); `runner/run.mjs` for each agent call under the standalone runner | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript; under the runner, also `model`: the model requested, its source (`role`, `run` or `default`) and the one the tool reported |
+| `usage.jsonl` | `hook.mjs` on `SubagentStop`; `state.mjs` status for agents of ended attempts that have none (`backfilled`); `plugin/runner/run.mjs` for each agent call under the standalone runner | per agent: its role, phase, milestone, turns, input, output and cache tokens, and each Bash command with its duration, read from the agent's transcript; under the runner, also `model`: the model requested, its source (`role`, `run` or `default`) and the one the tool reported |
 | `timings.jsonl` | `hook.mjs` on every areteloop agent's Bash `PreToolUse` and `PostToolUse` | when each agent's Bash calls started and ended, with its role (status shows a call still running); for the tester's calls, and whether it went on in the background; a test report whose durations are clearly shorter is refused |
 | `results.jsonl`, `result.json` | `hook.mjs` via `state.mjs` `finalizeRun` | final results, latest last; `finish` writes them only as a fallback |
 | `.git/areteloop/current` | `state.mjs` | the active run id, used by the guard |

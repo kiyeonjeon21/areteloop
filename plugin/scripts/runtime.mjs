@@ -1,5 +1,5 @@
 // The parts of Claude Code's workflow runtime areteloop relies on, for running its workflow scripts
-// outside Claude Code: by the standalone runner (runner/) and by the tests. A workflow script is plain
+// outside Claude Code: by the standalone runner (plugin/runner/) and by the tests. A workflow script is plain
 // JavaScript whose body runs with agent, parallel, pipeline, phase, log, args, budget and workflow in
 // scope; validate() checks a structured output against the subset of JSON Schema the scripts use.
 
