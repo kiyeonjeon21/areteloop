@@ -4,6 +4,17 @@
 
 All notable changes to this project are listed here.
 
+## [0.17.0] - 2026-12-22
+
+### Features
+
+- **status:** Estimate remaining roadmap time from recent milestones (#137)
+- **roadmap:** Name the usual milestone time, and say once when one runs past it (#138)
+
+### Documentation
+
+- Record run 62, and set version 0.17.0
+
 ## [0.16.0] - 2026-12-22
 
 ### Features
