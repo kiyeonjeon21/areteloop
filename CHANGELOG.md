@@ -4,6 +4,17 @@
 
 All notable changes to this project are listed here.
 
+## [0.18.0] - 2026-12-22
+
+### Features
+
+- **runner:** Move the runner into the plugin, and let a run go on in the background (#139)
+- **codex:** Install areteloop as a Codex plugin (#140)
+
+### Documentation
+
+- Record runs 62 to 65, and set version 0.18.0
+
 ## [0.17.0] - 2026-12-22
 
 ### Features
