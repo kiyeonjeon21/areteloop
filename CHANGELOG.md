@@ -4,6 +4,25 @@
 
 All notable changes to this project are listed here.
 
+## [0.16.0] - 2026-12-22
+
+### Features
+
+- **loop:** Run slow checks only when the fast ones and the builds passed (#130)
+- **loop:** Keep slow results when only documentation changed (#131)
+- **loop:** Run the slow checks once, after the review and the simplification (#134)
+- **loop:** Run checks that take the screen last, and ask first if configured (#135)
+- **hook:** Notify when a check takes the screen and when it is free (#136)
+
+### Bug fixes
+
+- **guard:** Never read a variable after a wrapper as one of its options (#133)
+- **hook:** Do not take code for documentation after a simplification (#132)
+
+### Documentation
+
+- Set version 0.16.0
+
 ## [0.15.1] - 2026-12-21
 
 ### Bug fixes
