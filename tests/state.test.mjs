@@ -1846,3 +1846,38 @@ test('a resume carries how long each check took at most, so one that ran into th
     assert.deepEqual(res.durations, [{ name: 'ui', seconds: 1800, finished: false }, { name: 'unit', seconds: 12, finished: true }])
   } finally { r.cleanup() }
 })
+
+test('resuming a run that stopped before checks that take the screen is the go for them, once (#126)', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    assert.equal(a.screenChecks, undefined)
+    mkdirSync(join(r.dir, '.claude'), { recursive: true })
+    writeFileSync(join(r.dir, '.claude', 'areteloop.local.json'), '{"screenChecks": "ask"}\n')
+    finish(a.runId, { status: 'stopped', terminationReason: 'screen_checks_waiting' }, r.dir)
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.deepEqual([res.screenChecks, res.screenGo], ['ask', true])
+    finish(a.runId, { status: 'stopped', terminationReason: 'interrupted' }, r.dir)
+    assert.equal(prepare({ phase: 'resume' }, r.dir).screenGo, undefined)
+  } finally { r.cleanup() }
+})
+
+test('a milestone paused before checks that take the screen is paused, not failed, and keeps its iterations', () => {
+  const r = tempRepo()
+  try {
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare(parseUserArgs('roadmap', 'Build a todo CLI'), r.dir) } finally { process.chdir(cwd) }
+    addEvent(r.dir, a.runId, { role: 'roadmapper', phase: 'roadmap', iteration: 0, output: { summary: 's', questions: [], milestones: [{ id: 'M1', title: 'one' }] } })
+    addEvent(r.dir, a.runId, { role: 'definer', phase: 'define', iteration: 0, milestone: 'M1', output: { blockingQuestions: [], acceptanceCriteria: [] } })
+    addEvent(r.dir, a.runId, { role: 'planner', phase: 'plan', iteration: 0, milestone: 'M1', output: { tasks: [{ id: 'T1' }], checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'tester', phase: 'test', iteration: 2, milestone: 'M1', output: { checks: [] } })
+    addEvent(r.dir, a.runId, { role: 'recorder', phase: 'milestone', iteration: 0, output: { result: { milestone: 'M1', gatePassed: false, terminationReason: 'screen_checks_waiting' } } })
+    finish(a.runId, { status: 'stopped', terminationReason: 'screen_checks_waiting' }, r.dir)
+    assert.equal(statusData(a.runId, r.dir).milestones[0].state, 'paused (screen_checks_waiting)')
+    const res = prepare({ phase: 'resume' }, r.dir)
+    assert.equal(res.resumeMilestone.iterationsUsed, 2)
+    assert.equal(res.screenGo, true)
+  } finally { r.cleanup() }
+})

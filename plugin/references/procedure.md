@@ -77,13 +77,14 @@ While the run works, never `cd` in this session, not even into its scratch direc
 
 When the workflow completes, the plugin has already stored its result.
 Report it to the user from the returned value, without running any command.
-When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `needs_review`, `budget_reached`, `stopped_after_milestone`, or a failed milestone), say so in the first line, with what it needs from them.
+When the run is waiting for the user (`needs_clarification`, `roadmap_only`, `needs_review`, `budget_reached`, `screen_checks_waiting`, `stopped_after_milestone`, or a failed milestone), say so in the first line, with what it needs from them.
 Then report:
 
 - the status and termination reason, and the detail if there is one;
 - for define and plan: `summary.acceptanceCriteria`, `summary.tasks` and `summary.checks`;
 - for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`, and `summary.riskiestAssumption`, `summary.qualityWarning` and `summary.checkpoints` when present; for an open-ended request, `summary.problems` too, and ask which ones to fix (the answer goes to `/areteloop:resume`);
 - for `needs_review`: what to look at and the question, from the detail and `nextSteps`, and that their answer goes to `/areteloop:resume`;
+- for `screen_checks_waiting`: which checks will take the screen, keyboard and mouse and for about how long, from the detail, and that `/areteloop:resume` runs them when the machine is free;
 - otherwise: `summary.userVisibleChanges` (what users will notice, with the judge's status), `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
 - `unresolved`, `preexistingFailures` and `nextSteps`;
 - where the evidence is: `/areteloop:status` prints it, with how much of the change is product code and how much tests.

@@ -337,6 +337,19 @@ The gate is unchanged: the judge still sees every required check pass at the fin
 
 **Rejected.** Reverting a simplification when a slow check fails after it: the simplification is not known to be the cause, and the failure may be one the builders must fix anyway.
 
+## Checks that take the screen run last, and may wait for the user
+
+**Choice.** The planner marks a check that opens windows or takes the keyboard and mouse with `usesScreen`.
+Those checks run as the last stage of a pass, together, after every other check passed.
+With `"screenChecks": "ask"`, the workflow stops with `screen_checks_waiting` before each run of them, naming them and how long they took last time; resuming that run is the user's go for one run of them, on the commit the other checks just passed at.
+A roadmap pauses the milestone in progress instead of failing it, and the go belongs to that milestone only.
+The default, `"always"`, runs them without asking, as before.
+
+**Why.** An unattended run took the user's Mac without warning for an 80-minute UI suite, several times a day (#126).
+
+**Rejected.** A time window such as `"22:00-07:00"`: the workflow cannot read the clock, and nothing can wake a stopped run at a given time.
+The user's `notifyCommand` already runs when the run stops to ask, so they can resume when it suits them.
+
 ## Slow results survive a documentation commit, and git says what one is
 
 **Choice.** When only documentation changed since the slow checks last passed, those that passed are not run again; the fast checks are.

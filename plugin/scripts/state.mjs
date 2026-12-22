@@ -830,13 +830,15 @@ function resumeRun(input, facts, config) {
 
   // This resume's own answer, apart from all earlier clarifications: it may correct the stored plan.
   const guidance = input.clarifications ? { guidance: redact(String(input.clarifications)) } : {}
+  // Resuming a run that stopped before checks that take the screen is the user's go for them, once (#126).
+  const screenGo = stoppedFor === 'screen_checks_waiting' ? { screenGo: true } : {}
   if (run.kind === 'roadmap') {
     // A run stopped at a checkpoint for the user to look at a milestone's output: their answer
     // replans the milestones not built yet.
     const checkpoint = stoppedFor === 'needs_review' ? { afterCheckpoint: true } : {}
-    return withNotes(workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance, ...untilArg(input) }), notes)
+    return withNotes(workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...screenGo, ...guidance, ...untilArg(input) }), notes)
   }
-  return withNotes(workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id), workKept(run)), ...guidance }), notes)
+  return withNotes(workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id), workKept(run)), ...screenGo, ...guidance }), notes)
 }
 
 // The model copies these args into the Workflow call, so they carry only what the workflow
@@ -851,6 +853,9 @@ function slimTest(t) {
 }
 
 // What one loop already did, derived from its recorded events, so a resume repeats nothing.
+// A milestone that stopped for these did not fail: it continues from its evidence.
+const PAUSED = ['budget_reached', 'screen_checks_waiting']
+
 function loopResume(evs, kept = () => true) {
   const latest = (role, where = () => true) => {
     const list = evs.filter(e => e.role === role && where(e))
@@ -969,7 +974,7 @@ function roadmapResume(run, evs) {
   if (next) {
     const mx = loopResume(evs.filter(e => e.milestone === next.id), kept)
     // A milestone that already failed gets its full iteration budget again on retry.
-    if (results.some(r => r.milestone === next.id && r.gatePassed !== true && r.terminationReason !== 'budget_reached')) delete mx.iterationsUsed
+    if (results.some(r => r.milestone === next.id && r.gatePassed !== true && !PAUSED.includes(r.terminationReason))) delete mx.iterationsUsed
     // So does one that passed before and lost its commits.
     if (results.some(r => r.milestone === next.id && r.gatePassed === true)) delete mx.iterationsUsed
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
@@ -1061,6 +1066,7 @@ function workflowArgs(run, phase, facts, extra) {
     path: run.path || undefined,
     // Read at every start and resume, so a changed setting applies to the next attempt.
     slowChecks: loadConfig(run.repo.root).config.slowChecks === 'always' ? 'always' : undefined,
+    screenChecks: loadConfig(run.repo.root).config.screenChecks === 'ask' ? 'ask' : undefined,
     repo: {
       root: run.repo.root,
       baseSha: run.repo.baseSha,
@@ -1763,7 +1769,7 @@ export function statusData(runId, cwd) {
       let state = 'pending'
       if (passed.has(m.id)) state = 'passed'
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
-      else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
+      else if (r) state = `${PAUSED.includes(r.terminationReason) ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
       // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
       const plan = latestPlan(ev.filter(e => e.milestone === m.id))

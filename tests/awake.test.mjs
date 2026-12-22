@@ -84,6 +84,11 @@ test('slowChecks takes "afterFast" or "always", and nothing else', () => {
   for (const v of ['never', '', true, null]) assert.deepEqual(validateConfig({ slowChecks: v }, 'f'), ['f: slowChecks must be "afterFast" or "always"'])
 })
 
+test('screenChecks takes "always" or "ask", and nothing else (#126)', () => {
+  for (const v of ['always', 'ask']) assert.deepEqual(validateConfig({ screenChecks: v }, 'f'), [])
+  for (const v of ['never', '', true, null]) assert.deepEqual(validateConfig({ screenChecks: v }, 'f'), ['f: screenChecks must be "always" or "ask"'])
+})
+
 test('the watcher ends when the run stops, its state is gone, or nothing was recorded for its idle limit', () => {
   const now = Date.parse('2026-12-06T12:00:00Z')
   assert.equal(endReason({ status: 'running' }, now - 1000, now), '')
