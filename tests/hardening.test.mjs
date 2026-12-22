@@ -147,6 +147,25 @@ test('the guard reads each wrapper\'s options as that wrapper does', () => {
   } finally { r.cleanup() }
 })
 
+test('a variable a wrapper sets is never read as one of its options', () => {
+  // `env LANG=C git reset --hard` was allowed: the C at the end of LANG=C was read as env -C, which
+  // takes a value, so git was skipped as that value. A random test directory ending in u made a
+  // guard test fail now and then the same way.
+  const r = tempRepo()
+  try {
+    for (const role of ['tester', 'builder']) {
+      for (const c of [
+        'env LANG=C git reset --hard', 'env X=u git push --force origin main', 'env X=P git push origin main', 'env X=S git push origin main',
+        'env A=1 B=u git push origin main', 'env -i X=u git push origin main', 'env X=u rm -rf /',
+        'stdbuf X=o git push origin main', 'xargs X=n git push origin main', 'ionice X=c git push origin main', 'caffeinate X=w git push origin main',
+        'timeout X=u git push origin main', 'nice X=n git push origin main',
+      ]) assert.ok(denied(bash(role, c, r.dir)), `${role}: ${c}`)
+    }
+    assert.match(reason(bash('builder', 'env GIT_WORK_TREE=/tmp/u git add a.txt', r.dir)), /may not run with GIT_DIR/)
+    for (const c of ['env LANG=C npm test', 'env X=u npm test', 'env -u X Y=u npm test']) assert.equal(bash('tester', c, r.dir), null, c)
+  } finally { r.cleanup() }
+})
+
 test('in a run with several repositories, what xargs or find fill in is a directory no one can read', () => {
   const t = trio()
   try {
