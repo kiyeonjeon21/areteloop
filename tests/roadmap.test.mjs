@@ -400,8 +400,15 @@ test('each milestone records its tokens, agent calls and iterations, and the res
 })
 
 test('a roadmap that stops after listing its milestones gives an estimate only from recorded milestones', async () => {
+  // An estimate from before 0.16.1 has only ranges.
   const withHistory = await runRoadmap(roadmapArgs({ auto: false, estimate: { milestones: 4, minutes: [10, 25], agents: [9, 14], tokens: [40000, 90000] } }), milestoneResponders())
-  assert.match(withHistory.result.detail, /Estimate from 4 milestone\(s\) built in this repository before: 10 to 25 minutes per milestone, 9 to 14 agent outputs each, 40000 to 90000 output tokens each; about 30 to 75 minutes for these 3\./)
+  assert.match(withHistory.result.detail, /Estimate from the 4 most recent milestone\(s\) built in this repository: 10 to 25 minutes per milestone, 9 to 14 agent outputs each, 40000 to 90000 output tokens each; about 30 to 75 minutes for these 3\./)
+  // Now the usual value comes first, with the middle half (#127).
+  const usual = await runRoadmap(roadmapArgs({ auto: false, estimate: { milestones: 20, minutes: [15, 40], agents: [9, 14], tokens: [40000, 40000], median: { minutes: 22, agents: 11, tokens: 40000 }, spread: 'middle half' } }), milestoneResponders())
+  assert.match(usual.result.detail, /Estimate from the 20 most recent milestone\(s\) built in this repository: usually 22 minutes \(middle half 15 to 40\) per milestone, usually 11 agent outputs \(middle half 9 to 14\) each, 40000 output tokens each; for these 3, usually 66 minutes \(middle half 45 to 120\)\./)
+  // With fewer than 4 milestones the range is the full one, and is called a range.
+  const few = await runRoadmap(roadmapArgs({ auto: false, estimate: { milestones: 3, minutes: [5, 40], median: { minutes: 9 }, spread: 'full range' } }), milestoneResponders())
+  assert.match(few.result.detail, /: usually 9 minutes \(range 5 to 40\) per milestone; for these 3, usually 27 minutes \(range 15 to 120\)\./)
   const none = await runRoadmap(roadmapArgs({ auto: false }), milestoneResponders())
   assert.match(none.result.detail, /no earlier milestones in this repository to estimate/)
 })

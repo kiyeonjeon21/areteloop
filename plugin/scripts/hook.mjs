@@ -18,7 +18,7 @@ import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, rea
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants, budgetState, screenChecks, takeScreen, freeScreen } from './state.mjs'
+import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants, budgetState, screenChecks, takeScreen, freeScreen, noteOverEstimate } from './state.mjs'
 
 export { decide }
 
@@ -488,7 +488,10 @@ export function record(input) {
   if (agentType === 'areteloop:recorder' && stamp.phase === 'report' && output.report) finalizeRun(root, stamp.runId, output.report)
   // After /reload-plugins this hook runs the newly installed version while the workflow keeps its
   // old script (#69): the first step recorded after an update notes it in run.json and notifies.
-  else noteNewerPlugin(root, stamp.runId)
+  else {
+    noteNewerPlugin(root, stamp.runId)
+    noteOverEstimate(root, stamp.runId, stamp.milestone, stamp.iteration)
+  }
   return true
 }
 

@@ -1667,6 +1667,35 @@ export function freeScreen(root, runId, agentId) {
   return true
 }
 
+// A roadmap milestone that has worked past the upper end of the estimate the user was given when
+// the roadmap started or resumed (#127): said once per milestone, through notifyCommand, with where
+// it is and which checks take the time. That is when a user decides whether to go on.
+export function noteOverEstimate(root, runId, milestone, iteration) {
+  if (typeof milestone !== 'string') return ''
+  const dir = runDir(root, runId)
+  const run = readJSON(join(dir, 'run.json'))
+  if (!run || run.kind !== 'roadmap' || run.status !== 'running' || (run.overEstimate || []).includes(milestone)) return ''
+  const stored = readJSON(join(dir, 'args.json'))
+  const est = stored && stored.args && stored.args.estimate
+  if (!est || !Array.isArray(est.minutes) || !Number.isInteger(est.minutes[1])) return ''
+  const mine = events(root, runId).filter(e => e.milestone === milestone && typeof e.at === 'string')
+  if (!mine.length) return ''
+  const first = mine.reduce((m, e) => (e.at < m ? e.at : m), mine[0].at)
+  const minutes = Math.round(activeMs(run, first, new Date().toISOString(), Date.now(), sleeps(root, runId)) / 60000)
+  if (minutes <= est.minutes[1]) return ''
+  const longest = new Map()
+  for (const e of mine.filter(x => x.role === 'tester' && x.output && Array.isArray(x.output.checks))) {
+    for (const c of e.output.checks) if (c && Number.isInteger(c.durationSeconds) && !(longest.get(c.name) >= c.durationSeconds)) longest.set(c.name, c.durationSeconds)
+  }
+  const slow = [...longest].filter(([, s]) => s >= 60).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([name, s]) => `${name} about ${Math.round(s / 60)} min`)
+  const range = est.minutes[0] === est.minutes[1] ? `${est.minutes[1]}` : `${est.minutes[0]} to ${est.minutes[1]}`
+  const line = `Milestone ${milestone} has worked ${minutes} min, past the usual ${range} min for a milestone here. It is in iteration ${iteration}${slow.length ? `, and its slowest checks took ${slow.join(', ')}` : ''}.`
+  run.overEstimate = [...(run.overEstimate || []), milestone]
+  writeJSON(join(dir, 'run.json'), run)
+  notify(root, runId, { status: 'running', terminationReason: 'over_estimate', detail: line })
+  return line
+}
+
 export function noteNewerPlugin(root, runId, installed = PLUGIN_VERSION) {
   const path = join(runDir(root, runId), 'run.json')
   const run = readJSON(path)
