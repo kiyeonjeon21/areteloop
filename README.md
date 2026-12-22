@@ -164,8 +164,8 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-15:
 
-- Deterministic tests (`npm test`, 500 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.17.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 518 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.18.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -233,6 +233,10 @@ With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-15:
 | 59 | 0.14.1 | The same: count documentation apart in status (#107) | Light path passed (7 minutes, 7 agent calls). The hand check added a Change line for documentation-only changes. A judge's refusal led to a guard fix: heredocs hid commands the shell runs. |
 | 60 | 0.14.2 | The same: `"keepAwake": "display"` (#111) | Light path passed in three iterations (15 minutes, 16 agent calls); the judge failed the first over wording. A judge's refused `caffeinate -w $SP` led to a guard fix: wrapper options hid the program they run. |
 | 61 | 0.14.2 | The same: per-role models in the standalone runner (#102) | Full path passed in one iteration (28 minutes, 10 agent calls). The hand check fixed one reviewer nit in the docs; 12 of 14 mutations were caught, and the other two cannot change behavior. |
+| 62 | 0.16.0 | areteloop on its own repository: the estimate and the remaining time in status (#127) | Light path passed in one iteration (about 11 minutes, 8 agent calls), with the test pass in stages. Two faults were found by hand and fixed before the merge. |
+| 63 | 0.18.0 dev | The runner with `--detach` and Codex 0.177.3: a `--shout` flag on a small Node CLI | Returned at once; the run went on in the background and passed its gate on the light path (4 minutes, 8 agent outputs). The commit was checked by hand. |
+| 64 | 0.18.0 dev | The same: a second run, stopped midway with `stop` | The runner and its Codex process were gone after 2 seconds, and the run was marked stopped. |
+| 65 | 0.18.0 dev | The Codex plugin installed from GitHub, in an interactive Codex session: `$areteloop:run` with a `--times N` flag, Codex closed while the run worked, then `$areteloop:status` in a new session | A first try did not start: the runner took Codex's variables for its sandbox although the command was approved to run outside it; fixed. The second passed its gate in two iterations (7 minutes, 11 agent outputs), and its last step finished after Codex was closed. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 61, where commit messages were checked, no commit carried a co-author trailer.
