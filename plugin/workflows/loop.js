@@ -2304,9 +2304,10 @@ function measuredTimes(forChecks = false) {
   return section('How long checks took so far (seconds)', `${intro}\n${json(known.map(([name, seconds]) => ({ name, command: commandOf(name), seconds })))}${near.length && forChecks ? `\n${splitHow(near)}` : ''}`)
 }
 
-// Documentation files no check reads: Markdown and plain text outside test and fixture directories.
+// Documentation files no check reads, the same rule as onlyDocs in lib.mjs. Not .txt (requirements.txt)
+// and not .mdx, which can hold code.
 function docsOnly(files) {
-  return Array.isArray(files) && files.length > 0 && files.every(f => /\.(md|mdx|rst|txt)$/i.test(f) && !/(^|\/)(tests?|__tests__|specs?|fixtures?|e2e|snapshots?|__snapshots__)\//i.test(f))
+  return Array.isArray(files) && files.length > 0 && files.every(f => /\.(md|rst|adoc)$/i.test(f) && !/(^|\/)(tests?|__tests__|specs?|fixtures?|e2e|snapshots?|__snapshots__)\//i.test(f))
 }
 
 // A check the machine kept from running (a locked screen in front of a UI test, #111) is not failing

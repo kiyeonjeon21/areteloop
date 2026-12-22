@@ -114,7 +114,7 @@ export function screenSimplified(out, cwd, target = {}) {
   const testers = events(root, runId).filter(e => e.role === 'tester' && e.output && typeof testedIn(e) === 'string' && /^[0-9a-f]{7,40}$/.test(testedIn(e)))
   const tested = testers.length ? testedIn(testers[testers.length - 1]) : ''
   if (!tested) return null
-  const actual = (git(['diff', '--name-only', tested, head], dir, { allowFail: true }) || '').split('\n').filter(Boolean).sort()
+  const actual = (git(['diff', '--name-only', '--no-renames', tested, head], dir, { allowFail: true }) || '').split('\n').filter(Boolean).sort()
   const said = [...new Set((Array.isArray(out.filesChanged) ? out.filesChanged : []).map(f => String(f).replace(/^\.\//, '')))].sort()
   if (actual.join('\n') === said.join('\n')) return null
   const missing = actual.filter(f => !said.includes(f))

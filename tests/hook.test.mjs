@@ -1172,3 +1172,24 @@ test('onlyDocsSince is what git says between the two commits, never the tester\'
     assert.equal(screenOutput({ agent_type: 'areteloop:tester', tool_input: { run: {} }, cwd: r.dir }), null)
   } finally { r.cleanup() }
 })
+
+test('a simplifier that renames code to a document has to list the code file too', () => {
+  // Git lists only the new name of a rename, so the change looked like documentation and skipped the re-test (#73).
+  const r = tempRepo()
+  try {
+    mkdirSync(join(r.dir, 'src'))
+    writeFileSync(join(r.dir, 'src/long.js'), 'export const a = 1\nexport const b = 2\nexport const c = 3\n')
+    sh(r.dir, 'git', ['add', '-A']); sh(r.dir, 'git', ['commit', '-qm', 'code'])
+    const headOf = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim()
+    const cwd = process.cwd()
+    process.chdir(r.dir)
+    let a
+    try { a = prepare({ phase: 'all', requirement: 'x' }, r.dir) } finally { process.chdir(cwd) }
+    const run = { runId: a.runId }
+    appendFileSync(join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'events.jsonl'), JSON.stringify({ role: 'tester', phase: 'test', iteration: 1, output: { headSha: headOf(), checks: [], workingTreeClean: true } }) + '\n')
+    sh(r.dir, 'git', ['mv', 'src/long.js', 'long.md']); sh(r.dir, 'git', ['commit', '-qm', 'tidy'])
+    const say = filesChanged => screenOutput({ agent_type: 'areteloop:simplifier', tool_input: { run, changed: true, commitSha: headOf(), filesChanged }, cwd: r.dir })
+    assert.match(whyOf(say(['long.md'])), /Missing: src\/long\.js/)
+    assert.equal(say(['long.md', 'src/long.js']), null)
+  } finally { r.cleanup() }
+})

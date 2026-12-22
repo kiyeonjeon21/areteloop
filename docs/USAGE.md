@@ -202,7 +202,7 @@ Probes for the change itself (`e2e`, `other`) run only after the build: on uncha
 Because the baseline has no result for a probe, a probe's failure can never be counted as pre-existing.
 In a roadmap, a milestone that starts on the commit the previous milestone last tested reuses those results as its baseline and runs only the checks they lack; on any other commit the whole baseline runs. The report lists the reused checks under `baselineReused`.
 Across several writable repositories the simplifier runs once in each repository the run changed, a repository others use first, and the checks run again once after all of them, whatever they changed; if they fail, every simplification is reverted, the last first.
-After a simplification that changed only documentation (Markdown, reStructuredText or plain text outside test and fixture directories), the checks are not run again; the plugin verifies the simplifier's list of changed files against the commit.
+After a simplification that changed only documentation (Markdown, reStructuredText or AsciiDoc outside test and fixture directories), the checks are not run again; the plugin verifies the simplifier's list of changed files against the commit.
 
 Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 seconds), raised to twice the longest time the check has taken in this run or an earlier milestone, and at most 1800 seconds (30 minutes).
 The tester runs the checks one at a time.
