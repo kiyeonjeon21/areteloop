@@ -171,6 +171,9 @@ async function main() {
     if (res && res.terminationReason === 'budget_reached') {
       throw halt('budget_reached', `Milestone ${m.id} paused at the budget: ${res.detail} The milestones that passed are kept, and resume continues this one from its evidence.`)
     }
+    if (res && res.terminationReason === 'screen_checks_waiting') {
+      throw halt('screen_checks_waiting', `Milestone ${m.id} paused before checks that take the screen. ${res.detail} The milestones that passed are kept, and resume continues this one from its evidence.`)
+    }
     if (!res || res.gatePassed !== true) {
       const why = res ? `${res.terminationReason}${res.detail ? `: ${res.detail}` : ''}` : 'the milestone workflow returned nothing'
       throw halt('milestone_failed', `Milestone ${m.id} (${m.title}) did not pass its quality gate: ${why}`)
@@ -307,6 +310,8 @@ async function shipFinal(m, index, total) {
     limits: childLimits(),
     models: A.models || {},
     ...(A.slowChecks ? { slowChecks: A.slowChecks } : {}),
+    ...(A.screenChecks ? { screenChecks: A.screenChecks } : {}),
+    ...(A.screenGo ? { screenGo: true } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     milestone: { id: m.id, title: m.title, index, total, last: true },
@@ -332,6 +337,9 @@ async function runMilestone(m, index, total) {
     limits: childLimits(),
     models: A.models || {},
     ...(A.slowChecks ? { slowChecks: A.slowChecks } : {}),
+    ...(A.screenChecks ? { screenChecks: A.screenChecks } : {}),
+    // The user's go for the screen belongs to the milestone that stopped to ask, not to later ones.
+    ...(A.screenGo && resume ? { screenGo: true } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
     // A last milestone with a checkpoint does not ship yet: a person looks first (#71).
@@ -542,6 +550,7 @@ function nextSteps(status, reason) {
     quality_gate_passed: [status === 'shipped' ? 'Review the draft pull request. areteloop never merges it.' : (S.heads && Object.keys(S.heads).length ? `Every milestone passed. Review the commits on each repository's run branch and merge them yourself${(A.dependencies || []).length ? ', a repository others use first' : ''}: ${A.repos.filter(r => r.primary || r.id in S.heads).map(r => `${r.id} (${r.root}) ${r.runBranch || REPO.runBranch}`).join('; ')}. Runs with several repositories do not open pull requests.` : A.repos ? `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Every milestone passed. Review the commits on ${REPO.runBranch}, then merge it yourself, or run /areteloop:ship --mode pr.`)],
     pr_not_created: [`Every milestone passed but no pull request was opened (see detail). The branch ${REPO.runBranch} is ready.`],
     dirty_worktree: ['Commit or stash your changes yourself, then start again.'],
+    screen_checks_waiting: ['The milestone in progress is ready to run checks that open windows and take the keyboard and mouse (see detail), and "screenChecks" is "ask". Run /areteloop:resume when the machine is free: they run then, and the roadmap continues.'],
     budget_reached: ['The roadmap stopped at its time or token limit; passed milestones are kept. Run /areteloop:resume with a higher --max-minutes, --max-tokens, --max-work-tokens or --max-total-tokens, whichever was reached: limits count the whole run (/areteloop:status shows how far past it went).'],
   }
   return steps[reason] || (S.last && S.last.nextSteps) || []
@@ -632,6 +641,7 @@ function mergeChecks(carried, checks) {
       const next = { name: c.name, command: c.command, kind: c.kind, required: true }
       for (const k of ['timeoutSeconds', 'durationSeconds']) if (Number.isInteger(c[k])) next[k] = c[k]
       if (c.slow === true) next.slow = true
+      if (c.usesScreen === true) next.usesScreen = true
       if (Array.isArray(c.covers) && c.covers.length) next.covers = c.covers.slice()
       out.push(next)
       continue

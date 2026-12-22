@@ -830,13 +830,15 @@ function resumeRun(input, facts, config) {
 
   // This resume's own answer, apart from all earlier clarifications: it may correct the stored plan.
   const guidance = input.clarifications ? { guidance: redact(String(input.clarifications)) } : {}
+  // Resuming a run that stopped before checks that take the screen is the user's go for them, once (#126).
+  const screenGo = stoppedFor === 'screen_checks_waiting' ? { screenGo: true } : {}
   if (run.kind === 'roadmap') {
     // A run stopped at a checkpoint for the user to look at a milestone's output: their answer
     // replans the milestones not built yet.
     const checkpoint = stoppedFor === 'needs_review' ? { afterCheckpoint: true } : {}
-    return withNotes(workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...guidance, ...untilArg(input) }), notes)
+    return withNotes(workflowArgs(run, 'roadmap', inspect(root), { ...roadmapResume(run, events(root, id)), ...checkpoint, ...screenGo, ...guidance, ...untilArg(input) }), notes)
   }
-  return withNotes(workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id), workKept(run)), ...guidance }), notes)
+  return withNotes(workflowArgs(run, 'all', inspect(root), { ...loopResume(events(root, id), workKept(run)), ...screenGo, ...guidance }), notes)
 }
 
 // The model copies these args into the Workflow call, so they carry only what the workflow
@@ -851,6 +853,9 @@ function slimTest(t) {
 }
 
 // What one loop already did, derived from its recorded events, so a resume repeats nothing.
+// A milestone that stopped for these did not fail: it continues from its evidence.
+const PAUSED = ['budget_reached', 'screen_checks_waiting']
+
 function loopResume(evs, kept = () => true) {
   const latest = (role, where = () => true) => {
     const list = evs.filter(e => e.role === role && where(e))
@@ -969,7 +974,7 @@ function roadmapResume(run, evs) {
   if (next) {
     const mx = loopResume(evs.filter(e => e.milestone === next.id), kept)
     // A milestone that already failed gets its full iteration budget again on retry.
-    if (results.some(r => r.milestone === next.id && r.gatePassed !== true && r.terminationReason !== 'budget_reached')) delete mx.iterationsUsed
+    if (results.some(r => r.milestone === next.id && r.gatePassed !== true && !PAUSED.includes(r.terminationReason))) delete mx.iterationsUsed
     // So does one that passed before and lost its commits.
     if (results.some(r => r.milestone === next.id && r.gatePassed === true)) delete mx.iterationsUsed
     if (Object.keys(mx).length) extra.resumeMilestone = Object.assign({ id: next.id }, mx)
@@ -1061,6 +1066,7 @@ function workflowArgs(run, phase, facts, extra) {
     path: run.path || undefined,
     // Read at every start and resume, so a changed setting applies to the next attempt.
     slowChecks: loadConfig(run.repo.root).config.slowChecks === 'always' ? 'always' : undefined,
+    screenChecks: loadConfig(run.repo.root).config.screenChecks === 'ask' ? 'ask' : undefined,
     repo: {
       root: run.repo.root,
       baseSha: run.repo.baseSha,
@@ -1545,6 +1551,8 @@ export function finalizeRun(root, runId, result) {
   writeJSON(join(dir, 'result.json'), clean)
   run.status = kept.status === 'done' ? 'idle' : kept.status
   run.terminationReason = kept.terminationReason
+  // A tester that never reported leaves the screen marked: the run's end is its end too.
+  delete run.screen
   // A workflow that refused its arguments dispatched nothing, so the run is as it was before the
   // attempt: a finished run stays finished (#105). The attempt itself stays in the history.
   if (kept.terminationReason === 'invalid_args' && last.before && typeof last.before.status === 'string') {
@@ -1596,6 +1604,44 @@ export function newerPluginNote(run, installed = PLUGIN_VERSION) {
 
 // Called by the hook as it records each step: the first time a newer plugin is seen, the run
 // records it in run.json and the user's notifyCommand runs, once per installed version.
+// Checks that take the screen (#126): every one any plan or revision of the run marked usesScreen,
+// in any milestone, so a carried check is known too.
+export function screenChecks(evs) {
+  const out = []
+  for (const e of evs) {
+    if (!['planner', 'scoper'].includes(e.role) || !e.output) continue
+    const checks = e.role === 'scoper' ? e.output.plan && e.output.plan.checks : e.output.checks
+    for (const c of Array.isArray(checks) ? checks : []) {
+      if (c && c.usesScreen === true && typeof c.command === 'string' && !out.some(x => x.name === c.name && x.command === c.command)) out.push({ name: c.name, command: c.command })
+    }
+  }
+  return out
+}
+
+// The user hears when a check takes the screen and when it is free again, once each: run.json holds
+// which tester took it. Started from the hook, which sees the tester's command before it runs.
+export function takeScreen(root, runId, agentId, checks) {
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  if (!run || run.screen || !checks.length) return false
+  run.screen = { since: new Date().toISOString(), agentId: agentId || null, checks }
+  writeJSON(path, run)
+  notify(root, runId, { status: 'running', terminationReason: 'screen_taken', detail: `Checks that take the screen, keyboard and mouse started: ${checks.join(', ')}. areteloop tells you when they finish.` })
+  return true
+}
+
+export function freeScreen(root, runId, agentId) {
+  const path = join(runDir(root, runId), 'run.json')
+  const run = readJSON(path)
+  if (!run || !run.screen || (agentId !== undefined && run.screen.agentId !== agentId)) return false
+  const { since, checks } = run.screen
+  delete run.screen
+  writeJSON(path, run)
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(since)) / 60000))
+  notify(root, runId, { status: 'running', terminationReason: 'screen_free', detail: `The screen is free again: ${checks.join(', ')} finished after ${minutes} min.` })
+  return true
+}
+
 export function noteNewerPlugin(root, runId, installed = PLUGIN_VERSION) {
   const path = join(runDir(root, runId), 'run.json')
   const run = readJSON(path)
@@ -1700,6 +1746,7 @@ export function stop(runId, cwd, { afterMilestone = false } = {}) {
   closeOpenAttempt(root, run, 'stopped_by_user', new Date().toISOString())
   run.status = 'stopped'
   run.terminationReason = 'stopped_by_user'
+  delete run.screen
   writeJSON(path, run)
   if (readCurrent(root) === id) rmSync(currentFile(root), { force: true })
   const removed = cleanupWorktrees(root, id)
@@ -1763,7 +1810,7 @@ export function statusData(runId, cwd) {
       let state = 'pending'
       if (passed.has(m.id)) state = 'passed'
       else if (active && active.id === m.id) state = r && !(last.at >= attempt.startedAt) ? `retrying (last attempt: ${r.terminationReason})` : 'in progress'
-      else if (r) state = `${r.terminationReason === 'budget_reached' ? 'paused' : 'failed'} (${r.terminationReason})`
+      else if (r) state = `${PAUSED.includes(r.terminationReason) ? 'paused' : 'failed'} (${r.terminationReason})`
       const st = stats.find(x => x.id === m.id)
       // "tasks N, lanes M" from the milestone's record (#74); while it runs, the task count of its plan.
       const plan = latestPlan(ev.filter(e => e.milestone === m.id))
@@ -2002,6 +2049,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
   if (newer) lines.push(newer)
   lines.push(`Status: ${run.status}${run.terminationReason ? ` (${run.terminationReason})` : ''}`)
   if (run.status === 'running' && run.stopAfterMilestone) lines.push('Stop requested: the roadmap ends after the milestone in progress.')
+  if (run.status === 'running' && run.screen) lines.push(`Screen in use since ${when(run.screen.since, now)}: ${run.screen.checks.join(', ')}`)
   const att = d.attempt
   lines.push(`Current attempt: ${att.phase}, started ${when(att.startedAt, now)}${att.endedAt ? `; ended ${when(att.endedAt, now)}` : ''}`)
   if (d.previousResult) lines.push(`Previous attempt (${d.previousResult.phase}) ended ${d.previousResult.status} (${d.previousResult.terminationReason}); its details are no longer current.`)

@@ -208,6 +208,7 @@ Every check has a time limit, `timeoutSeconds`: what the plan says (default 300 
 The tester runs the checks one at a time.
 In a test pass, the fast checks and the builds run first, then the slow checks that failed last time, then the other slow ones; the pass stops at the first of these stages with a failing required check, and lists the rest as not run.
 The gate still needs every required check to pass on the final commit.
+The slow checks wait for the review and the simplification, and run once per iteration on the commit the judge sees; a review that sends the work back saves them for the fixed commit.
 When only Markdown, reStructuredText or AsciiDoc files outside test directories changed since the slow checks last passed, those results stand and only the fast checks run; the plugin computes this from git, and `/areteloop:status` names the checks and the commit.
 Set `slowChecks` to `"always"` to run everything in every pass.
 A check longer than the Bash tool's own limit (10 minutes) is moved to the background by Claude Code, and the tester waits for it until its limit has passed.
@@ -321,7 +322,8 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "models": { "builder": "opus", "judge": "fable" },
   "allowCoAuthorTrailer": false,
   "keepAwake": true,
-  "slowChecks": "afterFast"
+  "slowChecks": "afterFast",
+  "screenChecks": "always"
 }
 ```
 
@@ -335,9 +337,16 @@ Closing a laptop lid still sleeps the machine; keep the lid open while a run wor
 If the machine sleeps anyway, the watcher records the stretch, and working time, time limits and milestone times leave it out; the status says how much.
 Set it to `false` to let the machine sleep. The standalone runner does not start a watcher.
 
-`slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks and the builds passed, or `"always"`. A changed value applies from the next start or resume.
+`screenChecks` (default `"always"`, in either file) says what happens before checks that open windows or take the keyboard and mouse (`usesScreen` in the plan, for example XCUITest or a headed browser): `"always"` runs them, `"ask"` stops the run with `screen_checks_waiting` first, every time they are about to run, the baseline included.
+Resuming such a run is your go for that one run of them; they run on the commit every other check just passed at, and later passes ask again.
+They always run last in a pass, together, so the machine is taken once and as briefly as possible.
+There is no time-window setting, such as only at night: a workflow cannot read the clock or wait on its own. With `notifyCommand` you hear when a run stops to ask, and resume when it suits you.
+A changed value applies from the next start or resume.
+
+`slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks, the builds, the review and the simplification passed, or `"always"`, in every pass before the review. A changed value applies from the next start or resume.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
+It also runs with `ARETELOOP_REASON=screen_taken` when the tester starts a check that takes the screen (`usesScreen`), and with `screen_free` when that tester reports; `/areteloop:status` shows the screen in use meanwhile.
 It also runs once, with `ARETELOOP_REASON=newer_plugin_installed`, when a newer areteloop is installed while a run works: the run keeps the version it started with until it is stopped and resumed, and `/areteloop:status` says so while it runs.
 It gets `ARETELOOP_RUN_ID`, `ARETELOOP_STATUS`, `ARETELOOP_REASON`, `ARETELOOP_DETAIL` (the first line, redacted) and `ARETELOOP_REPO` in its environment, has 10 seconds, and cannot affect the run.
 For example: `"notifyCommand": "osascript -e \"display notification \\\"$ARETELOOP_REASON\\\" with title \\\"areteloop $ARETELOOP_STATUS\\\"\""`.
@@ -535,6 +544,7 @@ Termination reasons:
 | `stopped_by_user`, `interrupted` | The workflow was stopped (`/areteloop:stop`) or disappeared before recording a result; `/areteloop:resume` continues. |
 | `check_blocked` | A required check is refused by areteloop's guard, so it can never run. Resume with a replacement command in your answer. |
 | `check_environment` | A required check could not run because of the machine, not the code, for example a locked screen in front of a UI test. Fix it and resume; for unattended checks that open windows on macOS, set `"keepAwake": "display"`. |
+| `screen_checks_waiting` | With `"screenChecks": "ask"`, the run is ready to run checks that take the screen, keyboard and mouse, and says which and for about how long. Resume when the machine is free; they run then. Passed milestones are kept. |
 | `check_invalid` | A required check is still rejected by its own tool (for example an unknown option), or a builder still finds it cannot pass whatever the code does, after the planner revised it. Resume with the corrected command. |
 | `stopped_after_milestone` | The roadmap stopped after the milestone you named with `--until`, or after the one in progress when you ran `/areteloop:stop --after-milestone`. Resume to build the rest. |
 | `unknown_milestone` | `--until` named no milestone of the roadmap; nothing was built. |
