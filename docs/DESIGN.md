@@ -322,6 +322,21 @@ The cost is one more tester call in a pass that has slow checks.
 
 **Rejected.** Running only the slow checks the diff can affect, or the full set once per milestone: the gate means that every required check passed at the final HEAD, and a declared list of paths is a claim.
 
+## The slow checks run once per iteration, after the review and the simplification
+
+**Choice.** An iteration runs the fast checks, then the review, then the simplification and the fast checks again when it changed something, and only then the slow checks, once, right before the judge.
+A review with blocking findings sends the work back before any slow check runs.
+The reviewer is told which slow checks are still to come, so their missing results are not a finding.
+A slow check that fails after a kept simplification goes to the builders like any other failure, and the trace names the simplifier's commit; a fast check the simplification broke still reverts it at once.
+When a slow check cannot run as written at that point, the planner revises it and the next iteration runs it without reviewing the same commit again.
+An iteration that got further than the one before it (past the fast checks to the review, or past the review to the slow checks) counts as progress, whatever it found there.
+`"slowChecks": "always"`, the light path and runs with several writable repositories keep the slow checks in every pass, before the review.
+
+**Why.** A simplification that changed one source file ran the whole UI suite a second time in the same iteration: 77, 110 and 93 minutes in the reported roadmap (#125).
+The gate is unchanged: the judge still sees every required check pass at the final HEAD.
+
+**Rejected.** Reverting a simplification when a slow check fails after it: the simplification is not known to be the cause, and the failure may be one the builders must fix anyway.
+
 ## Slow results survive a documentation commit, and git says what one is
 
 **Choice.** When only documentation changed since the slow checks last passed, those that passed are not run again; the fast checks are.

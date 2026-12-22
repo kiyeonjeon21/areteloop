@@ -462,12 +462,30 @@ async function loop() {
   let firstBuild = true
   let best = Infinity
   let stalled = 0
+  let prevReach = 0
+  // Set when only the checks changed after a clean review: the same commit is not reviewed again.
+  let reviewStands = false
   let prevSignature = null
   let redefined = false
   let replanned = false
   let checksRevised = false
   let declaredOnce = false
   const startIteration = Number.isInteger(A.iterationsUsed) ? A.iterationsUsed + 1 : 1
+  // A check that cannot run is not failing code: it goes back to the planner, never to the
+  // builder, and never counts toward repeated_failure or no_progress. True when it was revised.
+  const revisedUnrunnable = async (test, it) => {
+    const blocked = unrunnable(test, ['blocked'])
+    if (blocked.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard:\n${describeChecks(blocked)}`)
+    stopForEnvironment(test)
+    const invalid = unrunnable(test, ['usage', 'shell'])
+    if (!invalid.length) return false
+    if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
+    checksRevised = true
+    log(`iteration ${it}: ${invalid.length} required check(s) were rejected by the shell or their own tool; the planner revises them`)
+    const changed = await reviseChecks(invalid, `These required checks could not run: the shell rejected the command line, or the tool rejected their options or arguments, before running any test. A builder cannot fix that, so the commands must change.`, it)
+    stopIfUnchanged(invalid, changed)
+    return true
+  }
 
   for (let it = startIteration; ; it++) {
     if (it > L.maxIterations) {
@@ -490,35 +508,39 @@ async function loop() {
       prevSignature = null
     }
 
-    const test = it === startIteration ? await testOrReuse(it) : await runTests('Test', it)
-    // A check that cannot run is not failing code: it goes back to the planner, never to the
-    // builder, and never counts toward repeated_failure or no_progress.
-    const blocked = unrunnable(test, ['blocked'])
-    if (blocked.length) throw halt('check_blocked', `These required checks are refused by the plugin's guard:\n${describeChecks(blocked)}`)
-    stopForEnvironment(test)
-    const invalid = unrunnable(test, ['usage', 'shell'])
-    if (invalid.length) {
-      if (checksRevised) throw halt('check_invalid', `These required checks still could not run as written after a revision:\n${describeChecks(invalid)}`)
-      checksRevised = true
-      log(`iteration ${it}: ${invalid.length} required check(s) were rejected by the shell or their own tool; the planner revises them`)
-      const changed = await reviseChecks(invalid, `These required checks could not run: the shell rejected the command line, or the tool rejected their options or arguments, before running any test. A builder cannot fix that, so the commands must change.`, it)
-      stopIfUnchanged(invalid, changed)
+    const test = it === startIteration ? await testOrReuse(it, holdSlow()) : await runTests('Test', it, undefined, holdSlow())
+    if (await revisedUnrunnable(test, it)) {
       tasks = []
       continue
     }
     let ev = evaluate(test)
     let blocking = []
-    if (ev.pass) {
-      const r = await review(it)
+    if (ev.pass || ev.held) {
+      const r = reviewStands ? S.lastReview : await review(it)
+      reviewStands = false
       blocking = blockingFindings(r)
     } else {
       S.lastReview = null
       log(`iteration ${it}: ${ev.failing.length} failing check(s); review skipped until checks pass`)
     }
 
-    if (ev.pass && !blocking.length && !S.simplify && !S.light) {
+    if ((ev.pass || ev.held) && !blocking.length && !S.simplify && !S.light) {
       const s = PARTS.length ? await simplifyAcross(it) : await simplifyAndVerify(it)
       ev = s.ev || ev
+    }
+
+    // The slow checks run once, on the commit the judge will see: reviewed and simplified.
+    if (ev.held && !blocking.length) {
+      const rest = await runHeld(it)
+      if (await revisedUnrunnable(rest, it)) {
+        reviewStands = true
+        tasks = []
+        continue
+      }
+      ev = evaluate(rest)
+      if (ev.failing.length && S.simplify && S.simplify.outcome === 'kept' && S.simplify.iteration === it) {
+        S.trace.push({ iteration: it, event: 'slow_failed_after_simplify', commitSha: S.simplify.commitSha, failing: ev.failing.map(f => f.name) })
+      }
     }
 
     let judge = null
@@ -540,11 +562,16 @@ async function loop() {
     // against progress. Getting past the fast checks is progress, however much fails after them.
     const failures = gate.reasons.filter(r => r !== notRun(ev))
     const signature = failures.slice().sort().join('|')
-    const score = (ev.fastFailed ? 10000 : 0) + failures.length
+    const score = failures.length
+    // How far the iteration got: stopped at the fast checks, at the review, or past both.
+    const reach = ev.fastFailed ? 2 : ev.held ? 1 : 0
     if (signature === prevSignature) {
       throw halt('repeated_failure', `The same failures were reported in two consecutive iterations:\n${gate.reasons.join('\n')}`)
     }
-    if (score < best) { best = score; stalled = 0 } else { stalled++ }
+    if (score < best || reach < prevReach) stalled = 0
+    else stalled++
+    best = reach === prevReach ? Math.min(best, score) : score
+    prevReach = reach
     if (stalled >= L.maxStalled) {
       throw halt('no_progress', `No measurable progress in ${stalled} consecutive iteration(s):\n${gate.reasons.join('\n')}`)
     }
@@ -979,17 +1006,17 @@ async function baselineOrReuse() {
 // this command, is not run again. One that failed always is, since the user may have fixed the
 // machine rather than the code. Runs with registered repositories test everything: a result there
 // also depends on where the other repositories are.
-async function testOrReuse(it) {
+async function testOrReuse(it, hold) {
   const prior = A.lastPass
-  if (!prior || A.repos || !sameSha(prior.headSha, S.head)) return runTests('Test', it)
+  if (!prior || A.repos || !sameSha(prior.headSha, S.head)) return runTests('Test', it, undefined, hold)
   const passed = c => prior.checks.find(x => x.status === 'passed' && x.exitCode === 0 && x.name === c.name && normCommand(x.command) === normCommand(c.command))
   const reused = S.plan.checks.filter(passed)
-  if (!reused.length) return runTests('Test', it)
+  if (!reused.length) return runTests('Test', it, undefined, hold)
   const missing = S.plan.checks.filter(c => !passed(c)).map(c => c.name)
   log(`iteration ${it}: ${reused.length} check(s) passed on this commit before and are not run again${missing.length ? `; running ${missing.length} other(s)` : ''}`)
   S.trace.push({ iteration: it, event: 'test_reused', headSha: S.head, reused: reused.map(c => c.name), ran: missing })
   S.testReused = reused.map(c => `${c.name}, from the pass at ${short(S.head)}`)
-  const ran = missing.length ? await runTests('Test', it, missing) : { headSha: S.head, checks: [], workingTreeClean: true, notes: '' }
+  const ran = missing.length ? await runTests('Test', it, missing, hold, true) : { headSha: S.head, checks: [], workingTreeClean: true, notes: '' }
   const results = S.plan.checks.map(c => {
     const p = passed(c)
     if (!p) return ran.checks.find(x => x.name === c.name) // none when it was deferred
@@ -1003,7 +1030,11 @@ async function testOrReuse(it) {
 // last time, then the other slow ones. A stage runs only when every required check before it passed:
 // a pass that has failed already cannot open the gate, however long its suites run. What did not run
 // is listed as deferred, and evaluate() and gateOf() never take a pass with one as a pass.
-async function runTests(phaseTitle, it, only) {
+//
+// `hold` stops before the slow checks, for the review and the simplification to come first: a slow
+// suite then runs once per iteration, on the commit the judge sees, and not at all when the review
+// sends the work back. It needs some evidence before the review: a fast check, or `evidence`.
+async function runTests(phaseTitle, it, only, hold = false, evidence = false) {
   if (phaseTitle === 'Baseline') return runStage(phaseTitle, it, only)
   const stages = testStages(only)
   // The fast checks always run. Their tester also reports whether only documentation changed since the
@@ -1011,9 +1042,16 @@ async function runTests(phaseTitle, it, only) {
   const base = S.slowPass && stages.length > 1 && !stages[0].some(waitsForFast) && stages.slice(1).flat().some(passedSlow) ? S.slowPass.headSha : ''
   S.onlyDocsSince = false
   let test = null
+  const heldFrom = !hold ? Infinity : stages[0].some(waitsForFast) ? (evidence ? 0 : Infinity) : 1
   for (let i = 0; i < stages.length; i++) {
+    if (i >= heldFrom) {
+      const rest = stages.slice(i).flat()
+      log(`iteration ${it}: ${rest.length} slow check(s) wait for the review: ${rest.map(c => c.name).join(', ')}`)
+      test = Object.assign({}, test || { headSha: S.head, checks: [], workingTreeClean: true, notes: '' }, { held: true, deferred: rest.map(c => ({ name: c.name, required: c.required === true })) })
+      break
+    }
     const names = stages[i].map(c => c.name)
-    const part = await runStage(phaseTitle, it, stages.length > 1 || only ? names : undefined, { slow: i > 0, since: i ? '' : base })
+    const part = await runStage(phaseTitle, it, stages.length > 1 || only ? names : undefined, { slow: stages[i].every(waitsForFast), since: i ? '' : base })
     // A tester that ran more than its stage is not believed about the rest: the stage it belongs to says.
     if (stages.length > 1) part.checks = part.checks.filter(c => names.includes(c.name))
     test = !test ? part : Object.assign({}, part, { checks: test.checks.concat(part.checks), workingTreeClean: test.workingTreeClean !== false && part.workingTreeClean !== false })
@@ -1043,8 +1081,25 @@ async function runTests(phaseTitle, it, only) {
   return test
 }
 
+// The slow checks a held pass left, after the review and the simplification.
+async function runHeld(it) {
+  const before = S.lastTest
+  const rest = await runTests('Test', it, before.deferred.map(c => c.name))
+  // In the plan's order, as a pass that ran at once reports them.
+  const order = c => S.plan.checks.findIndex(p => p.name === c.name)
+  S.lastTest = Object.assign({}, rest, { checks: before.checks.concat(rest.checks).sort((x, y) => order(x) - order(y)), workingTreeClean: before.workingTreeClean !== false && rest.workingTreeClean !== false })
+  return S.lastTest
+}
+
 function passedSlow(c) {
   return S.slowPass && S.slowPass.checks.find(x => x.name === c.name && normCommand(x.command) === normCommand(c.command))
+}
+
+// Whether a pass stops before the slow checks until the review and the simplification are done (#125).
+// Not with "slowChecks": "always", not on the light path, and not across several writable repositories,
+// where integration checks belong to every pass.
+function holdSlow() {
+  return A.slowChecks !== 'always' && !S.light && !PARTS.length
 }
 
 function testStages(only) {
@@ -1122,7 +1177,7 @@ async function review(it) {
     ...otherDiffs('Review'),
     S.spec ? section('Specification', json(S.spec)) : 'No specification was given: review the changes on their own merits.',
     S.plan ? section('Plan', json({ approach: S.plan.approach, tasks: S.plan.tasks })) : '',
-    S.lastTest ? section('Latest verification evidence', json(testSummary(S.lastTest))) : '',
+    S.lastTest ? section('Latest verification evidence', `${S.lastTest.held ? `These slow checks run after your review, on the commit the judge sees; that they have no result yet is not a finding: ${S.lastTest.deferred.map(c => c.name).join(', ')}.\n` : ''}${json(testSummary(S.lastTest))}`) : '',
     readFirstSection(),
     S.reviewed && movedSince(S.reviewed) ? section('Your previous review', `You reviewed this work at ${S.reviewed.head} and found the findings below. Start with what changed since then (\`git diff ${S.reviewed.head}..HEAD\`${sinceIn(S.reviewed)}): check that each finding is fixed and that the fix broke nothing. Review the rest of the diff again only where those changes touch it.\n${json(S.reviewed.findings.map(f => ({ id: f.id, severity: f.severity, file: f.file, line: f.line, recommendation: f.recommendation })))}`) : '',
   ].join('\n')
@@ -1161,7 +1216,7 @@ async function simplifyAndVerify(it) {
     ...checksForWorkers(),
   ].join('\n')
   const s = await call('simplifier', 'Simplify', it, prompt, SIMPLIFY, { label: `simplify #${it}` })
-  S.simplify = { changed: s.changed, commitSha: s.commitSha, outcome: s.changed ? 'kept' : 'unchanged', rationale: s.rationale }
+  S.simplify = { changed: s.changed, commitSha: s.commitSha, outcome: s.changed ? 'kept' : 'unchanged', rationale: s.rationale, iteration: it }
   if (!s.changed) return { s, ev: null }
 
   setHead(s.commitSha)
@@ -1173,9 +1228,9 @@ async function simplifyAndVerify(it) {
     S.docsOnlyHead = s.commitSha
     return { s, ev: null }
   }
-  const after = await runTests('Test', it)
+  const after = await runTests('Test', it, undefined, holdSlow())
   const ev = evaluate(after)
-  if (ev.pass) return { s, ev }
+  if (ev.pass || ev.held) return { s, ev }
 
   log(`simplification broke ${ev.failing.length} check(s); reverting it`)
   const rv = await call('builder', 'Simplify', it, revertPrompt(s, before), REVERT, { label: `revert simplify #${it}` })
@@ -1183,7 +1238,7 @@ async function simplifyAndVerify(it) {
   setHead(rv.headSha)
   S.simplify.outcome = 'reverted'
   S.trace.push({ iteration: it, event: 'simplify_regression_reverted', failing: ev.failing.map(f => f.name) })
-  const again = await runTests('Test', it)
+  const again = await runTests('Test', it, undefined, holdSlow())
   return { s, ev: evaluate(again) }
 }
 
@@ -1308,7 +1363,7 @@ function evaluate(test) {
   const evidence = test.checks.some(c => c.required && c.status === 'passed') || preexisting.length > 0
   // A required check this pass did not reach is not evidence of anything.
   const deferred = (test.deferred || []).filter(c => c.required).map(c => c.name)
-  return { pass: failing.length === 0 && !dirty && evidence && !deferred.length, failing, dirty, evidence, deferred, fastFailed: test.fastFailed === true }
+  return { pass: failing.length === 0 && !dirty && evidence && !deferred.length, failing, dirty, evidence, deferred, fastFailed: test.fastFailed === true, held: test.held === true }
 }
 
 function blockingFindings(r) {
@@ -1320,7 +1375,7 @@ function isBlocking(f) {
 }
 
 function notRun(ev) {
-  return `required check(s) not run, because another one failed first: ${ev.deferred.join(', ')}`
+  return `required check(s) not run, because ${ev.held ? 'the review sent the work back first' : 'the pass had already failed'}: ${ev.deferred.join(', ')}`
 }
 
 function gateOf(ev, blocking, judge) {
@@ -2471,7 +2526,7 @@ function summarize() {
     changedChecks: [...S.checkChanges.values()].map(c => `${c.name}: \`${c.from}\` -> \`${c.to}\``),
     baselineReused: S.baselineReused || [],
     testReused: S.testReused || [],
-    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`).concat((t.deferred || []).map(c => `not run ${c.name}${c.required ? '' : ' (optional)'}: another check failed first`)) : [],
+    verification: t ? t.checks.map(c => `${c.status} (exit ${c.exitCode}) ${c.name}${c.required ? '' : ' (optional)'}${Number.isInteger(c.durationSeconds) ? `, ${c.durationSeconds}s` : ''}`).concat((t.deferred || []).map(c => `not run ${c.name}${c.required ? '' : ' (optional)'}: ${t.held ? 'the review sent the work back first' : 'the pass had already failed'}`)) : [],
     readOnlyChecks: S.readOnlyChecks,
     // A slow check that failed and then passed on its own: passed, but worth a look.
     flaky: t ? t.checks.filter(c => c.status === 'passed' && c.attempts > 1).map(c => `${c.name}: failed once, then passed when run on its own`) : [],

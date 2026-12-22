@@ -752,3 +752,11 @@ test('a milestone reuses the previous test pass as its baseline only when every 
   const moved = await runLoop(args({ lib: 'b'.repeat(40) }), happy({ planner: twoRepoPlan(), builder: byRepo, tester: tested(sha(3)) }))
   assert.ok(moved.calls.some(c => c.label === 'baseline'))
 })
+
+test('across several writable repositories the slow checks stay in every pass (issue #125)', async () => {
+  const slowPlan = twoRepoPlan({ checks: twoRepoPlan().checks.map(c => (c.name === 'test' ? { ...c, slow: true } : c)) })
+  const { result, calls } = await runLoop(baseArgs({ repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), happy({ planner: slowPlan, builder: byRepo, tester: tested(sha(3)) }))
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  const order = calls.filter(c => ['tester', 'reviewer'].includes(c.role) && !/^baseline/.test(c.label)).map(c => c.label)
+  assert.deepEqual(order.slice(0, 3), ['test #1', 'test #1, slow checks', 'review #1'])
+})
