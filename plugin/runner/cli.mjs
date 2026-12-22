@@ -96,6 +96,8 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   for (const w of args.warnings || []) err(`warning: ${w}\n`)
   // One working tree: the runner has no isolated worktrees for parallel lanes.
   args.limits = Object.assign({}, args.limits, { maxParallel: 1 })
+  // So that no report advises a mode the runner refuses.
+  args.noPullRequest = true
   const stored = storeWorkflowArgs(args)
   const at = args.repo.root
   const how = { harness, model, timeout }

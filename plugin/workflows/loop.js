@@ -2578,7 +2578,7 @@ function mergeEach() {
 
 function nextSteps(status, reason) {
   const steps = {
-    ready: [PARTS.length ? mergeEach() : A.repos ? `Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Review the commits on ${REPO.runBranch}, then merge it yourself, or rerun with --mode pr to open a draft pull request.`],
+    ready: [PARTS.length ? mergeEach() : A.repos ? `Review the commits on ${REPO.runBranch}, then merge it yourself. Runs with registered repositories do not open pull requests.` : `Review the commits on ${REPO.runBranch}, then merge it yourself${A.noPullRequest ? '' : ', or rerun with --mode pr to open a draft pull request'}.`],
     shipped: ['Review the draft pull request. areteloop never merges it.'],
     planned: ['Review the plan, then run /areteloop:resume to implement it with the full loop (it reuses this specification and plan), or /areteloop:build to build it without verification.'],
     invalid_plan: ['Rerun; if it repeats, make the requirement more specific.'],
@@ -2678,6 +2678,7 @@ function validateArgs(a) {
   if (a.guidance !== undefined && typeof a.guidance !== 'string') p.push('guidance must be text')
   if (a.path !== undefined && !PATHS.includes(a.path)) p.push(`path must be one of ${PATHS.join(', ')}`)
   if (a.slowChecks !== undefined && !SLOW_CHECKS.includes(a.slowChecks)) p.push(`slowChecks must be one of ${SLOW_CHECKS.join(', ')}`)
+  if (a.noPullRequest !== undefined && a.noPullRequest !== true) p.push('noPullRequest must be true when given')
   if (a.screenChecks !== undefined && !SCREEN_CHECKS.includes(a.screenChecks)) p.push(`screenChecks must be one of ${SCREEN_CHECKS.join(', ')}`)
   if (a.screenGo !== undefined && typeof a.screenGo !== 'boolean') p.push('screenGo must be a boolean')
   if (a.light !== undefined && typeof a.light !== 'boolean') p.push('light must be true or false')

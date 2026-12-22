@@ -184,6 +184,17 @@ test('the runner keeps the user\'s text exactly, and - takes nothing beside it',
   } finally { r.cleanup() }
 })
 
+test('a run that passed is not told to use pr mode, which the runner refuses', async () => {
+  const r = tempRepo()
+  try {
+    let out = ''
+    assert.equal(await main(['run', 'Add sum', '--full', '--harness', 'codex'], { cwd: r.dir, out: s => { out += s }, err: () => {}, adapters: { codex: fakeAdapter() } }), 0)
+    assert.match(out, /Status: ready/)
+    assert.match(out, /Review the commits on areteloop\/\S+, then merge it yourself\.$/m)
+    assert.doesNotMatch(out, /--mode pr/)
+  } finally { r.cleanup() }
+})
+
 test('refusing pr mode leaves no run behind, and a refused resume leaves the run stopped', async () => {
   const r = tempRepo()
   try {

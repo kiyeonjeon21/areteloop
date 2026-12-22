@@ -61,6 +61,13 @@ test('every milestone passes its own gate, and only the last one ships', async (
   assert.deepEqual(recorded.slice(0, 3).map(r => r.result.result.shape), ['tasks 1, lanes 1', 'tasks 1, lanes 1', 'tasks 1, lanes 1'])
 })
 
+test('a roadmap that passed offers pr mode, except where it is refused', async () => {
+  const usual = await runRoadmap(roadmapArgs(), milestoneResponders())
+  assert.match(usual.result.nextSteps[0], /merge it yourself, or run \/areteloop:ship --mode pr\.$/)
+  const runner = await runRoadmap(roadmapArgs({ noPullRequest: true }), milestoneResponders())
+  assert.match(runner.result.nextSteps[0], /then merge it yourself\.$/)
+})
+
 test('without --auto the roadmap stops after splitting', async () => {
   const { result, roles } = await runRoadmap(roadmapArgs({ auto: false }), milestoneResponders({ definer: never('definer') }))
   assert.equal(result.status, 'planned')
