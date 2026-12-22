@@ -18,7 +18,7 @@ import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, rea
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
-import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants, budgetState } from './state.mjs'
+import { finalizeRun, elapsedMs, sleeps, usage, sumUsage, events, noteNewerPlugin, participants, budgetState, screenChecks, takeScreen, freeScreen } from './state.mjs'
 
 export { decide }
 
@@ -428,6 +428,19 @@ export function noteBashTiming(input, edge) {
   return true
 }
 
+// A tester about to run a check that takes the screen (#126): the user hears it now, and again when
+// that tester reports or stops. The command is matched to the plans' checks as the guard does.
+export function noteScreen(input, edge) {
+  if (input.agent_type !== 'areteloop:tester') return false
+  const root = mainRoot(input.cwd || process.cwd())
+  const runId = root && readCurrent(root)
+  if (!runId || !existsSync(join(runDir(root, runId), 'run.json'))) return false
+  if (edge === 'end') return freeScreen(root, runId, input.agent_id || null)
+  const command = String((input.tool_input && input.tool_input.command) || '')
+  const checks = screenChecks(events(root, runId)).filter(c => runsCheck(command, c.command)).map(c => c.name)
+  return takeScreen(root, runId, input.agent_id || null, checks)
+}
+
 export function durationShortfalls(out, cwd, agentId) {
   const runId = out.run && out.run.runId
   const root = mainRoot(cwd)
@@ -510,13 +523,14 @@ if (isEntry(import.meta.url)) {
     } else if (input.hook_event_name === 'PreToolUse') {
       const d = decide(input)
       if (d) process.stdout.write(JSON.stringify(d))
-      else noteBashTiming(input, 'start')
+      else if (noteBashTiming(input, 'start')) noteScreen(input, 'start')
     } else if (input.hook_event_name === 'PostToolUse') {
       if (input.tool_name === 'Bash') noteBashTiming(input, 'end')
-      else record(input)
+      else if (record(input)) noteScreen(input, 'end')
     } else if (input.hook_event_name === 'SubagentStop') {
       // Prints nothing: a SubagentStop output could keep the agent running.
       recordUsage(input)
+      noteScreen(input, 'end')
     }
   } catch (e) {
     process.stderr.write(`areteloop hook: ${e.message}\n`)
