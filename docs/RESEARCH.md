@@ -305,6 +305,9 @@ Codex CLI 0.177.3 on macOS, 2026-12-22, with a throwaway `CODEX_HOME` and throwa
 - **verified** Inside `codex sandbox`, a second Codex sandbox starts only when its mode is the same as the outer one; with a different mode it fails with `sandbox_apply: Operation not permitted` (exit 71). The runner needs both modes, so it cannot work there.
 - **verified** Commands in the sandbox get `CODEX_SANDBOX=seatbelt` and `CODEX_SANDBOX_NETWORK_DISABLED=1`, no network, and a read-only `.git`; `ps` is refused, and a signal to an outside process gives `EPERM`.
 - **verified** A detached process started in the sandbox lives on after the command returns, with the sandbox still around it.
+- **verified** In an interactive session, a command the user approved to run outside the sandbox (`sandbox_permissions: "require_escalated"` in the session's record) was still refused by a check that looked only at those variables. The runner now takes them as a reason to try both sandbox modes, and refuses only when one fails.
+- **verified** Run 65, in an interactive session with the plugin installed from GitHub (Codex CLI 0.179.0 by the time status was asked): `$areteloop:run` asked once for approval, the runner started, and Codex was closed while it worked. The run passed its gate on the light path in two iterations (11 agent outputs, about 7 minutes); its last step finished after Codex was closed, and `$areteloop:status` in a new session reported the result. Its advice to rerun with `--mode pr`, which the runner refuses, is fixed.
+- **verified** `codex plugin marketplace upgrade areteloop` refreshed the installed copy even though the version had not changed.
 - **unverified** Which of these variables Codex sets on Linux.
 
 ## Unverified

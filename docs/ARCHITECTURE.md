@@ -14,6 +14,8 @@ The scripts need Node.js 20 or newer and git.
 
 ## Two ways to run the same loop
 
+The Codex plugin (`plugin/.codex-plugin/plugin.json`, `plugin/codex/`) is a way to start the second one: its skills only call `plugin/runner/cli.mjs`.
+
 | | Claude Code plugin | Runner (`plugin/runner/`) |
 |---|---|---|
 | Orchestration | `plugin/workflows/*.js` in Claude Code's workflow runtime | the same scripts, loaded by `plugin/scripts/runtime.mjs` |

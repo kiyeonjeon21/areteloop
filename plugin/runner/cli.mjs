@@ -14,7 +14,7 @@
 // not available here: pass --init-commit to create a first commit.
 
 import { closeSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseUserArgs, prepare, status, stop, storeWorkflowArgs, startKeepAwake, noteRunner, runnerLog } from '../scripts/state.mjs'
@@ -32,9 +32,15 @@ const USAGE = `usage: areteloop <run|plan|define|roadmap|resume> <text | -> --ha
 
 const NO_PR = 'The runner does not open pull requests yet: its agents run without network access to your remote. Use --mode local, then push the run branch yourself.\n'
 
-// Codex sets these for commands in its sandbox. From inside one no agent can work: there is no network,
-// .git is read-only, and an agent's own sandbox cannot be set up within another (docs/RESEARCH.md).
+// Codex sets these for the commands it runs. From inside its sandbox no agent can work: there is no
+// network, .git is read-only, and an agent's own sandbox cannot be set up within another. But a command
+// the user approved to run outside it can carry them too, so they only say that it is worth trying: a
+// second sandbox starts inside another only in the same mode, never in both (docs/RESEARCH.md).
 const SANDBOX_VARS = ['CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']
+function insideSandbox(env) {
+  if (!SANDBOX_VARS.some(v => env[v])) return false
+  return ['read-only', 'workspace-write'].some(mode => spawnSync('codex', ['sandbox', '-c', `sandbox_mode="${mode}"`, '--', 'true'], { env, stdio: 'ignore', timeout: 20 * 1000 }).status !== 0)
+}
 
 export async function main(argv, { cwd = process.cwd(), out = s => process.stdout.write(s), err = s => process.stderr.write(s), adapters, env = process.env, stdin = () => readFileSync(0, 'utf8') } = {}) {
   const [command, ...rest] = argv
@@ -74,10 +80,12 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   // Node's timers fire at once for delays past 2^31-1 ms, so the limit stops there (about 24 days).
   if (!/^[1-9][0-9]*$/.test(timeout) || Number(timeout) > MAX_TIMEOUT_MINUTES) { err(`--agent-timeout must be a whole number of minutes from 1 to ${MAX_TIMEOUT_MINUTES} (got ${JSON.stringify(timeout)})\n${USAGE}\n`); return 2 }
   if (words.includes('-') && words.length > 1) { err('- reads the text and the areteloop flags from standard input, so nothing else may go with it on the command line\n'); return 2 }
-  if (SANDBOX_VARS.some(v => env[v])) {
+  if (insideSandbox(env)) {
     err('areteloop cannot start inside a coding tool\'s sandbox: its agents need the network and a sandbox of their own. Nothing was started. Run this same command outside the sandbox (approve it when asked), or in a terminal.\n')
     return 2
   }
+  // Outside it they are untrue, and the agents' own commands would inherit them.
+  for (const v of SANDBOX_VARS) delete env[v]
 
   const input = words[0] === '-' ? parseUserArgs(PHASES[command], stdin()) : parseWords(PHASES[command], words)
   // Refused before a run exists; a resumed run's own mode is known only after.
@@ -88,6 +96,8 @@ export async function main(argv, { cwd = process.cwd(), out = s => process.stdou
   for (const w of args.warnings || []) err(`warning: ${w}\n`)
   // One working tree: the runner has no isolated worktrees for parallel lanes.
   args.limits = Object.assign({}, args.limits, { maxParallel: 1 })
+  // So that no report advises a mode the runner refuses.
+  args.noPullRequest = true
   const stored = storeWorkflowArgs(args)
   const at = args.repo.root
   const how = { harness, model, timeout }

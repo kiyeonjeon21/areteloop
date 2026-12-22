@@ -544,6 +544,19 @@ Porting the plugin to each tool's own plugin format would have moved the loop in
 **Rejected.** A guard inside each tool's hooks: Codex and Antigravity have deny hooks, OpenCode has plugins, but each needs files in the user's project or home configuration, and the before-and-after check works the same for every tool.
 Parallel worktree lanes and `pr` mode in the first version: both need the runner to manage worktrees and pushes itself, and the sequential path is the one every tool can run.
 
+## The Codex plugin only starts the runner
+
+**Choice.** `plugin/` carries two manifests: `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`.
+The Codex one points at skills of its own (`codex/skills/`) and declares no hooks, and each skill runs one runner command.
+Both tools install from the same marketplace file and get the same version.
+
+**Why.** Codex copies only the directory the marketplace names, so the runner and the scripts it shares with Claude Code have to be in it.
+The skills stay small enough that nothing about the loop is decided in a prompt.
+
+**Rejected.** Porting the loop to Codex's own subagents and hooks: transitions and the gate would move into prompts.
+Turning off the sandbox of the runner's sessions so that a run could start inside Codex's: it is the first layer of the runner's guard.
+A second marketplace file for Codex: the two would drift apart.
+
 ## A detached runner records its own process
 
 **Choice.** With `--detach` the command prepares the run, starts itself again as a process of its own, and returns once that process has recorded its pid and start time in the run's `runner.json`.

@@ -1,0 +1,34 @@
+{
+  "name": "areteloop",
+  "version": "0.17.0",
+  "description": "Autonomous software engineering loop for Codex: define, plan, build, test, review, simplify and judge, each step in a session of its own, with an independent quality gate.",
+  "author": {
+    "name": "Kiyeon Jeon",
+    "url": "https://github.com/kiyeonjeon21"
+  },
+  "homepage": "https://github.com/kiyeonjeon21/areteloop",
+  "repository": "https://github.com/kiyeonjeon21/areteloop",
+  "license": "MIT",
+  "keywords": [
+    "workflow",
+    "agents",
+    "quality-gate",
+    "code-review",
+    "testing",
+    "automation"
+  ],
+  "skills": "./codex/skills/",
+  "hooks": {},
+  "interface": {
+    "displayName": "areteloop",
+    "shortDescription": "A development loop with an independent quality gate",
+    "longDescription": "Give areteloop a requirement. It defines the work, plans it, builds it on a branch of its own, tests it, has it reviewed, and asks an independent judge whether it is done. The loop is a program that starts one Codex session per step; it runs in the background and never pushes, merges or releases.",
+    "developerName": "Kiyeon Jeon",
+    "category": "Developer Tools",
+    "websiteURL": "https://github.com/kiyeonjeon21/areteloop",
+    "defaultPrompt": [
+      "Use areteloop to add a --json flag to the export command",
+      "Show the areteloop status"
+    ]
+  }
+}
