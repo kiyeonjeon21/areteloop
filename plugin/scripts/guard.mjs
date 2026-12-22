@@ -556,9 +556,11 @@ const UNLISTED_OPTIONS = new Set(['rlwrap'])
 
 // How many of the following words an option of a wrapper takes: 1 when its last letter (or its long
 // name, without `=`) takes a value; 0 when the value is attached (`-oL`, `--output=L`) or it is a flag.
+// A word that is not an option (`LANG=C`, a number) takes none: read as letters, its last one could
+// look like a valued option and hide the program after it (`env LANG=C git reset --hard`).
 function valueWords(prog, opt) {
   const spec = WRAPPER_VALUES[prog]
-  if (!spec) return 0
+  if (!spec || !opt.startsWith('-')) return 0
   if (opt.startsWith('--')) return !opt.includes('=') && spec.long.includes(opt.slice(2)) ? 1 : 0
   for (let i = 1; i < opt.length; i++) if (spec.short.includes(opt[i])) return i === opt.length - 1 ? 1 : 0
   return 0
@@ -585,7 +587,8 @@ export function resolve(words) {
     w.shift()
     // Skip the wrapper's own options and their values (nice -n 5, xargs -n 1). timeout's duration is
     // its first word after them, whatever its form (10, 0.5, 1.5m, $D), and is taken below.
-    while (w.length && (w[0].text.startsWith('-') || (prog !== 'timeout' && /^\d+[smhd]?$/.test(w[0].text)) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text))) {
+    // Only env takes variables (env X=1 git ...); after any other wrapper `X=1` is its program, or timeout's duration.
+    while (w.length && (w[0].text.startsWith('-') || (prog !== 'timeout' && /^\d+[smhd]?$/.test(w[0].text)) || (prog === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].text)))) {
       const word = w.shift()
       const opt = word.text
       if (prog === 'env') {
