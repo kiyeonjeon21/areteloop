@@ -2032,3 +2032,18 @@ test('a milestone paused before checks that take the screen is paused, not faile
     assert.equal(res.screenGo, true)
   } finally { r.cleanup() }
 })
+
+test('pieces of a record that never became complete are removed when the run stops or resumes (#143)', () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const pieces = join(r.dir, '.git', 'areteloop', 'runs', a.runId, 'pieces')
+    const leave = () => { mkdirSync(join(pieces, '0123456789abcdef'), { recursive: true }); writeFileSync(join(pieces, '0123456789abcdef', '0'), 'part of') }
+    leave()
+    stop(a.runId, r.dir)
+    assert.ok(!existsSync(pieces), 'stop')
+    leave()
+    prepare({ phase: 'resume' }, r.dir)
+    assert.ok(!existsSync(pieces), 'resume')
+  } finally { r.cleanup() }
+})

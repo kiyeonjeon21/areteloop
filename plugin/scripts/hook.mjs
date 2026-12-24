@@ -12,9 +12,9 @@
 // SubagentStop: appends what the agent used (tokens, turns, commands and their time), read from
 //              its transcript, to the run's usage.jsonl. It never blocks the agent.
 
-import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
+import { readFileSync, existsSync, statSync, realpathSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn, onlyDocs } from './lib.mjs'
+import { git, commandOk, mainRoot, runDir, appendJSONL, readJSON, readJSONL, readCurrent, redact, SAFE_ID, isEntry, summarizeTranscript, MAX_TRANSCRIPT_BYTES, loadConfig, dirtyFiles, recordedHeads, repoSnapshot, disclosureTerms, disclosedIn, onlyDocs, digest } from './lib.mjs'
 
 export { summarizeTranscript }
 import { decide, deny, runsCheck, AI_TRAILER } from './guard.mjs'
@@ -461,6 +461,34 @@ export function durationShortfalls(out, cwd, agentId) {
   return short
 }
 
+// A recorder's piece of a longer value (#143, loop.js recordPieces). Each piece is kept in a file of its
+// own until all of them are there, in any order; then the value is returned, once. Recorders run at
+// the same time, each with its own hook process: every process writes before it looks, so the last one
+// sees all pieces, and renaming the directory lets only one of them take it.
+export function collectPiece(dir, part) {
+  const { id, index, count } = part
+  const [, text] = /^piece: ([^]*) :end$/.exec(part.text) || []
+  if (!/^[0-9a-f]{16}$/.test(id) || !Number.isInteger(count) || count < 1 || count > 1000 || !Number.isInteger(index) || index < 0 || index >= count || typeof text !== 'string') return null
+  const mine = join(dir, 'pieces', id)
+  const file = i => join(mine, String(i))
+  mkdirSync(mine, { recursive: true, mode: 0o700 })
+  const tmp = `${file(index)}.tmp-${process.pid}`
+  writeFileSync(tmp, text, { mode: 0o600 })
+  renameSync(tmp, file(index))
+  const all = Array.from({ length: count }, (_, i) => i)
+  if (!all.every(i => existsSync(file(i)))) return null
+  const taken = `${mine}.taken-${process.pid}`
+  try {
+    renameSync(mine, taken)
+  } catch {
+    return null
+  }
+  const whole = all.map(i => readFileSync(join(taken, String(i)), 'utf8')).join('')
+  rmSync(taken, { recursive: true, force: true })
+  if (digest(whole) !== id) throw new Error('the recorded pieces do not make up the value they belong to')
+  return JSON.parse(whole)
+}
+
 // Record a validated structured output. The run id comes from the schema-enforced "run" stamp.
 export function record(input) {
   const agentType = String(input.agent_type || '')
@@ -472,7 +500,11 @@ export function record(input) {
   if (!root) return false
   const dir = runDir(root, stamp.runId)
   if (!existsSync(join(dir, 'run.json'))) return false
-  const { run, ...output } = out
+  let { run, ...output } = out
+  if (agentType === 'areteloop:recorder' && typeof output.text === 'string') {
+    output = collectPiece(dir, output)
+    if (!output) return true
+  }
   appendJSONL(join(dir, 'events.jsonl'), {
     at: new Date().toISOString(),
     role: agentType.slice('areteloop:'.length),

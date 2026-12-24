@@ -6,7 +6,7 @@ areteloop is a Claude Code plugin with four kinds of parts, each with one job.
 |---|---|---|
 | Skills | `plugin/skills/*/SKILL.md`, `plugin/references/procedure.md` | Entry points. Hand the user's arguments to the state script, start the workflow, report its result. |
 | Workflows | `plugin/workflows/loop.js`, `plugin/workflows/milestones.js` | All orchestration. `loop` runs one requirement through every phase and the gate; `milestones` splits a specification and runs `loop` once per milestone. |
-| Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns reports unchanged. |
+| Agents | `plugin/agents/*.md` | Nine roles (the eight phase roles plus a read-only roadmapper), each with its own tools and model, returning schema-validated output, plus a recorder that returns pieces of reports unchanged. |
 | Scripts and hook | `plugin/scripts/state.mjs`, `hook.mjs`, `guard.mjs`, `lib.mjs`, `awake.mjs`, `plugin/hooks/hooks.json` | Deterministic run state, evidence and usage capture, a permission guard, and the keep-awake watcher. |
 
 There is no server, database, package dependency or network service.
@@ -48,7 +48,7 @@ The Codex plugin (`plugin/.codex-plugin/plugin.json`, `plugin/codex/`) is a way 
   │     │     Ship                         gate failed: stop, or remediate ───────┘
   │     └──────────────────────────────── next iteration ◄┘
   │
-  │     Report: the recorder returns the final report;   ─────► hook records it and finalizes the run
+  │     Report: recorders return the final report;        ─────► hook records it and finalizes the run
   └─ the main session reports the compact result (no further command)
 ```
 
@@ -117,7 +117,11 @@ Only `.claude/worktrees/` and `.claude/scratch/` are added to `.git/info/exclude
 
 All written content passes through secret redaction (`lib.mjs`).
 Evidence never depends on an agent writing a file: the `PostToolUse` hook on `StructuredOutput` records it.
-The workflow cannot write files, so its final report reaches disk the same way: a `recorder` agent returns it through a schema whose only valid value is the report itself, and the hook records that output and finalizes the run.
+The workflow cannot write files, so its final report reaches disk the same way: `recorder` agents return it through schemas whose only valid value is the text they are given, and the hook records it and finalizes the run.
+A report is larger than the schema auto mode allows from 2027-02-16 (4,096 characters), so it is recorded in pieces, one recorder each, running at the same time.
+The hook keeps each piece in the run's `pieces/` until all of them are there, checks them against the digest that names them, and writes one event, the same as a report recorded whole.
+If a piece is missing, nothing is recorded and the result says `recorded: false`.
+A piece is redacted only as part of the whole, because its boundary may cut a secret in two: until then only the user can read it, and it is removed when the run ends, stops or resumes.
 The main session therefore needs no command after the workflow ends. That matters because a skill's `allowed-tools` no longer apply in the later turn, so in the default permission mode such a command would ask for approval.
 
 A run with repositories registered in `multiRepo` also records `stateVersion: 2`, `repos` (each repository's id, real path, real git common directory, access, visibility, remote and HEAD at the start) and `dependencies`, all in the primary repository's state directory.

@@ -2441,19 +2441,7 @@ function testSummary(t) {
 // ---------------------------------------------------------------------------
 
 // The workflow cannot write files, so the final report reaches disk the same way all evidence
-// does: as a schema-validated agent output that the plugin hook records. The schema makes the
-// report a constant, so the recorder can only return it unchanged. This never blocks the run.
-// Objects and lists last: in real runs the recorder's model often closed the nested summary too late,
-// moving the keys after it inside, and the report had to be recorded again by a larger model.
-function lastNested(o) {
-  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
-    const v = o[k]
-    delete o[k]
-    o[k] = v
-  }
-  return o
-}
-
+// does: as schema-validated agent output that the plugin hook records. This never blocks the run.
 async function recordReport(result) {
   // Declared here, not at top level: the script body runs before later top-level consts exist.
   // The trace and task ids stay in the returned result; the recorded copy keeps what status shows.
@@ -2462,20 +2450,72 @@ async function recordReport(result) {
   for (const k of REPORT_KEYS) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
   compact.simplifyOutcome = result.simplify ? result.simplify.outcome : ''
-  lastNested(compact)
+  const recorded = await recordPieces({ report: compact }, 'record report', recordPiece)
+  if (!recorded) log('the final report could not be recorded; pass the workflow result to `state.mjs finish` instead')
+  return recorded
+}
+
+async function recordPiece(piece, label) {
   // The recorder carries no budget answer: nothing reads it after the report.
-  const schema = stamp({ type: 'object', properties: { report: { type: 'object', const: compact } }, required: ['report'] }, 'Report', S.iteration, false)
-  const prompt = withContext('Return two top-level fields: "run", as stated above, and "report", the object given here, unchanged. "run" never goes inside "report".\n' + json(compact), 'Report', S.iteration, false)
+  const schema = stamp(pieceSchema(piece), 'Report', S.iteration, false)
+  const prompt = withContext(`Return "run", as stated above, and ${pieceTask(piece)}`, 'Report', S.iteration, false)
   for (const model of ['haiku', 'inherit']) {
     try {
-      const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label: 'record report', phase: 'Report', schema, model, effort: 'low' })
-      if (r) return true
+      const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label, phase: 'Report', schema, model, effort: 'low' })
+      if (r) return r
     } catch (e) {
       if (/budget/i.test(String((e && e.message) || e))) break
     }
   }
-  log('the final report could not be recorded; pass the workflow result to `state.mjs finish` instead')
-  return false
+  return null
+}
+
+function pieceSchema(piece) {
+  const properties = {}
+  for (const [k, v] of Object.entries(piece)) properties[k] = { type: typeof v === 'string' ? 'string' : 'integer', const: v }
+  return { type: 'object', properties, required: Object.keys(piece) }
+}
+
+function pieceTask(piece) {
+  return `four more top-level fields: "id": "${piece.id}", "index": ${piece.index}, "count": ${piece.count}, and "text", a string: everything between <text> and </text> below, copied exactly. It is one piece of a longer text, so do not complete or correct it.\n<text>${piece.text}</text>`
+}
+
+// From 2027-02-16 auto mode does not start an agent whose schema is over 4,096 characters without its
+// descriptions (#143), and most reports are larger. So a value is recorded as the pieces of its JSON
+// text, each a constant of its own small schema: a recorder still can only return what it is given.
+// The text is a field of its own between two marks: inside an object, or looking like JSON itself, the
+// recorder's model often returned it unescaped or parsed (docs/RESEARCH.md).
+// The plugin hook puts the pieces together (hook.mjs collectPiece); the id is a digest of the whole
+// text, so pieces of different values never mix. True only when every piece was recorded.
+// loop.js and milestones.js cannot import, so each has these three functions; a test keeps them the same.
+async function recordPieces(value, label, call) {
+  const PIECE_CHARS = 2400
+  const text = JSON.stringify(value)
+  const pieces = []
+  let piece = ''
+  let size = 0
+  // Whole characters only, measured as they are written in the schema.
+  for (const ch of text) {
+    const n = JSON.stringify(ch).length - 2
+    if (size + n > PIECE_CHARS) {
+      pieces.push(piece)
+      piece = ''
+      size = 0
+    }
+    piece += ch
+    size += n
+  }
+  pieces.push(piece)
+  let a = 0x811c9dc5
+  let b = 0x1b873593
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193)
+    b = Math.imul(b ^ text.charCodeAt(i), 0x5bd1e995) ^ (b >>> 15)
+  }
+  const id = [a, b].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('')
+  const count = pieces.length
+  const done = await parallel(pieces.map((t, index) => () => call({ id, index, count, text: `piece: ${t} :end` }, count > 1 ? `${label} ${index + 1}/${count}` : label)))
+  return done.length === count && done.every(Boolean)
 }
 
 function single(phaseName, output) {

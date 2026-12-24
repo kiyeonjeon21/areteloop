@@ -1653,6 +1653,7 @@ export function finalizeRun(root, runId, result) {
   }
   writeJSON(join(dir, 'run.json'), run)
   if (readCurrent(root) === runId) rmSync(currentFile(root), { force: true })
+  removePieces(root, runId)
   cleanupWorktrees(root, runId)
   removeScratch(run)
   releaseParticipants(run)
@@ -1835,7 +1836,14 @@ export function cleanupWorktrees(root, runId) {
 
 // An attempt whose workflow never recorded a result: it was cancelled, or the session ended or
 // the computer slept. It is closed at its last recorded step, or at `endedAt` for an explicit stop.
+// Pieces of a record that never became complete (hook.mjs collectPiece): nothing else ever reads
+// them, and they are redacted only once they are whole.
+function removePieces(root, runId) {
+  rmSync(join(runDir(root, runId), 'pieces'), { recursive: true, force: true })
+}
+
 function closeOpenAttempt(root, run, reason, endedAt) {
+  removePieces(root, run.runId)
   const last = run.history[run.history.length - 1]
   if (!last || last.endedAt) return
   const steps = events(root, run.runId).filter(e => e.at && e.at >= last.startedAt)
