@@ -103,7 +103,7 @@ The spike scripts are not part of this repository; their results are recorded be
 ## Headless execution
 
 - **docs** `claude -p` supports `--output-format json`, `--allowedTools`, `--permission-mode`, `--max-turns`, `--model`, `--fallback-model`, `--plugin-dir` and `--max-budget-usd`. Since 2.1.302 it starts in manual mode and denies calls that need approval.
-- **docs** `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (default 10 minutes) limits how long `-p` waits for idle background work such as a workflow.
+- **docs** `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (default 10 minutes) limits how long `-p` waits for idle background work such as a workflow. **verified** in run 67: the session ended 10 minutes after its last turn and stopped the workflow; with the variable at 0, a resume ran to the end.
 - **verified** The JSON result includes `total_cost_usd`, `num_turns`, `permission_denials` and `session_id`.
 
 ## Existing plugins
@@ -324,6 +324,7 @@ Claude Code on macOS, 2026-12-24.
 
 ## Unverified
 
+- In a real run, a judge that blocks an unrelated change, and the fix task that follows. Run 69 had only changes the judge let stay.
 - How auto mode counts a schema's characters, and what it does from 2027-02-16. The pieces are kept under 3,000 so that a different way of counting still fits.
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
 - Plugin workflows on the Pro plan with workflows disabled. We rely on the documented error and tell the user how to enable them.

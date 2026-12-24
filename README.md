@@ -162,10 +162,10 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 ## What has been verified
 
-With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-15:
+With Claude Code 2.1.332 to 2.1.358 on macOS, between 2026-11-29 and 2026-12-24:
 
-- Deterministic tests (`npm test`, 518 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.18.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 537 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.19.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -237,11 +237,15 @@ With Claude Code 2.1.332 to 2.1.346 on macOS, between 2026-11-29 and 2026-12-15:
 | 63 | 0.18.0 dev | The runner with `--detach` and Codex 0.177.3: a `--shout` flag on a small Node CLI | Returned at once; the run went on in the background and passed its gate on the light path (4 minutes, 8 agent outputs). The commit was checked by hand. |
 | 64 | 0.18.0 dev | The same: a second run, stopped midway with `stop` | The runner and its Codex process were gone after 2 seconds, and the run was marked stopped. |
 | 65 | 0.18.0 dev | The Codex plugin installed from GitHub, in an interactive Codex session: `$areteloop:run` with a `--times N` flag, Codex closed while the run worked, then `$areteloop:status` in a new session | A first try did not start: the runner took Codex's variables for its sandbox although the command was approved to run outside it; fixed. The second passed its gate in two iterations (7 minutes, 11 agent outputs), and its last step finished after Codex was closed. |
+| 66 | 0.19.0 dev | A `sentences` function on a small Node library, headless | Light path passed in one iteration. The report was recorded in one piece, and each agent's start time was its own. |
+| 67 | 0.19.0 dev | Two-milestone roadmap of a small CLI, headless | `claude -p` ended the session after its 10-minute limit for background work, during M1's judge. Resumed without that limit, it reviewed and judged M1 again and passed both milestones. Records of up to three pieces were put together, and the stored result equals the returned one. |
+| 68 | 0.19.0 dev | A `longest` command in a project with a `verify-cli` skill and a `REVIEW.md`, headless | Light path passed. The scoper, builder, reviewer and judge read those files at the base commit, and the judge looked at the output on a terminal and through a pipe, as the skill asks. A small model got the first piece of the report wrong five times and a larger one recorded it; the form of the pieces was changed because of it. |
+| 69 | 0.19.0 dev | Two-milestone roadmap in the same project, headless | Passed. Seven of eight pieces were right at the first submission, one at the third. In M1 the judge let two unrelated changes stay (extra tests, one README sentence): the gate passed in one iteration, and the report lists both with the reasons. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 61, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
-Headless runs cost about $0.6 to $3.2 each, as reported by `claude -p`.
+Headless runs of one requirement cost about $0.6 to $3.2 each, as reported by `claude -p`; the two-milestone roadmaps of runs 67 and 69 cost about $10 and $7.
 
 ## Other coding tools
 
