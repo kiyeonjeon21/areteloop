@@ -4,6 +4,16 @@
 
 All notable changes to this project are listed here.
 
+## [0.20.0] - 2026-12-24
+
+### Features
+
+- **lanes:** Start parallel builders with the main checkout's build output (laneSeed) (#150)
+
+### Documentation
+
+- Record run 70, and set version 0.20.0
+
 ## [0.19.0] - 2026-12-24
 
 ### Features
