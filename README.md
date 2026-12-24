@@ -165,8 +165,8 @@ A model that returns nothing is retried on the agent default, then on your sessi
 
 With Claude Code 2.1.332 to 2.1.358 on macOS, between 2026-11-29 and 2026-12-24:
 
-- Deterministic tests (`npm test`, 537 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
-- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.19.0 were not run on Linux: Docker was unavailable.
+- Deterministic tests (`npm test`, 547 tests): every workflow and roadmap scenario with mocked agents, where each mock output is validated against the real schema. Also the guard, the evidence recorder, redaction, bootstrap and run state against throwaway git repositories.
+- The tests of 0.8.1 passed on Linux (Debian, aarch64) with Node.js 20 and git 2.39, the oldest supported Node.js. Those of 0.9.0 to 0.20.0 were not run on Linux: Docker was unavailable.
 - `claude plugin validate --strict plugin` and `claude plugin validate .claude-plugin/marketplace.json` pass, and the directory profile (`--profile directory`) reports nothing. The directory portal itself applies stricter rules; see Distribution.
 - Marketplace add, install, details, update, disable, enable, uninstall and marketplace removal, in an isolated Claude Code configuration.
 - Installing from GitHub with the commands above: the installed copy holds only the plugin, at the released version. An installed copy ran its workflow and agents, the hook recorded their outputs, and uninstalling left the user configuration as it was.
@@ -242,11 +242,12 @@ With Claude Code 2.1.332 to 2.1.358 on macOS, between 2026-11-29 and 2026-12-24:
 | 67 | 0.19.0 dev | Two-milestone roadmap of a small CLI, headless | `claude -p` ended the session after its 10-minute limit for background work, during M1's judge. Resumed without that limit, it reviewed and judged M1 again and passed both milestones. Records of up to three pieces were put together, and the stored result equals the returned one. |
 | 68 | 0.19.0 dev | A `longest` command in a project with a `verify-cli` skill and a `REVIEW.md`, headless | Light path passed. The scoper, builder, reviewer and judge read those files at the base commit, and the judge looked at the output on a terminal and through a pipe, as the skill asks. A small model got the first piece of the report wrong five times and a larger one recorded it; the form of the pieces was changed because of it. |
 | 69 | 0.19.0 dev | Two-milestone roadmap in the same project, headless | Passed. Seven of eight pieces were right at the first submission, one at the third. In M1 the judge let two unrelated changes stay (extra tests, one README sentence): the gate passed in one iteration, and the report lists both with the reasons. |
+| 70 | 0.20.0 dev | Commands for two separate programs in one Rust workspace, with `"laneSeed": ["target"]`, headless | Passed in one iteration ($7.20, 18 minutes). Two builders worked in parallel worktrees; each got a clone of `target/` in 0.1 seconds before its first step, and its first build with tests took under 2 seconds. Both were integrated and their worktrees removed. |
 
 "dev" marks code before the release of that version; each problem a run exposed was fixed before the release.
 In runs 6, 9 to 12, 13, 32, 33, 50, 51, 54 and 55 to 61, where commit messages were checked, no commit carried a co-author trailer.
 Later 0.2.1 runs on a real project did find the trailer on many builder commits ([#3](https://github.com/kiyeonjeon21/areteloop/issues/3)), so the guard now refuses it in code.
-Headless runs of one requirement cost about $0.6 to $3.2 each, as reported by `claude -p`; the two-milestone roadmaps of runs 67 and 69 cost about $10 and $7.
+Headless runs of one requirement cost about $0.6 to $3.2 each, as reported by `claude -p`, and run 70, with two parallel builders and the full path, $7.20; the two-milestone roadmaps of runs 67 and 69 cost about $10 and $7.
 
 ## Other coding tools
 

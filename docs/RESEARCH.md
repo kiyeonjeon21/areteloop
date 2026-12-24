@@ -336,9 +336,11 @@ A workflow started two agents at once with `isolation: 'worktree'`, and each bui
 - **verified** `worktree.symlinkDirectories` with `target` also avoided the native compile, but one lane reported `Blocking waiting for file lock on artifact directory`: lanes that share one folder wait for each other, and each replaces the other's and the main checkout's binaries.
 - **verified** In a copy of a real workspace with DuckDB, the first build took 168 seconds (1,170 seconds of processor time). Two lanes started at once each cloned its 2.4 GB, 9,165-file `target/` in 1.9 seconds and built in 13.5 seconds; `libduckdb-sys` was compiled in neither, and free disk space did not go down.
 - **verified** On macOS, Node.js 24 refuses `COPYFILE_FICLONE_FORCE` with `ENOSYS`, and `cp -c` on an HFS+ volume makes a plain copy and exits with 0. areteloop therefore compares the volume and the file system type before it clones.
+- **verified** A plugin's `PreToolUse` hook limited with `"if": "Bash(git reset --keep *)"` runs for a workflow agent in a worktree, also when the command goes on with `&& ...` (run 70): both lanes had their clone before the command ran.
 
 ## Unverified
 
+- `laneSeed` on Linux (`cp --reflink=always` on Btrfs or XFS), and with directories other than cargo's `target/`, such as `node_modules` or Swift's `.build`.
 - In a real run, a judge that blocks an unrelated change, and the fix task that follows. Run 69 had only changes the judge let stay.
 - How auto mode counts a schema's characters, and what it does from 2027-02-16. The pieces are kept under 3,000 so that a different way of counting still fits.
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
