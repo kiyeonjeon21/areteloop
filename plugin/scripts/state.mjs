@@ -1943,6 +1943,7 @@ export function statusData(runId, cwd) {
   const byRole = {}
   for (const e of ev) byRole[e.role] = (byRole[e.role] || 0) + 1
   const lastEvent = ev[ev.length - 1] || null
+  const laneSeeds = laneSeedsOf(dir)
   const activity = run.status === 'running' ? activityOf(dir, run.history[run.history.length - 1], ev, lastEvent) : null
   const lastTestEvent = [...ev].reverse().find(e => e.role === 'tester')
   const lastTest = lastTestEvent ? { output: latestVerification(ev, lastTestEvent) } : null
@@ -2032,7 +2033,7 @@ export function statusData(runId, cwd) {
     }
     recovery = { problems, notes: problems.length ? [] : repoChanges(run, ev).notes }
   }
-  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones, remaining, passSeconds, runner: runnerOf(root, run) }
+  return { repos, recovery, change, promisesUsers, budget: budgetUse, usage: usageData, run, dir, events: ev.length, byRole, lastEvent, activity, laneSeeds, lastTest: lastTest ? lastTest.output : null, lastTestAt: lastTestEvent ? { phase: lastTestEvent.phase, iteration: lastTestEvent.iteration, milestone: lastTestEvent.milestone } : null, verdicts, result: current ? result : null, previousResult: previous ? { status: result.status, terminationReason: result.terminationReason, phase: previous.phase, endedAt: previous.endedAt } : null, attempt, durationMs, milestones, remaining, passSeconds, runner: runnerOf(root, run) }
 }
 
 // Usage of agents the hook did not measure: attempts on versions before 0.4.1, or a hook that did
@@ -2113,6 +2114,22 @@ function activityOf(dir, attempt, ev, lastEvent) {
   const after = lines.filter(l => !lastEvent || !lastEvent.at || l.at > lastEvent.at)
   const last = after[after.length - 1]
   return { running, last: last ? { role: last.role || 'tester', at: last.at } : null }
+}
+
+// What the run's parallel lanes got from the main checkout (seed.mjs, `laneSeed`): per directory, how
+// many lanes have a clone of it, and why others do not.
+function laneSeedsOf(dir) {
+  const files = existsSync(join(dir, 'seeds')) ? readdirSync(join(dir, 'seeds')).sort() : []
+  const byPath = new Map()
+  for (const f of files) {
+    for (const d of (readJSON(join(dir, 'seeds', f)) || {}).directories || []) {
+      if (!byPath.has(d.path)) byPath.set(d.path, { path: d.path, lanes: 0, seconds: 0, skipped: {} })
+      const p = byPath.get(d.path)
+      if (d.skipped) p.skipped[d.skipped] = (p.skipped[d.skipped] || 0) + 1
+      else { p.lanes++; p.seconds = Math.max(p.seconds, d.seconds) }
+    }
+  }
+  return [...byPath.values()]
 }
 
 function oneLine(command) {
@@ -2270,6 +2287,11 @@ export function status(runId, cwd, { asJson = false } = {}) {
     if (lastAt && now - Date.parse(lastAt) > STALE_MS) {
       lines.push(`Nothing has been recorded for ${Math.round((now - Date.parse(lastAt)) / 60000)} min. A long step can take this long; if the workflow is no longer running (see /workflows), run /areteloop:stop to mark the run stopped, or /areteloop:resume to continue it.`)
     }
+  }
+  for (const s of d.laneSeeds) {
+    const got = s.lanes ? [`cloned into ${s.lanes} lane(s), at most ${s.seconds} s each`] : []
+    const not = Object.entries(s.skipped).map(([why, n]) => `not into ${n} lane(s): ${why}`)
+    lines.push(`Build output for parallel lanes: ${s.path} ${[...got, ...not].join('; ')}`)
   }
   if (d.milestones && d.milestones.length) {
     lines.push('Milestones:')

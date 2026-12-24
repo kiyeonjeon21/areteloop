@@ -322,6 +322,21 @@ Claude Code on macOS, 2026-12-24.
 - **verified** With the first and last pieces of those three reports (four tries each, 20 per form), the first submission was right in 12 of 20 tries as an object's text, 12 of 20 with marks around that text, 13 of 20 as a top-level string (3 tries failed altogether), and 18 of 20 as a top-level string between the marks `piece: ` and ` :end`, where the other two needed one more. areteloop uses the last form.
 - **verified** A workflow agent's transcript can begin with the user's request that started the workflow, with the time of that request. Agents of two runs were recorded as started then; the agent's own task is the line that names its run and phase.
 
+## Learned while giving parallel lanes their build output (#141)
+
+Claude Code 2.1.358 on macOS (APFS), cargo 1.94.1, 2026-12-24.
+A throwaway Rust workspace whose `target/` was built from version 1 of the source, with version 2 committed and not built.
+A workflow started two agents at once with `isolation: 'worktree'`, and each built one member of the workspace.
+
+- **docs** A `.worktreeinclude` file copies ignored files into every new worktree, also those of workflow agents. The docs do not say whether the copy shares blocks with the original or keeps modification times.
+- **verified** With nothing set up, each lane compiled the native dependency (`libsqlite3-sys`) once: the same work twice, at the same time.
+- **verified** `.worktreeinclude` with `target/` makes a full copy: the blocks are not shared (1 GB more per lane in the test), and every file gets the time of the copy. Cargo then found dependencies out of order and compiled `libsqlite3-sys` again in both lanes.
+- **verified** That copy can also give a wrong result. For a member without dependencies the copied binary was newer than the lane's sources, so cargo built nothing and the lane ran version 1 of the program with version 2 of the source checked out. Do not put `target/` in `.worktreeinclude`.
+- **verified** `cp -c -R -p` (an APFS clone that keeps modification times) took 0.12 seconds for a 1.1 GB `target/` and shared its blocks. Cargo compiled no native code in either lane, rebuilt the member whose source had changed, and both kinds of member gave version 2.
+- **verified** `worktree.symlinkDirectories` with `target` also avoided the native compile, but one lane reported `Blocking waiting for file lock on artifact directory`: lanes that share one folder wait for each other, and each replaces the other's and the main checkout's binaries.
+- **verified** In a copy of a real workspace with DuckDB, the first build took 168 seconds (1,170 seconds of processor time). Two lanes started at once each cloned its 2.4 GB, 9,165-file `target/` in 1.9 seconds and built in 13.5 seconds; `libduckdb-sys` was compiled in neither, and free disk space did not go down.
+- **verified** On macOS, Node.js 24 refuses `COPYFILE_FICLONE_FORCE` with `ENOSYS`, and `cp -c` on an HFS+ volume makes a plain copy and exits with 0. areteloop therefore compares the volume and the file system type before it clones.
+
 ## Unverified
 
 - In a real run, a judge that blocks an unrelated change, and the fix task that follows. Run 69 had only changes the judge let stay.
