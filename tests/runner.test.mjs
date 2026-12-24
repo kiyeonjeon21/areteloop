@@ -44,6 +44,21 @@ test('the runner drives the plugin\'s workflow with another tool\'s agents, and 
   } finally { r.cleanup() }
 })
 
+test('the runner records a long report, in pieces, as the one the workflow returned (#143)', async () => {
+  const r = tempRepo()
+  try {
+    const args = prepare({ phase: 'all', requirement: 'Add a sum function', flags: FULL }, r.dir)
+    const acceptanceCriteria = Array.from({ length: 60 }, (_, i) => ({ id: `AC-${i + 1}`, description: `criterion ${i} is long enough to make the "report" as large as the ones real runs have`, verification: 'npm test', required: false }))
+    const result = await runWorkflow(args, fakeAdapter({ definer: () => spec({ acceptanceCriteria: [spec().acceptanceCriteria[0], ...acceptanceCriteria.slice(1)] }) }), { log: () => {} })
+    assert.equal(result.status, 'ready', result.detail)
+    assert.equal(result.recorded, true)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', args.runId)
+    assert.ok(readLines(join(dir, 'usage.jsonl')).filter(u => u.role === 'recorder').length > 1, 'more than one piece')
+    assert.equal(readLines(join(dir, 'events.jsonl')).filter(e => e.role === 'recorder').length, 1)
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).summary, result.summary)
+  } finally { r.cleanup() }
+})
+
 test('an answer that fails the schema or the plugin\'s screens is sent back with the reasons', async () => {
   const r = tempRepo()
   try {

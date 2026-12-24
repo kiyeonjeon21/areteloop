@@ -431,8 +431,10 @@ async function recordMilestone(m, res, stat) {
     unresolved: res && Array.isArray(res.unresolved) ? res.unresolved : [],
   }
   // The milestone record also says whether the user asked the roadmap to stop here (issue #47).
-  const r = await recordConst({ result }, 'milestone', 'record milestone', true)
-  return !!(r && r.run && r.run.stopAfterMilestone === true)
+  // Its first piece asks; the answer counts even when another piece could not be recorded.
+  let stop = false
+  await recordValue({ result }, 'milestone', 'record milestone', r => { stop = !!(r.run && r.run.stopAfterMilestone === true) })
+  return stop
 }
 
 async function recordReport(result) {
@@ -440,30 +442,28 @@ async function recordReport(result) {
   const compact = {}
   for (const k of keys) if (result[k] !== undefined) compact[k] = result[k]
   compact.prUrl = result.ship && result.ship.prUrl ? result.ship.prUrl : ''
-  return recordConst({ report: lastNested(compact) }, 'report', 'record report')
+  return recordValue({ report: compact }, 'report', 'record report')
 }
 
-// Objects and lists last, the summary at the very end: in real runs the recorder's model often closed
-// the nested summary too late, moving the keys after it inside, and a larger model had to record it.
-function lastNested(o) {
-  for (const k of Object.keys(o).filter(x => o[x] && typeof o[x] === 'object').sort((a, b) => (a === 'summary') - (b === 'summary'))) {
-    const v = o[k]
-    delete o[k]
-    o[k] = v
-  }
-  return o
+// Records a value through the recorder, in pieces. `onFirst` receives the first piece's answer, whose
+// stamp then also carries stopAfterMilestone.
+async function recordValue(value, phaseName, label, onFirst = null) {
+  const recorded = await recordPieces(value, label, async (piece, pieceLabel) => {
+    const askStop = !!onFirst && piece.index === 0
+    const r = await recordPiece(piece, phaseName, pieceLabel, askStop)
+    if (r && askStop) onFirst(r)
+    return r
+  })
+  if (!recorded) log(`the ${phaseName} record could not be written`)
+  return recorded
 }
 
-// The schema makes the value a constant, so the recorder can only return it unchanged,
-// and the plugin hook records it like any other evidence.
-async function recordConst(value, phaseName, label, askStop = false) {
-  const properties = {}
-  for (const [k, v] of Object.entries(value)) properties[k] = { type: 'object', const: v }
-  const schema = stamp({ type: 'object', properties, required: Object.keys(value) }, phaseName, 0, false, askStop)
+async function recordPiece(piece, phaseName, label, askStop) {
+  const schema = stamp(pieceSchema(piece), phaseName, 0, false, askStop)
   const runStamp = askStop
     ? `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0, "stopAfterMilestone": false}, unless the plugin tells you stopAfterMilestone must be true`
     : `{"runId": "${RUN}", "phase": "${phaseName}", "iteration": 0}`
-  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Report "run" exactly as ${runStamp}, and return the fields of the value given here unchanged, as top-level fields beside "run". "run" never goes inside them.\n` + json(value)
+  const prompt = `areteloop run ${RUN}, phase ${phaseName}. Return "run", exactly as ${runStamp}, and ${pieceTask(piece)}`
   for (const model of ['haiku', 'inherit']) {
     try {
       const r = await agent(prompt, { agentType: `${PLUGIN}:recorder`, label, phase: 'Report', schema, model, effort: 'low' })
@@ -472,8 +472,55 @@ async function recordConst(value, phaseName, label, askStop = false) {
       if (/budget/i.test(String((e && e.message) || e))) break
     }
   }
-  log(`the ${phaseName} record could not be written`)
-  return false
+  return null
+}
+
+function pieceSchema(piece) {
+  const properties = {}
+  for (const [k, v] of Object.entries(piece)) properties[k] = { type: typeof v === 'string' ? 'string' : 'integer', const: v }
+  return { type: 'object', properties, required: Object.keys(piece) }
+}
+
+function pieceTask(piece) {
+  return `four more top-level fields: "id": "${piece.id}", "index": ${piece.index}, "count": ${piece.count}, and "text", a string: everything between <text> and </text> below, copied exactly. It is one piece of a longer text, so do not complete or correct it.\n<text>${piece.text}</text>`
+}
+
+// From 2027-02-16 auto mode does not start an agent whose schema is over 4,096 characters without its
+// descriptions (#143), and most reports are larger. So a value is recorded as the pieces of its JSON
+// text, each a constant of its own small schema: a recorder still can only return what it is given.
+// The text is a field of its own between two marks: inside an object, or looking like JSON itself, the
+// recorder's model often returned it unescaped or parsed (docs/RESEARCH.md).
+// The plugin hook puts the pieces together (hook.mjs collectPiece); the id is a digest of the whole
+// text, so pieces of different values never mix. True only when every piece was recorded.
+// loop.js and milestones.js cannot import, so each has these three functions; a test keeps them the same.
+async function recordPieces(value, label, call) {
+  const PIECE_CHARS = 2400
+  const text = JSON.stringify(value)
+  const pieces = []
+  let piece = ''
+  let size = 0
+  // Whole characters only, measured as they are written in the schema.
+  for (const ch of text) {
+    const n = JSON.stringify(ch).length - 2
+    if (size + n > PIECE_CHARS) {
+      pieces.push(piece)
+      piece = ''
+      size = 0
+    }
+    piece += ch
+    size += n
+  }
+  pieces.push(piece)
+  let a = 0x811c9dc5
+  let b = 0x1b873593
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193)
+    b = Math.imul(b ^ text.charCodeAt(i), 0x5bd1e995) ^ (b >>> 15)
+  }
+  const id = [a, b].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('')
+  const count = pieces.length
+  const done = await parallel(pieces.map((t, index) => () => call({ id, index, count, text: `piece: ${t} :end` }, count > 1 ? `${label} ${index + 1}/${count}` : label)))
+  return done.length === count && done.every(Boolean)
 }
 
 function stamp(schema, phaseName, it, budgeted = false, askStop = false) {

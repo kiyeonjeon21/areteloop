@@ -44,7 +44,7 @@ function milestoneResponders(over = {}) {
 }
 
 test('every milestone passes its own gate, and only the last one ships', async () => {
-  const { result, calls, workflows, recorded } = await runRoadmap(roadmapArgs(), milestoneResponders())
+  const { result, calls, workflows, records } = await runRoadmap(roadmapArgs(), milestoneResponders())
   assert.equal(result.status, 'ready')
   assert.equal(result.terminationReason, 'quality_gate_passed')
   assert.equal(result.gatePassed, true)
@@ -56,9 +56,9 @@ test('every milestone passes its own gate, and only the last one ships', async (
   assert.equal(calls.filter(c => c.role === 'shipper').length, 1)
   assert.equal(calls.filter(c => c.role === 'judge').length, 3)
   // Each milestone result is recorded, then one final report.
-  assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+  assert.deepEqual(records.map(r => r.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
   // Each record says how parallel the milestone's plan was (#74).
-  assert.deepEqual(recorded.slice(0, 3).map(r => r.result.result.shape), ['tasks 1, lanes 1', 'tasks 1, lanes 1', 'tasks 1, lanes 1'])
+  assert.deepEqual(records.slice(0, 3).map(r => r.result.shape), ['tasks 1, lanes 1', 'tasks 1, lanes 1', 'tasks 1, lanes 1'])
 })
 
 test('a roadmap that passed offers pr mode, except where it is refused', async () => {
@@ -151,7 +151,7 @@ test('--until a milestone the roadmap does not have stops before building anythi
 test('a stop requested while a milestone runs ends the roadmap at that milestone\'s record', async () => {
   // /areteloop:stop --after-milestone sets the request in run.json; the hook makes the milestone record carry it.
   const { result, workflows, recorded } = await runRoadmap(roadmapArgs(), milestoneResponders({
-    stopAfterMilestone: ({ prompt }) => /"milestone": "M1"/.test(prompt),
+    stopAfterMilestone: ({ prompt }) => prompt.includes('"milestone":"M1"'),
     shipper: never('shipper'),
   }))
   assert.equal(result.terminationReason, 'stopped_after_milestone')
@@ -160,6 +160,23 @@ test('a stop requested while a milestone runs ends the roadmap at that milestone
   const asked = recorded.filter(r => 'stopAfterMilestone' in r.result.run).map(r => r.result.run.phase)
   assert.deepEqual(asked, ['milestone'])
   assert.match(recorded[0].prompt, /"stopAfterMilestone": false\}, unless the plugin tells you stopAfterMilestone must be true/)
+})
+
+test('a stop request is asked once and heard, however many pieces the milestone record has (#143)', async () => {
+  // Real milestone records reach 19 KB: every required check with its command.
+  const checks = Array.from({ length: 40 }, (_, i) => ({ name: `check ${i}`, command: `node --test --test-name-pattern="suite number ${i} with a long name" test/a-long-directory-name/file-${i}.test.js`, kind: 'test', required: true }))
+  const { result, recorded, records } = await runRoadmap(roadmapArgs(), milestoneResponders({
+    planner: plan({ checks }),
+    tester: testOut(checks.map(c => ({ ...check(c.name), command: c.command }))),
+    stopAfterMilestone: () => true,
+    // Its last piece is lost; the answer in the first still counts.
+    recorder: ({ opts }) => { const { id, index, count, text } = opts.schema.properties; return index.const > 0 && index.const === count.const - 1 ? null : { id: id.const, index: index.const, count: count.const, text: text.const } },
+  }))
+  assert.equal(result.terminationReason, 'stopped_after_milestone', result.detail)
+  const m1 = recorded.filter(r => r.result && r.result.run.phase === 'milestone')
+  assert.ok(m1.length > 1, `${m1.length} pieces`)
+  assert.deepEqual(m1.map(r => 'stopAfterMilestone' in r.result.run), m1.map((_, i) => i === 0))
+  assert.ok(!records.some(r => r.run.phase === 'milestone'), 'an incomplete record is no record')
 })
 
 test('a stop request at the last milestone or at a failed one changes nothing about the outcome', async () => {
@@ -172,7 +189,7 @@ test('a stop request at the last milestone or at a failed one changes nothing ab
     shipper: never('shipper'),
   }))
   assert.equal(failed.result.terminationReason, 'milestone_failed')
-  const atEnd = await runRoadmap(roadmapArgs({ until: 'M3' }), milestoneResponders({ stopAfterMilestone: ({ prompt }) => /"milestone": "M3"/.test(prompt) }))
+  const atEnd = await runRoadmap(roadmapArgs({ until: 'M3' }), milestoneResponders({ stopAfterMilestone: ({ prompt }) => prompt.includes('"milestone":"M3"') }))
   assert.equal(atEnd.result.terminationReason, 'quality_gate_passed')
 })
 
@@ -336,10 +353,10 @@ test('only project-level checks carry forward; a milestone\'s own probes do not'
 
 test('with a limit, no agent is spent on budget checks: every agent reports withinBudget, and a roadmap within it runs to the end', async () => {
   // Issue #36: the recorder was spawned 15 times in one roadmap, mostly for budget checks.
-  const { result, calls, recorded } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 120 } }), milestoneResponders())
+  const { result, calls, recorded, records } = await runRoadmap(roadmapArgs({ limits: { maxMinutes: 120 } }), milestoneResponders())
   assert.equal(result.status, 'ready')
   // One record per milestone, and the final report.
-  assert.deepEqual(recorded.map(r => r.result.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
+  assert.deepEqual(records.map(r => r.run.phase), ['milestone', 'milestone', 'milestone', 'report'])
   assert.ok(calls.every(c => c.result.run.withinBudget === true), 'every working agent carries the answer')
   assert.ok(recorded.every(r => !('withinBudget' in r.result.run)), 'records do not')
   assert.match(calls[0].prompt, /"withinBudget": true\}, unless the plugin tells you withinBudget must be the other value/)
@@ -395,8 +412,9 @@ test('a milestone that reaches the limit between its iterations pauses the roadm
 })
 
 test('each milestone records its tokens, agent calls and iterations, and the result lists them', async () => {
-  const { result, recorded } = await runRoadmap(roadmapArgs(), milestoneResponders(), { budget: countingBudget(10) })
-  const records = recorded.filter(r => r.result.run.phase === 'milestone').map(r => r.result.result)
+  const rm = await runRoadmap(roadmapArgs(), milestoneResponders(), { budget: countingBudget(10) })
+  const { result } = rm
+  const records = rm.records.filter(r => r.run.phase === 'milestone').map(r => r.result)
   assert.equal(records.length, 3)
   for (const r of records) {
     assert.ok(r.tokens > 0 && Number.isInteger(r.agentCalls) && r.agentCalls > 0 && r.iterations === 1, JSON.stringify(r))
@@ -652,7 +670,7 @@ function correctedResponders(over = {}) {
 }
 
 test('a revised command replaces the carried one, in this milestone and the ones after it', async () => {
-  const { result, workflows, calls, recorded, logs } = await runRoadmap(roadmapArgs(), correctedResponders())
+  const { result, workflows, calls, records, logs } = await runRoadmap(roadmapArgs(), correctedResponders())
   assert.equal(result.status, 'ready', result.detail)
   assert.equal(calls.filter(c => c.label === 'revise checks').length, 1, 'corrected once, not in every milestone')
   assert.equal(workflows[1].args.carriedChecks.find(c => c.name === 'app build').command, APP_OLD)
@@ -664,7 +682,7 @@ test('a revised command replaces the carried one, in this milestone and the ones
   assert.doesNotMatch(judges[0], /changed the command/)
   assert.match(judges[1], /changed the command[\s\S]*"build-tool build"[\s\S]*"build-tool --trust-plugins build"/)
   assert.doesNotMatch(judges[2], /changed the command/)
-  const m2 = recorded.find(r => r.result.result && r.result.result.milestone === 'M2').result.result
+  const m2 = records.find(r => r.result && r.result.milestone === 'M2').result
   assert.deepEqual(m2.checkChanges, [{ name: 'app build', from: APP_OLD, to: APP_NEW }])
   assert.deepEqual(result.summary.changedChecks, [`M2 app build: \`${APP_OLD}\` -> \`${APP_NEW}\``])
 })

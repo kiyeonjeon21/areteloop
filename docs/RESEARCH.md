@@ -194,6 +194,7 @@ areteloop's differentiators:
 - **verified** Codex's `workspace-write` sandbox keeps `.git` read-only: a builder edited files but `git add` failed on `.git/index.lock` (`Operation not permitted`), and it reported `partial` with that blocker. `--add-dir <git common dir>` makes commits work.
 - **verified** OpenCode 1.3.13 `opencode run --format json` prints `text` parts with the answer and `step_finish` parts with `tokens`; with a model that does not exist it prints an `error` event and still exits 0. It has no option to enforce a schema.
 - **verified** `claude -p` has no option to enforce a schema (its help lists none).
+  Later versions have one, `--json-schema` (seen 2026-12-24); the runner does not use it yet.
 - **verified** Through the runner, a light-path run that adds a flag to a small Node CLI passed its gate with Codex (default model, 274 seconds) and with OpenCode (`google/gemini-3.6-flash`, 157 seconds); both commits were correct when checked by hand and had no co-author trailer.
 
 - **verified** In a headless run (`claude -p`, `acceptEdits`), a workflow agent's Read of a file outside the session's working directories is denied: the iOS judge saved simulator screenshots under the OS temp directory and could not open them. It verified the screen with `maestro hierarchy` and pixel sampling instead. The scratch directory moved inside the project for that reason.
@@ -310,8 +311,20 @@ Codex CLI 0.177.3 on macOS, 2026-12-22, with a throwaway `CODEX_HOME` and throwa
 - **verified** `codex plugin marketplace upgrade areteloop` refreshed the installed copy even though the version had not changed.
 - **unverified** Which of these variables Codex sets on Linux.
 
+## Learned while recording reports in pieces
+
+Claude Code on macOS, 2026-12-24.
+
+- **docs** From 2027-02-16, a subagent starts in auto mode only when its schema is at most 4,096 characters without descriptions; over that, the call resolves to `null` ([Workflows](https://code.claude.com/docs/en/workflows.md)).
+- **verified** In the runs recorded on one machine, 128 of 140 final reports and 128 of 200 milestone records were over 4,000 characters (the largest 19,298). The largest schema of any other agent in the tests is the scoper's, 3,177.
+- **verified** With each piece as the text of an object, `claude -p --model haiku --effort low --json-schema` returned 17 pieces of three real reports (3,733 to 16,994 characters), each piece in a schema of at most 2,778 characters, exactly as given: 15 at the first submission, the other two after 3 and 4. Writing the text with fewer quotes to escape did not lower the number of repeated submissions.
+- **verified** In runs 66 to 68 the first piece, whose text starts like JSON (`{"report":`), was wrong at the first submission in 3 of 6 records: returned parsed, or as input that could not be parsed. One failed five times, and the larger fallback model recorded it.
+- **verified** With the first and last pieces of those three reports (four tries each, 20 per form), the first submission was right in 12 of 20 tries as an object's text, 12 of 20 with marks around that text, 13 of 20 as a top-level string (3 tries failed altogether), and 18 of 20 as a top-level string between the marks `piece: ` and ` :end`, where the other two needed one more. areteloop uses the last form.
+- **verified** A workflow agent's transcript can begin with the user's request that started the workflow, with the time of that request. Agents of two runs were recorded as started then; the agent's own task is the line that names its run and phase.
+
 ## Unverified
 
+- How auto mode counts a schema's characters, and what it does from 2027-02-16. The pieces are kept under 3,000 so that a different way of counting still fits.
 - Behavior when an account cannot use an agent's frontmatter model (for example `fable`). The workflow retries such a call on the session model (`inherit`), which we verified works, but we could not reproduce an unavailable frontmatter model.
 - Plugin workflows on the Pro plan with workflows disabled. We rely on the documented error and tell the user how to enable them.
 - `resumeFromRunId` with a plugin workflow name. areteloop's resume does not depend on it.

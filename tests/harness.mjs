@@ -1,10 +1,12 @@
 // Runs the areteloop workflows outside Claude Code with mocked runtime globals.
 // Mock agent outputs are validated against the schema the script passes,
-// the same way the real runtime validates StructuredOutput.
+// the same way the real runtime validates StructuredOutput. Every schema is also measured against the
+// size auto mode allows from 2027-02-16 (#143): one over it would make the call resolve to null.
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { loadWorkflow, validate } from '../plugin/scripts/runtime.mjs'
+import { digest } from '../plugin/scripts/lib.mjs'
 
 const SCRIPT_PATH = fileURLToPath(new URL('../plugin/workflows/loop.js', import.meta.url))
 const ROADMAP_PATH = fileURLToPath(new URL('../plugin/workflows/milestones.js', import.meta.url))
@@ -20,6 +22,7 @@ function makeRuntime(responders, budget) {
   const logs = []
   const roleCounts = {}
   const workflows = []
+  const oversized = []
   const agent = async (prompt, opts = {}) => {
     if (budget && budget.tick) budget.tick()
     const role = (opts.agentType || '').replace(/^areteloop:/, '')
@@ -27,6 +30,8 @@ function makeRuntime(responders, budget) {
     const ctx = { prompt, opts, role, call: calls.length, roleCall: roleCounts[role] - 1, calls }
     const entry = { role, label: opts.label, phase: opts.phase, model: opts.model, isolation: opts.isolation, prompt }
     calls.push(entry)
+    const size = schemaChars(opts.schema)
+    if (size > MAX_SCHEMA_CHARS) oversized.push(`${role} (${opts.label}): ${size}`)
     let r = responders[role]
     if (r === undefined) throw new Error(`no mock for role ${role}`)
     if (Array.isArray(r)) r = r[Math.min(ctx.roleCall, r.length - 1)]
@@ -58,18 +63,43 @@ function makeRuntime(responders, budget) {
     return child(agent, parallel, pipeline, () => {}, m => logs.push(m), childArgs, budget, nested)
   }
   const nested = async () => { throw new Error('nesting is one level only') }
-  return { agent, parallel, pipeline, workflow, calls, logs, workflows }
+  return { agent, parallel, pipeline, workflow, calls, logs, workflows, oversized }
+}
+
+// What the plugin hook makes of the recorder's pieces: each complete value with its run stamp.
+function assembled(recorded) {
+  const byId = new Map()
+  for (const c of recorded.filter(c => c.result)) {
+    const { run, ...part } = c.result
+    const g = byId.get(part.id) || { run, texts: Array(part.count).fill(null) }
+    byId.set(part.id, g)
+    if (part.index === 0) g.run = run
+    g.texts[part.index] = /^piece: ([^]*) :end$/.exec(part.text)[1]
+  }
+  return [...byId].filter(([, g]) => g.texts.every(t => t !== null)).map(([id, g]) => {
+    const text = g.texts.join('')
+    if (digest(text) !== id) throw new Error('the workflow and lib.mjs compute different digests')
+    return { run: g.run, ...JSON.parse(text) }
+  })
 }
 
 async function execute(path, args, responders, budget) {
   const rt = makeRuntime(responders, budget)
   const fn = loadScript(path)
   const result = await fn(rt.agent, rt.parallel, rt.pipeline, () => {}, m => rt.logs.push(m), args, budget, rt.workflow)
+  // Checked here, not where it happens: the workflows treat an agent() error as a failed attempt.
+  if (rt.oversized.length) throw new Error(`schemas over ${MAX_SCHEMA_CHARS} characters: ${rt.oversized.join('; ')}`)
   // The recorder is bookkeeping, not work: keep it out of the call list that scenarios assert on.
   const recorded = rt.calls.filter(c => c.role === 'recorder')
   const work = rt.calls.filter(c => c.role !== 'recorder')
-  return { result, calls: work, recorded, logs: rt.logs, roles: work.map(c => c.role), workflows: rt.workflows }
+  return { result, calls: work, recorded, records: assembled(recorded), logs: rt.logs, roles: work.map(c => c.role), workflows: rt.workflows }
 }
+
+// 4,096 characters without descriptions (https://code.claude.com/docs/en/workflows.md).
+export const MAX_SCHEMA_CHARS = 4096
+const withoutDescriptions = s => (Array.isArray(s) ? s.map(withoutDescriptions)
+  : s && typeof s === 'object' ? Object.fromEntries(Object.entries(s).filter(([k, v]) => !(k === 'description' && typeof v === 'string')).map(([k, v]) => [k, withoutDescriptions(v)])) : s)
+export const schemaChars = schema => JSON.stringify(withoutDescriptions(schema)).length
 
 const DEFAULT_BUDGET = { total: null, spent: () => 0, remaining: () => Infinity }
 

@@ -617,9 +617,10 @@ test('property: the shipper is called only after a PASS verdict in the same run'
 })
 
 test('the final report is handed to the recorder as a schema constant', async () => {
-  const { result, recorded } = await runLoop(baseArgs(), happy())
+  const { result, recorded, records } = await runLoop(baseArgs(), happy())
   assert.equal(recorded.length, 1)
-  const report = recorded[0].result.report
+  assert.equal(records.length, 1)
+  const report = records[0].report
   assert.equal(report.status, result.status)
   assert.equal(report.terminationReason, 'quality_gate_passed')
   assert.deepEqual(report.nextSteps, result.nextSteps)
@@ -1581,23 +1582,6 @@ test('a check the builder finds broken goes back to the planner once, instead of
   assert.equal(unknown.result.terminationReason, 'build_failed')
 })
 
-test('the report a recorder copies ends with its nested values, the summary last', async () => {
-  // Real runs: the recorder's model often closed the summary too late, moving later keys inside it.
-  let constant = null
-  const capture = ({ opts }) => { constant = opts.schema.properties.report.const; return { report: constant } }
-  const r = await runLoop(baseArgs(), happy({ recorder: capture }))
-  assert.equal(r.result.terminationReason, 'quality_gate_passed')
-  const keys = Object.keys(constant)
-  const nested = keys.filter(k => constant[k] && typeof constant[k] === 'object')
-  assert.equal(keys.at(-1), 'summary')
-  assert.deepEqual(keys.slice(keys.length - nested.length), nested, `scalars first: ${keys.join(', ')}`)
-  const noCheckpoint = { needed: false, showUser: '', question: '' }
-  const roadmap = { summary: 'one step', milestones: [{ id: 'M1', title: 'M1', goal: 'M1', scope: ['M1'], acceptanceOutline: ['M1'], userOutcome: '', dependsOn: [], checksRiskiestAssumption: false, checkpoint: noCheckpoint }], questions: [], riskiestAssumption: { statement: '', why: '', cheapCheck: '' }, qualityDependent: false, openEnded: false, problems: [] }
-  const rm = await runRoadmap({ ...baseArgs({ specPath: 'docs/SPEC.md' }), requirement: undefined, auto: true }, happy({ roadmapper: roadmap, recorder: capture }))
-  assert.equal(rm.result.terminationReason, 'quality_gate_passed', rm.result.detail)
-  assert.equal(Object.keys(constant).at(-1), 'summary')
-})
-
 test('a check the machine kept from running stops the run, at baseline or in the Test phase, and no builder is sent after it (#111)', async () => {
   const ui = { name: 'ui', command: 'xcodebuild test -scheme AppUITests', kind: 'test', required: true }
   const unit = { name: 'unit', command: 'npm test', kind: 'test', required: true }
@@ -2051,4 +2035,42 @@ test('/areteloop:test and the default "always" never ask', async () => {
     const r = await runLoop(baseArgs(bad), happy())
     assert.equal(r.result.terminationReason, 'invalid_args', JSON.stringify(bad))
   }
+})
+
+// ---------------------------------------------------------------------------
+// Records within the schema size auto mode allows (#143)
+// ---------------------------------------------------------------------------
+
+const consts = opts => Object.fromEntries(Object.entries(opts.schema.properties).filter(([k]) => k !== 'run').map(([k, v]) => [k, v.const]))
+// About 25 KB: quotes, line breaks, backslashes and characters outside the basic plane, as real reports have.
+const longCriteria = Array.from({ length: 90 }, (_, i) => ({ id: `AC-${i + 1}`, description: `when "x${i}" \\ is given 🙂,\nit prints a line long enough to make the report as large as real ones are, or a bit larger than that, 그리고 한글도 있다`, verification: 'npm test', required: true }))
+// Quotes take four characters each in the schema, twice what they take in the text that is cut.
+longCriteria.push({ ...longCriteria[0], id: 'AC-91', description: '"'.repeat(3000) })
+const longReport = over => happy({ definer: spec({ acceptanceCriteria: longCriteria }), judge: verdict('PASS', { criteria: longCriteria.map(c => ({ id: c.id, status: 'met', evidence: 'test' })) }), ...over })
+
+test('a long report is recorded in pieces, each within the schema size auto mode allows, that make up the same report (#143)', async () => {
+  // The harness refuses any schema over the limit, in every test.
+  const { result, recorded, records } = await runLoop(baseArgs(), longReport())
+  assert.equal(result.terminationReason, 'quality_gate_passed', result.detail)
+  assert.equal(result.recorded, true)
+  assert.ok(recorded.length > 5, `${recorded.length} pieces`)
+  assert.deepEqual(recorded.map(r => r.label), recorded.map((_, i) => `record report ${i + 1}/${recorded.length}`))
+  assert.ok(recorded.every(r => r.result.text.isWellFormed()), 'no character is cut in two')
+  assert.equal(records.length, 1)
+  assert.deepEqual(records[0].report.summary, result.summary)
+  assert.ok(records[0].report.summary.acceptanceCriteria.some(c => c.includes('🙂,\n')))
+})
+
+test('a report with a piece that could not be recorded is not called recorded (#143)', async () => {
+  const pieces = ({ opts }) => (opts.schema.properties.index.const === 2 ? null : consts(opts))
+  const { result, recorded, logs } = await runLoop(baseArgs(), longReport({ recorder: pieces }))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.recorded, false)
+  assert.deepEqual(recorded.filter(r => !r.result).map(r => r.model), ['haiku', 'inherit'], 'only that piece is tried again')
+  assert.ok(logs.some(l => /could not be recorded; pass the workflow result to `state\.mjs finish`/.test(l)))
+})
+
+test('both workflows record with the same code, which the hook\'s digest matches (#143)', () => {
+  const body = f => /^function pieceSchema\([\s\S]*?^async function recordPieces\([\s\S]*?^}$/m.exec(readFileSync(new URL(`../plugin/workflows/${f}.js`, import.meta.url), 'utf8'))[0]
+  assert.equal(body('loop'), body('milestones'))
 })

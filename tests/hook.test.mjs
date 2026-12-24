@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync, mkdirSync, readFileSync, existsSync, appendFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, appendFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { decide, record, screenOutput, expandWorkflowArgs, screenBudget, screenHead, summarizeTranscript, recordUsage, noteBashTiming, screenAttribution } from '../plugin/scripts/hook.mjs'
 import { prepare, storeWorkflowArgs, stop } from '../plugin/scripts/state.mjs'
-import { redact } from '../plugin/scripts/lib.mjs'
+import { redact, digest } from '../plugin/scripts/lib.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 
 process.env.CLAUDE_CONFIG_DIR = '/nonexistent-areteloop-test'
@@ -453,6 +453,74 @@ test('recording the workflow report finalizes the run without any later command'
   } finally { r.cleanup() }
 })
 
+// A recorder's outputs for a value split into pieces of `size` characters (loop.js recordPieces).
+function piecesOf(runId, phase, value, size = 40) {
+  const text = JSON.stringify(value)
+  const texts = text.match(new RegExp(`[^]{1,${size}}`, 'gu'))
+  return texts.map((t, index) => ({ run: { runId, phase, iteration: 0 }, id: digest(text), index, count: texts.length, text: `piece: ${t} :end` }))
+}
+const lines = f => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [])
+
+test('a record that arrives in pieces, in any order, becomes one event when the last one is there (#143)', () => {
+  const r = repoWithRun({ verdict: null })
+  try {
+    const dir = dirname(r.events)
+    const send = tool_input => record({ hook_event_name: 'PostToolUse', tool_name: 'StructuredOutput', cwd: r.dir, agent_type: 'areteloop:recorder', tool_input })
+    const value = { result: { milestone: 'M1', gatePassed: true, detail: 'a "quoted" line\nand 🙂 more, with a token ghp_abcdefghijklmnopqrstuvwxyz0123456789' } }
+    const p = piecesOf(r.runId, 'milestone', value)
+    assert.ok(p.length > 3)
+    for (const x of [p[2], ...p.slice(3), p[0], p[0]]) send(x)
+    assert.deepEqual(lines(r.events), [], 'nothing is recorded while a piece is missing')
+    send(p[1])
+    const [e, ...rest] = lines(r.events)
+    assert.deepEqual(rest, [])
+    assert.deepEqual([e.role, e.phase], ['recorder', 'milestone'])
+    assert.equal(e.output.result.gatePassed, true)
+    assert.match(e.output.result.detail, /^a "quoted" line\nand 🙂 more/)
+    assert.doesNotMatch(JSON.stringify(e), /ghp_abc/, 'redacted as a whole, though a piece boundary may cut a secret')
+    assert.ok(!existsSync(join(dir, 'pieces', p[0].id)), 'the pieces are gone')
+    // Pieces of another value never complete this one.
+    const other = piecesOf(r.runId, 'milestone', { result: { ...value.result, milestone: 'M2' } })
+    send(p[0])
+    for (const x of other.slice(1)) send(x)
+    assert.equal(lines(r.events).length, 1)
+    // Pieces that are not what the workflow sends are ignored; other roles cannot record any.
+    for (const bad of [{ id: '../../x' }, { index: -1 }, { index: 99 }, { count: 0 }, { count: 1.5 }, { text: 'no marks' }]) {
+      const before = readdirSync(join(dir, 'pieces'), { recursive: true }).sort()
+      send({ ...p[0], ...bad })
+      assert.deepEqual(readdirSync(join(dir, 'pieces'), { recursive: true }).sort(), before, JSON.stringify(bad))
+      assert.ok(p[0].text.includes(readFileSync(join(dir, 'pieces', p[0].id, '0'), 'utf8')), 'the piece already there is not replaced')
+      assert.deepEqual(readdirSync(dirname(dir)), [r.runId], 'nothing is written outside the run')
+    }
+    const one = piecesOf(r.runId, 'milestone', { result: { milestone: 'M3', gatePassed: true } }, 1000)[0]
+    record({ tool_name: 'StructuredOutput', cwd: r.dir, agent_type: 'areteloop:builder', tool_input: one })
+    assert.ok(!lines(r.events).some(x => x.output.result && x.output.result.milestone === 'M3'))
+    assert.throws(() => send({ ...one, text: one.text.replace('M3', 'M4') }), /do not make up the value/)
+    assert.ok(!lines(r.events).some(x => x.output.result && x.output.result.milestone === 'M4'))
+  } finally { r.cleanup() }
+})
+
+test('recorders that finish at the same time record a report once, and finalize the run (#143)', async () => {
+  const r = tempRepo()
+  try {
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    const dir = join(r.dir, '.git', 'areteloop', 'runs', a.runId)
+    const report = { status: 'ready', terminationReason: 'quality_gate_passed', nextSteps: Array.from({ length: 12 }, (_, i) => `step ${i} of the list`) }
+    // A leftover of a record that never became complete.
+    mkdirSync(join(dir, 'pieces', '0123456789abcdef'), { recursive: true })
+    await Promise.all(piecesOf(a.runId, 'report', { report }).map(tool_input => new Promise((resolve, reject) => {
+      const c = spawn('node', [HOOK], { stdio: ['pipe', 'inherit', 'inherit'] })
+      c.on('error', reject)
+      c.on('close', resolve)
+      c.stdin.end(JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'StructuredOutput', cwd: r.dir, agent_type: 'areteloop:recorder', tool_input }))
+    })))
+    assert.equal(lines(join(dir, 'events.jsonl')).filter(e => e.role === 'recorder').length, 1)
+    assert.equal(lines(join(dir, 'results.jsonl')).length, 1)
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).nextSteps, report.nextSteps)
+    assert.ok(!existsSync(join(dir, 'pieces')), 'no piece is left')
+  } finally { r.cleanup() }
+})
+
 test('read-only roles may pipe through tee or redirect to terminal streams, never into files', () => {
   // Found in a real roadmap run: a planned check used `tee /dev/stderr`, and blocking it made the tester improvise.
   for (const c of ["node --test 2>&1 | tee /dev/stderr | grep -Eq '^. pass [1-9]'", 'npm test > /dev/stdout', 'npm test 2> /dev/stderr', 'npm test | tee /dev/null', 'echo x >&2', 'npm test 1>/dev/fd/2']) {
@@ -657,6 +725,13 @@ test('an agent\'s transcript is summarized once per API response, with each comm
   // A transcript without areteloop's stamp is not attributed to any run.
   assert.equal(summarizeTranscript(transcript('20261129-000000-abcd').replace(/areteloop run/, 'some run')), null)
   assert.equal(summarizeTranscript('garbage\n{}'), null)
+})
+
+test('an agent starts when it gets its own task, not when the request relayed before it was typed (#144)', () => {
+  const relayed = { type: 'user', timestamp: '2026-12-01T12:00:00.000Z', message: { role: 'user', content: '[Workflow harness] The harness relays, verbatim, the user request that triggered this workflow:\n  /areteloop:roadmap docs/SPEC.md' } }
+  const u = summarizeTranscript(JSON.stringify(relayed) + '\n' + transcript('20261129-000000-abcd'))
+  assert.equal(u.startedAt, '2026-12-01T13:47:30.000Z')
+  assert.equal(u.endedAt, '2026-12-01T13:47:56.000Z')
 })
 
 test('SubagentStop records an areteloop agent\'s usage in its run, and prints nothing', () => {

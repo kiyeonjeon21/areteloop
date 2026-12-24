@@ -154,6 +154,17 @@ export function readJSONL(path) {
     .filter(Boolean)
 }
 
+// The digest workflows give the text they record in pieces (loop.js recordPieces).
+export function digest(text) {
+  let a = 0x811c9dc5
+  let b = 0x1b873593
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193)
+    b = Math.imul(b ^ text.charCodeAt(i), 0x5bd1e995) ^ (b >>> 15)
+  }
+  return [a, b].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
 export function listRuns(root) {
   const dir = runsDir(root)
   if (!existsSync(dir)) return []
@@ -475,7 +486,12 @@ export function summarizeTranscript(text) {
     if (e.type === 'user' && !stamp) {
       const text = typeof m.content === 'string' ? m.content : blocks.filter(b => b && b.type === 'text').map(b => b.text).join('\n')
       const s = STAMP.exec(text || '')
-      if (s) stamp = { runId: s[1], phase: s[2], iteration: s[3] === undefined ? null : Number(s[3]), milestone: s[4] || null }
+      if (s) {
+        // The agent starts with its own task. Claude Code may put the user's request that started the
+        // workflow before it, with the time of that request (#144).
+        first = at
+        stamp = { runId: s[1], phase: s[2], iteration: s[3] === undefined ? null : Number(s[3]), milestone: s[4] || null }
+      }
     }
     if (e.type === 'assistant' && typeof m.id === 'string' && m.usage && typeof m.usage === 'object') {
       const prev = messages.get(m.id) || {}
