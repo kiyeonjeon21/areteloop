@@ -2117,3 +2117,28 @@ test('a FAIL stays a FAIL when the judge blocks no unrelated change (#142)', asy
   assert.equal(result.gatePassed, false)
   assert.ok(result.unresolved.includes('judge verdict FAIL'))
 })
+
+// ---------------------------------------------------------------------------
+// What the project says about checking its work (#145)
+// ---------------------------------------------------------------------------
+
+test('the roles that observe or review are told to read the project\'s guides at the base commit, and no one else is (#145)', async () => {
+  const projectGuides = { verify: ['.claude/skills/verify/SKILL.md'], review: ['REVIEW.md', 'api/REVIEW.md'] }
+  const seen = calls => Object.fromEntries(calls.map(c => [c.role, [/\.claude\/skills\/verify\/SKILL\.md/.test(c.prompt), /REVIEW\.md, api\/REVIEW\.md/.test(c.prompt)]]))
+  const { result, calls } = await runLoop(baseArgs({ projectGuides }), happy())
+  assert.equal(result.status, 'ready', result.detail)
+  const by = seen(calls)
+  assert.deepEqual([by.definer, by.builder, by.judge], [[true, false], [true, false], [true, false]])
+  assert.deepEqual(by.reviewer, [false, true])
+  for (const role of ['planner', 'tester', 'simplifier', 'shipper']) assert.deepEqual(by[role], [false, false], role)
+  for (const role of ['definer', 'builder', 'judge', 'reviewer']) assert.ok(calls.find(c => c.role === role).prompt.includes(`git show ${baseArgs().repo.baseSha}:<path>`), role)
+  const light = await runLoop(baseArgs({ projectGuides, path: 'auto' }), happy({ scoper: { size: 'small', sizeReason: 'one function', spec: spec(), plan: plan() } }))
+  assert.deepEqual(seen(light.calls).scoper, [true, false])
+  // One kind alone brings in only its own section.
+  const only = await runLoop(baseArgs({ projectGuides: { verify: [], review: ['REVIEW.md'] } }), happy())
+  assert.ok(!only.calls.some(c => /How the project says to check its work/.test(c.prompt)))
+  // Paths go into prompts next to a shell command, so nothing else is accepted.
+  for (const bad of [{ verify: ['a b'], review: [] }, { verify: [] }, 'REVIEW.md', { verify: [], review: ['$(x)'] }]) {
+    assert.equal((await runLoop(baseArgs({ projectGuides: bad }), happy())).result.terminationReason, 'invalid_args', JSON.stringify(bad))
+  }
+})

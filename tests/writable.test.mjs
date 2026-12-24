@@ -760,3 +760,11 @@ test('across several writable repositories the slow checks stay in every pass (i
   const order = calls.filter(c => ['tester', 'reviewer'].includes(c.role) && !/^baseline/.test(c.label)).map(c => c.label)
   assert.deepEqual(order.slice(0, 3), ['test #1', 'test #1, slow checks', 'review #1'])
 })
+
+test('the project\'s guides are the primary repository\'s: a builder of another repository is not sent to them (#145)', async () => {
+  const projectGuides = { verify: ['.claude/skills/verify/SKILL.md'], review: ['REVIEW.md'] }
+  const { calls } = await runLoop(baseArgs({ projectGuides, repos: REPOS, dependencies: [{ consumer: 'app', provider: 'lib' }] }), happy({ planner: twoRepoPlan(), builder: byRepo, tester: tested(sha(3)) }))
+  const builds = calls.filter(c => c.role === 'builder')
+  assert.deepEqual(builds.map(c => [c.result.repo, /skills\/verify\/SKILL\.md/.test(c.prompt)]), [['lib', false], ['app', true]])
+  assert.match(builds[1].prompt, /see whether it works \(in the primary repository\): \.claude/)
+})

@@ -316,6 +316,7 @@ async function shipFinal(m, index, total) {
     ...(A.screenGo ? { screenGo: true } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
+    ...(A.projectGuides ? { projectGuides: A.projectGuides } : {}),
     milestone: { id: m.id, title: m.title, index, total, last: true },
     carriedChecks: S.carriedChecks,
     completedMilestones: S.roadmap.milestones.filter(x => S.passed.has(x.id) && x.id !== m.id).map(x => ({ id: x.id, title: x.title, goal: x.goal })),
@@ -344,6 +345,7 @@ async function runMilestone(m, index, total) {
     ...(A.screenGo && resume ? { screenGo: true } : {}),
     repo: Object.assign({}, REPO, { headSha: S.head }),
     ...(A.repos ? { repos: reposNow(), dependencies: A.dependencies } : {}),
+    ...(A.projectGuides ? { projectGuides: A.projectGuides } : {}),
     // A last milestone with a checkpoint does not ship yet: a person looks first (#71).
     milestone: { id: m.id, title: m.title, index, total, last: index === total - 1 && !(m.checkpoint && m.checkpoint.needed) },
     carriedChecks: S.carriedChecks,

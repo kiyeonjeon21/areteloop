@@ -266,6 +266,20 @@ A harmless or useful one stays, and the report and `/areteloop:status` list it w
 Roadmap milestones always take the full path.
 When a run starts, areteloop shows what passed runs in the same repository took on each path (minutes, agent calls, output tokens), when there are any.
 
+## Telling agents how to check your project
+
+Two kinds of files, which Claude Code itself (the skill) and its Code Review (`REVIEW.md`) use too, tell areteloop's agents what you know about checking your project:
+
+- A skill named `verify` or `verify-<something>` (`.claude/skills/verify/SKILL.md`): how to start the product, sign in with test data, open the right screen, and what a working result looks like. The definer and scoper write how each user-visible change is observed so that it follows the skill, builders look at their own change that way before they finish, and the judge observes it that way.
+- `REVIEW.md`: what a review of the project should look for. The reviewer reads it. One in a subdirectory is about that directory and everything below it.
+
+Commit them before you start a run.
+Agents read them as they were in the commit the run started from, so nothing a run changes, on purpose or not, can change how that run is judged.
+They guide how the work is done; they do not change the gate.
+areteloop names at most 20 of each, those nearest the root, and warns when there are more.
+A path with a space or another character that a shell would need quoted is left out.
+In a run with several repositories, only the primary repository's files are used.
+
 ## Checks that cannot run
 
 A check is a command, and a command can be wrong in ways no code change fixes: the guard may refuse it, the shell may reject the command line, or its tool may reject its options.

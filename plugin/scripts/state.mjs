@@ -312,8 +312,35 @@ export function prepare(input, cwd) {
     return createRun(phase, input, facts, config)
   })()
   noteStartDir(root, out.runId, cwd)
-  if (warnings.length) out.warnings = warnings
+  const guides = projectGuides(root, out.repo.baseSha)
+  if (guides) {
+    out.projectGuides = { verify: guides.verify, review: guides.review }
+    if (guides.left) warnings.push(`The project has more verify skills or REVIEW.md files than areteloop tells its agents about: ${guides.left} left out.`)
+  }
+  // After what a resume or a standalone phase already had to say.
+  if (warnings.length) out.warnings = [...(out.warnings || []), ...warnings]
   return out
+}
+
+const MAX_GUIDES = 20
+
+// What the project itself says about checking its work (#145): skills named verify or verify-*, which
+// say how to run the product and look at it, and REVIEW.md files, which say what a review looks for.
+// Read from the commit the run started from, so nothing the run changes can change how it is judged;
+// only paths are passed on, and agents read them with `git show <base>:<path>`. Those nearest the
+// root come first. A path that would need quoting in a shell is left out.
+export function projectGuides(root, base) {
+  // Node's default of 1 MiB is a repository of about 10,000 files.
+  const out = git(['ls-tree', '-r', '-z', base], root, { allowFail: true, trim: false, maxBuffer: 256 * 1024 * 1024 })
+  if (!out) return null
+  const files = out.split('\0').map(l => /^100\d{3} blob \S+\t([\p{L}\p{N}._@+/-]+)$/u.exec(l)).filter(Boolean).map(m => m[1])
+  const depth = f => f.split('/').length
+  const pick = re => files.filter(f => re.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))
+  const verify = pick(/(^|\/)\.claude\/skills\/verify(-[^/]+)?\/SKILL\.md$/)
+  const review = pick(/(^|\/)REVIEW\.md$/)
+  if (!verify.length && !review.length) return null
+  const left = Math.max(0, verify.length - MAX_GUIDES) + Math.max(0, review.length - MAX_GUIDES)
+  return { verify: verify.slice(0, MAX_GUIDES), review: review.slice(0, MAX_GUIDES), left }
 }
 
 // Where this attempt starts: the session's working directory, which every agent the workflow

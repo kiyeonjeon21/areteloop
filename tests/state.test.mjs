@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, estimate, percentile, activeMs, answersText, budgetState, lastContributor, TOKEN_LIMITS } from '../plugin/scripts/state.mjs'
+import { prepare, finish, status, statusData, inspect, parseUserArgs, note, cleanupWorktrees, stop, diffSplit, runEstimate, estimate, percentile, activeMs, answersText, budgetState, lastContributor, projectGuides, TOKEN_LIMITS } from '../plugin/scripts/state.mjs'
 import { tempRepo, sh } from './helpers.mjs'
 import { ROLES } from '../plugin/scripts/lib.mjs'
 import { runRoadmap, happy, spec as specOut, plan as planOut, verdict } from './harness.mjs'
@@ -2046,5 +2046,66 @@ test('pieces of a record that never became complete are removed when the run sto
     leave()
     prepare({ phase: 'resume' }, r.dir)
     assert.ok(!existsSync(pieces), 'resume')
+  } finally { r.cleanup() }
+})
+
+// ---------------------------------------------------------------------------
+// What the project says about checking its work (#145)
+// ---------------------------------------------------------------------------
+
+test('prepare lists the project\'s verify skills and REVIEW.md files, as committed where the run started', () => {
+  const r = tempRepo()
+  const put = (path, text = 'x\n') => { mkdirSync(join(r.dir, path, '..'), { recursive: true }); writeFileSync(join(r.dir, path), text) }
+  const commit = () => { sh(r.dir, 'git', ['add', '-A', '-f']); sh(r.dir, 'git', ['commit', '-qm', 'more']) }
+  try {
+    assert.equal('projectGuides' in prepare({ phase: 'plan', requirement: 'x' }, r.dir), false, 'a project without them sees no difference')
+    put('packages/웹/.claude/skills/verify-ui/SKILL.md')
+    put('.claude/skills/verify/SKILL.md')
+    put('REVIEW.md')
+    put('packages/api/REVIEW.md')
+    // None of these is one.
+    for (const f of ['.claude/skills/verify/notes.md', '.claude/skills/verifying/SKILL.md', '.claude/skills/deploy/SKILL.md', 'docs/skills/verify/SKILL.md', 'docs/PREVIEW.md', 'a b/REVIEW.md', 'a$(touch x)/REVIEW.md']) put(f)
+    symlinkSync('../README.md', join(r.dir, 'docs', 'REVIEW.md'))
+    commit()
+    const expected = { verify: ['.claude/skills/verify/SKILL.md', 'packages/웹/.claude/skills/verify-ui/SKILL.md'], review: ['REVIEW.md', 'packages/api/REVIEW.md'] }
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    assert.deepEqual(a.projectGuides, expected)
+    assert.equal(a.warnings, undefined)
+    // What the run commits later does not count, in a resume either.
+    put('src/REVIEW.md')
+    sh(r.dir, 'git', ['rm', '-q', '.claude/skills/verify/SKILL.md'])
+    commit()
+    finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations' }, r.dir)
+    assert.deepEqual(prepare({ phase: 'resume' }, r.dir).projectGuides, expected)
+  } finally { r.cleanup() }
+})
+
+test('at most 20 of each are named, those nearest the root, with a warning that joins the others', () => {
+  const r = tempRepo()
+  try {
+    for (let i = 10; i < 35; i++) { mkdirSync(join(r.dir, `p${i}`, 'deep'), { recursive: true }); writeFileSync(join(r.dir, `p${i}`, 'deep', 'REVIEW.md'), 'x\n') }
+    writeFileSync(join(r.dir, 'REVIEW.md'), 'x\n')
+    mkdirSync(join(r.dir, 'z'))
+    writeFileSync(join(r.dir, 'z', 'REVIEW.md'), 'x\n')
+    sh(r.dir, 'git', ['add', '-A']); sh(r.dir, 'git', ['commit', '-qm', 'more'])
+    mkdirSync(join(r.dir, '.claude'))
+    writeFileSync(join(r.dir, '.claude', 'areteloop.json'), JSON.stringify({ notifyCommand: 'true' }))
+    sh(r.dir, 'git', ['add', '-A']); sh(r.dir, 'git', ['commit', '-qm', 'config'])
+    const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
+    assert.equal(a.projectGuides.review.length, 20)
+    assert.deepEqual(a.projectGuides.review.slice(0, 3), ['REVIEW.md', 'z/REVIEW.md', 'p10/deep/REVIEW.md'])
+    assert.match(a.warnings.join('\n'), /more verify skills or REVIEW\.md files than areteloop tells its agents about: 7 left out/)
+    assert.match(a.warnings.join('\n'), /notifyCommand is ignored here/)
+  } finally { r.cleanup() }
+})
+
+test('a repository whose list of files is over 1 MiB still has its guides', () => {
+  const r = tempRepo()
+  try {
+    const blob = sh(r.dir, 'git', ['rev-parse', 'HEAD:README.md'])
+    const input = Array.from({ length: 5000 }, (_, i) => `100644 blob ${blob}\t${'n'.repeat(200)}${i}\n`).join('') + `100644 blob ${blob}\tREVIEW.md\n`
+    const tree = execFileSync('git', ['mktree'], { cwd: r.dir, input, encoding: 'utf8' }).trim()
+    const commit = sh(r.dir, 'git', ['commit-tree', '-m', 'big', tree])
+    assert.deepEqual(projectGuides(r.dir, commit), { verify: [], review: ['REVIEW.md'], left: 0 })
   } finally { r.cleanup() }
 })
