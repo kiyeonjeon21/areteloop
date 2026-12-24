@@ -284,7 +284,8 @@ test('finish stores a redacted result, clears the active run and reports', () =>
   try {
     const a = prepare({ phase: 'all', requirement: 'x' }, r.dir)
     addEvent(r.dir, a.runId, { role: 'judge', phase: 'judge', iteration: 1, output: { verdict: 'FAIL', rootCause: 'implementation' } })
-    const text = finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations', detail: 'token=ghp_abcdefghijklmnopqrstuvwxyz0123', unresolved: ['check test failed: t1'], nextSteps: ['fix it'], spec: { big: true } }, r.dir)
+    const text = finish(a.runId, { status: 'stopped', terminationReason: 'max_iterations', detail: 'token=ghp_abcdefghijklmnopqrstuvwxyz0123', unresolved: ['check test failed: t1'], nextSteps: ['fix it'], summary: { remarks: ['unrelated change: a free port (useful)'] }, spec: { big: true } }, r.dir)
+    assert.match(text, /which the judge let stay \(keep or revert them yourself\):\n  - unrelated change: a free port \(useful\)/)
     assert.match(text, /Status: stopped \(max_iterations\)/)
     assert.match(text, /Judge verdicts: #1 FAIL/)
     assert.match(text, /check test failed: t1/)

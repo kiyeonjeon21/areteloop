@@ -85,7 +85,7 @@ Then report:
 - for a roadmap: `milestones` (each with its state) and `summary.milestoneGoals`, and `summary.riskiestAssumption`, `summary.qualityWarning` and `summary.checkpoints` when present; for an open-ended request, `summary.problems` too, and ask which ones to fix (the answer goes to `/areteloop:resume`);
 - for `needs_review`: what to look at and the question, from the detail and `nextSteps`, and that their answer goes to `/areteloop:resume`;
 - for `screen_checks_waiting`: which checks will take the screen, keyboard and mouse and for about how long, from the detail, and that `/areteloop:resume` runs them when the machine is free;
-- otherwise: `summary.userVisibleChanges` (what users will notice, with the judge's status), `summary.verification`, `summary.findings` and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
+- otherwise: `summary.userVisibleChanges` (what users will notice, with the judge's status), `summary.verification`, `summary.findings`, `summary.remarks` (changes nobody asked for that the judge let stay, for the user to keep or revert) and `summary.verdict` where present, and `ship.prUrl` if a pull request was opened;
 - `unresolved`, `preexistingFailures` and `nextSteps`;
 - where the evidence is: `/areteloop:status` prints it, with how much of the change is product code and how much tests.
 

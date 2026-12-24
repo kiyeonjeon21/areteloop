@@ -2074,3 +2074,46 @@ test('both workflows record with the same code, which the hook\'s digest matches
   const body = f => /^function pieceSchema\([\s\S]*?^async function recordPieces\([\s\S]*?^}$/m.exec(readFileSync(new URL(`../plugin/workflows/${f}.js`, import.meta.url), 'utf8'))[0]
   assert.equal(body('loop'), body('milestones'))
 })
+
+// ---------------------------------------------------------------------------
+// Changes nobody asked for (#142)
+// ---------------------------------------------------------------------------
+
+const pinned = { change: 'test/e2e.test.js: pins the clock', blocking: false, reason: 'harmless: the test failed at some times of day' }
+const extraFlag = { change: 'src/cli.js: a --color flag', blocking: true, reason: 'new product behavior nobody asked for' }
+
+test('a change nobody asked for that the judge lets stay does not close the gate, and the report lists it (#142)', async () => {
+  const factory = { change: 'src/sum.js: a helper used once', blocking: false, reason: 'reads well' }
+  const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ judge: verdict('PASS', { unrelatedChanges: [pinned], unjustifiedComplexity: [factory] }), shipper: shipped() }))
+  assert.equal(result.status, 'ready', result.detail)
+  assert.equal(result.iterations, 1)
+  assert.ok(calls.some(c => c.role === 'shipper'), 'it ships')
+  assert.equal(calls.filter(c => c.role === 'builder').length, 1, 'nothing is reverted')
+  assert.deepEqual(result.unresolved, [])
+  assert.deepEqual(result.summary.remarks, [
+    'unrelated change: test/e2e.test.js: pins the clock (harmless: the test failed at some times of day)',
+    'complexity: src/sum.js: a helper used once (reads well)',
+  ])
+})
+
+test('an unrelated change or complexity the judge blocks closes the gate even on PASS, and only that is sent back (#142)', async () => {
+  for (const [list, title, reason] of [['unrelatedChanges', 'Remove an unrelated change', 'unrelated change'], ['unjustifiedComplexity', 'Remove unjustified complexity', 'unjustified complexity']]) {
+    const { result, calls } = await runLoop(baseArgs({ mode: 'pr' }), happy({ builder: [built(['T1']), built(['F1.1'], sha(3))], judge: [verdict('PASS', { [list]: [pinned, extraFlag] }), verdict('PASS')], shipper: shipped() }))
+    assert.equal(result.status, 'ready', `${list}: ${result.detail}`)
+    assert.equal(result.iterations, 2, list)
+    const fix = calls.filter(c => c.role === 'builder')[1].prompt
+    assert.match(fix, new RegExp(title))
+    assert.match(fix, /a --color flag\\nWhy it must not stay: new product behavior nobody asked for/)
+    assert.doesNotMatch(fix, /pins the clock/, list)
+    const held = await runLoop(baseArgs({ mode: 'pr', limits: { maxIterations: 1 } }), happy({ judge: verdict('PASS', { [list]: [pinned, extraFlag] }), shipper: never('shipper') }))
+    assert.equal(held.result.gatePassed, false, list)
+    assert.deepEqual(held.result.unresolved, [`${reason}: src/cli.js: a --color flag`])
+    assert.equal(held.result.summary.remarks.length, 1, 'only the change that may stay is a remark')
+  }
+})
+
+test('a FAIL stays a FAIL when the judge blocks no unrelated change (#142)', async () => {
+  const { result } = await runLoop(baseArgs({ limits: { maxIterations: 1 } }), happy({ judge: verdict('FAIL', { unrelatedChanges: [pinned] }), shipper: never('shipper') }))
+  assert.equal(result.gatePassed, false)
+  assert.ok(result.unresolved.includes('judge verdict FAIL'))
+})
