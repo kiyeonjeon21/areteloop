@@ -4,6 +4,21 @@
 
 All notable changes to this project are listed here.
 
+## [0.19.0] - 2026-12-24
+
+### Features
+
+- **guides:** Use the project's verify skills and REVIEW.md, as committed before the run (#149)
+
+### Bug fixes
+
+- **recorder:** Record reports in pieces that fit auto mode's schema limit, and time agents from their own task (#147)
+- **gate:** A change the judge lets stay no longer closes the gate (#148)
+
+### Documentation
+
+- Record runs 66 to 69, and set version 0.19.0
+
 ## [0.18.0] - 2026-12-22
 
 ### Features
