@@ -30,6 +30,18 @@ The judge now decides for each one whether it must go, and says why; the ones th
 
 **Rejected.** Letting the lists close the gate only when the verdict is not PASS: a risky unrelated change would pass whenever the judge forgot to fail it, and no decision about it would be recorded.
 
+## The project's own guides are read at the base commit
+
+**Choice.** `prepare` lists the project's `verify` and `verify-*` skills and its `REVIEW.md` files in the commit the run started from, and passes only their paths on.
+The definer, scoper, builder, judge and reviewer are told to read them with `git show <base>:<path>` ([#145](https://github.com/kiyeonjeon21/areteloop/issues/145)).
+
+**Why.** People write down how their product is started and looked at once; without it each run's agents work it out again, or observe less.
+A judge must not read its instructions from the files it judges: a builder may edit them, so the version from before the run is the one that counts.
+The commit never changes, so a resume finds the same files without any stored state.
+
+**Rejected.** Putting their text into the prompts: it would be repeated in every call, and most of it does not concern the change at hand.
+Giving agents the Skill tool: it loads the working tree's version.
+
 ## Ship is unreachable without PASS, twice over
 
 **Choice.** `ship()` is called only from the passing branch, and also throws if the gate it receives is not passing.

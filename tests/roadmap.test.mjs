@@ -738,3 +738,13 @@ test('what the judge let stay in any milestone is in the roadmap\'s report, with
   assert.equal(result.status, 'ready', result.detail)
   assert.deepEqual(result.summary.remarks, ['M1 unrelated change: a free port in test/server.js (useful)'])
 })
+
+test('every milestone, and shipping a finished roadmap, gets the project\'s guides (#145)', async () => {
+  const projectGuides = { verify: ['.claude/skills/verify/SKILL.md'], review: [] }
+  const { workflows } = await runRoadmap(roadmapArgs({ projectGuides }), milestoneResponders())
+  assert.deepEqual(workflows.map(w => w.args.projectGuides), [projectGuides, projectGuides, projectGuides])
+  const last = await runRoadmap(roadmapArgs({
+    projectGuides, roadmap: roadmapOut(['M1', 'M2']), passedMilestones: [{ id: 'M1' }, { id: 'M2' }], afterCheckpoint: true, finalMilestone: { id: 'M2', spec: spec(), plan: plan() },
+  }), milestoneResponders())
+  assert.deepEqual(last.workflows.map(w => [w.args.phase, w.args.projectGuides]), [['ship', projectGuides]])
+})

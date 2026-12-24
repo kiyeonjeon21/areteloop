@@ -39,9 +39,9 @@ export function isEntry(moduleUrl) {
   }
 }
 
-export function git(args, cwd, { allowFail = false, trim = true } = {}) {
+export function git(args, cwd, { allowFail = false, trim = true, maxBuffer } = {}) {
   try {
-    const out = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 })
+    const out = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, ...(maxBuffer ? { maxBuffer } : {}) })
     return trim ? out.trim() : out
   } catch (e) {
     if (allowFail) return null

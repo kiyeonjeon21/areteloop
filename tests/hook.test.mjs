@@ -1268,3 +1268,9 @@ test('a simplifier that renames code to a document has to list the code file too
     assert.equal(say(['long.md', 'src/long.js']), null)
   } finally { r.cleanup() }
 })
+
+test('read-only roles may read the project\'s guides at the base commit (#145)', () => {
+  for (const role of ['definer', 'scoper', 'judge', 'reviewer', 'builder']) {
+    for (const f of ['.claude/skills/verify/SKILL.md', 'packages/웹/REVIEW.md']) assert.equal(bash(role, `git show ${'a'.repeat(40)}:${f}`), null, `${role} ${f}`)
+  }
+})

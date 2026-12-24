@@ -72,8 +72,11 @@ test('commits made on a run branch while the run was stopped are kept, reported,
     const r = builtAndStopped(t)
     const theirs = commit(t.lib, 'theirs.txt')
     assert.match(status(r.runId, t.app), /Changed in the repositories since the run last worked in them[^\n]*:\n  - Repository "lib": its run branch areteloop\/\S+ has 1 commit\(s\) after \w+ that the run did not make\./)
+    // A warning about the configuration does not replace what the resume has to say.
+    writeFileSync(join(t.app, '.claude', 'areteloop.json'), JSON.stringify({ notifyCommand: 'true' }))
     const resumed = prepare(parseUserArgs('resume', ''), t.app)
     assert.match(resumed.warnings.join('\n'), /Repository "lib": its run branch areteloop\/\S+ has 1 commit\(s\) after .* They are kept, and tested, reviewed and judged with the run's own changes\./)
+    assert.match(resumed.warnings.join('\n'), /notifyCommand is ignored here/)
     assert.deepEqual(resumed.completedTaskIds, ['T1', 'T2'], 'nothing was lost')
     assert.equal(resumed.repos.find(x => x.id === 'lib').headSha, theirs, 'the run continues from the branch as it is')
     assert.equal(head(t.lib), theirs, 'nothing was reverted')
