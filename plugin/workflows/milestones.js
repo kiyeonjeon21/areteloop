@@ -107,6 +107,7 @@ const S = {
   mergedChecks: [],
   changedChecks: [],
   readOnlyChecks: [],
+  remarks: [],
 }
 
 let RESULT
@@ -187,6 +188,7 @@ async function main() {
     for (const n of (res.summary && res.summary.mergedChecks) || []) if (!S.mergedChecks.includes(`${m.id} ${n}`)) S.mergedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.changedChecks) || []) if (!S.changedChecks.includes(`${m.id} ${n}`)) S.changedChecks.push(`${m.id} ${n}`)
     for (const n of (res.summary && res.summary.readOnlyChecks) || []) if (!S.readOnlyChecks.includes(`${m.id} ${n}`)) S.readOnlyChecks.push(`${m.id} ${n}`)
+    for (const n of (res.summary && res.summary.remarks) || []) if (!S.remarks.includes(`${m.id} ${n}`)) S.remarks.push(`${m.id} ${n}`)
     const rest = ms.length - i - 1
     // A person looks at what a checkpoint milestone produced before the rest is built, or before it
     // ships when it is the last one, even with --auto: when tests cannot judge the output, building on
@@ -569,6 +571,7 @@ function report(status, reason, detail) {
       mergedChecks: S.mergedChecks,
       changedChecks: S.changedChecks,
       readOnlyChecks: S.readOnlyChecks,
+      remarks: S.remarks,
       verdict: last && last.summary ? last.summary.verdict : '',
     },
     ship: last ? last.ship : null,

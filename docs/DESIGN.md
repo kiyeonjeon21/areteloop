@@ -16,7 +16,7 @@ An external runner using `claude -p`: an extra process and dependency for what t
 
 ## The gate is computed in code, and the judge can only add failures
 
-**Choice.** `gateOf()` passes only when every required check passed (or failed identically at the baseline), the working tree is clean, no blocking finding remains, every required acceptance criterion is `met` in the judge's evaluation, the judge lists no unrelated changes or unjustified complexity, and the verdict is PASS.
+**Choice.** `gateOf()` passes only when every required check passed (or failed identically at the baseline), the working tree is clean, no blocking finding remains, every required acceptance criterion is `met` in the judge's evaluation, the judge marks no unrelated change or unjustified complexity as blocking, and the verdict is PASS.
 When objective checks fail, the reviewer and judge are not called at all.
 
 **Why.** "Evidence over claims": an LLM verdict must never override a failing test.
@@ -25,6 +25,10 @@ The judge's confidence score is recorded but has no effect.
 **Also.** A tester report of `passed` with a non-zero exit code is treated as failed.
 A planned check the tester did not report is treated as an error.
 A review finding blocks only when it is `critical` or `high`, marked blocking, and carries evidence and a file.
+Up to and including 0.18.0, every unrelated change the judge listed closed the gate and was reverted, even one it called harmless: in 7 of 236 recorded verdicts a PASS was held back that way, and in 4 of them nothing else was wrong ([#142](https://github.com/kiyeonjeon21/areteloop/issues/142)).
+The judge now decides for each one whether it must go, and says why; the ones that may stay are listed in the report for the user.
+
+**Rejected.** Letting the lists close the gate only when the verdict is not PASS: a risky unrelated change would pass whenever the judge forgot to fail it, and no decision about it would be recorded.
 
 ## Ship is unreachable without PASS, twice over
 

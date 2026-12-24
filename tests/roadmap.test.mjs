@@ -730,3 +730,11 @@ test('a milestone that stops before checks that take the screen pauses the roadm
   // Later milestones know which carried checks take the screen.
   assert.deepEqual(resumed.workflows[1].args.carriedChecks.map(c => [c.name, c.usesScreen]), [['ui-M1', true]])
 })
+
+test('what the judge let stay in any milestone is in the roadmap\'s report, with its milestone (#142)', async () => {
+  let n = 0
+  const judge = () => verdict('PASS', { unrelatedChanges: ++n === 1 ? [{ change: 'a free port in test/server.js', blocking: false, reason: 'useful' }] : [] })
+  const { result } = await runRoadmap(roadmapArgs(), milestoneResponders({ judge }))
+  assert.equal(result.status, 'ready', result.detail)
+  assert.deepEqual(result.summary.remarks, ['M1 unrelated change: a free port in test/server.js (useful)'])
+})

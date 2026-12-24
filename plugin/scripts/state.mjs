@@ -2329,6 +2329,7 @@ export function status(runId, cwd, { asJson = false } = {}) {
     list('Checks of earlier milestones whose command was corrected (old -> new):', sum.changedChecks)
     list('Planned checks that cannot fail, given to the reviewer and judge to read instead:', sum.readOnlyChecks)
     list('Review findings:', sum.findings)
+    list('Changes nobody asked for, which the judge let stay (keep or revert them yourself):', sum.remarks)
     if (sum.verdict) lines.push(`Judge: ${sum.verdict.split('\n')[0].slice(0, 300)}`)
     if (result.preexistingFailures && result.preexistingFailures.length) {
       lines.push('Pre-existing failures (also failing before the run, not blocking):')

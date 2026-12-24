@@ -235,11 +235,18 @@ const REVIEW = obj({
 
 const SIMPLIFY = obj({ changed: bool, commitSha: { type: 'string', pattern: '^([0-9a-f]{7,40})?$', description: 'the sha of your commit; empty when nothing changed' }, filesChanged: strs, rationale: str })
 
+// What the judge reports about a change nobody asked for: only a blocking one closes the gate (#142).
+const REMARK = obj({
+  change: { type: 'string', description: 'the changed path or hunk, and what it does' },
+  blocking: { type: 'boolean', description: 'true only when the change must not stay' },
+  reason: { type: 'string', description: 'why it must not stay, or why it may' },
+})
+
 const JUDGE = obj({
   verdict: { type: 'string', enum: ['PASS', 'FAIL', 'BLOCKED'] },
   criteria: { type: 'array', items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, evidence: str }) },
-  unrelatedChanges: { type: 'array', items: str, description: 'changed paths or hunks that no task or criterion justifies' },
-  unjustifiedComplexity: strs,
+  unrelatedChanges: { type: 'array', items: REMARK, description: 'changed paths or hunks that no task or criterion justifies' },
+  unjustifiedComplexity: { type: 'array', items: REMARK },
   requiredFixes: { type: 'array', items: obj({ title: str, details: str, files: strs }) },
   rootCause: { type: 'string', enum: ['none', 'implementation', 'requirements', 'architecture', 'environment'] },
   rationale: str,
@@ -1421,8 +1428,8 @@ function gateOf(ev, blocking, judge) {
         const c = judge.criteria.find(x => x.id === ac.id)
         if (!c || c.status !== 'met') reasons.push(`acceptance criterion ${ac.id} ${c ? c.status : 'not evaluated'}`)
       }
-      for (const u of judge.unrelatedChanges) reasons.push(`unrelated change: ${u}`)
-      for (const u of judge.unjustifiedComplexity) reasons.push(`unjustified complexity: ${u}`)
+      for (const u of judge.unrelatedChanges.filter(x => x.blocking)) reasons.push(`unrelated change: ${u.change}`)
+      for (const u of judge.unjustifiedComplexity.filter(x => x.blocking)) reasons.push(`unjustified complexity: ${u.change}`)
       // Passing tests are not enough: what a user will notice must be seen to be true. Substitute
       // evidence counts only where the specification declared, up front, the user's constraint that
       // keeps it from being seen live.
@@ -1685,8 +1692,11 @@ function remediationTasks(ev, blocking, judge, it) {
         tasks.push({ id: next(), title: `Satisfy acceptance criterion ${c.id}`, description: c.evidence, files: [], dependsOn: [], acceptanceCriteria: [c.id] })
       }
     }
-    for (const u of judge.unrelatedChanges) {
-      tasks.push({ id: next(), title: 'Remove an unrelated change', description: `Revert this change, which no task or criterion justifies: ${u}`, files: [], dependsOn: [], acceptanceCriteria: [] })
+    for (const u of judge.unrelatedChanges.filter(x => x.blocking)) {
+      tasks.push({ id: next(), title: 'Remove an unrelated change', description: `Revert this change, which no task or criterion justifies: ${u.change}\nWhy it must not stay: ${u.reason}`, files: [], dependsOn: [], acceptanceCriteria: [] })
+    }
+    for (const u of judge.unjustifiedComplexity.filter(x => x.blocking)) {
+      tasks.push({ id: next(), title: 'Remove unjustified complexity', description: `Simplify this, which the specification does not need, without changing what it does for users: ${u.change}\nWhy it must not stay: ${u.reason}`, files: [], dependsOn: [], acceptanceCriteria: [] })
     }
   }
   if (!tasks.length) {
@@ -2597,6 +2607,11 @@ function summarize() {
     // A slow check that failed and then passed on its own: passed, but worth a look.
     flaky: t ? t.checks.filter(c => c.status === 'passed' && c.attempts > 1).map(c => `${c.name}: failed once, then passed when run on its own`) : [],
     findings: S.lastReview ? S.lastReview.findings.slice(0, 15).map(f => `${f.severity}${isBlocking(f) ? ' blocking' : ''} ${f.file}:${f.line} ${f.recommendation}`) : [],
+    // Changes nobody asked for that the judge let stay: the user decides about them.
+    remarks: S.lastJudge ? [
+      ...S.lastJudge.unrelatedChanges.filter(u => !u.blocking).map(u => `unrelated change: ${u.change} (${u.reason})`),
+      ...S.lastJudge.unjustifiedComplexity.filter(u => !u.blocking).map(u => `complexity: ${u.change} (${u.reason})`),
+    ] : [],
     verdict: S.lastJudge ? `${S.lastJudge.verdict}: ${clip(S.lastJudge.rationale, 600)}` : '',
   }
 }

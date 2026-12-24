@@ -258,6 +258,10 @@ If both agree, the run takes the light path: one build, then test, review and ju
 Otherwise the scoper's draft is dropped and the full path runs (definer, planner, and possibly parallel builds and simplify).
 The gate is the same on both paths: required checks, blocking review findings, acceptance criteria, user-visible changes and the judge's verdict.
 
+The judge also lists changes nobody asked for, and complexity the specification does not need, and decides for each whether it must go.
+One that must go (a change in product behavior, a new dependency, a weakened check, something your project's rules forbid) closes the gate and is sent back to be removed.
+A harmless or useful one stays, and the report and `/areteloop:status` list it with the judge's reason, so you can keep or revert it.
+
 `--light` takes the light path even when the work looks larger; `--full` skips the scoper. `path` in `areteloop.json` sets the default.
 Roadmap milestones always take the full path.
 When a run starts, areteloop shows what passed runs in the same repository took on each path (minutes, agent calls, output tokens), when there are any.
