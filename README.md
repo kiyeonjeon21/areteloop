@@ -138,6 +138,7 @@ This combination has not been tested.
 Optional.
 `~/.claude/areteloop.json` and `<repo>/.claude/areteloop.json` accept `mode`, `limits`, `models`, `path` and `allowCoAuthorTrailer`; flags override both.
 `<repo>/.claude/areteloop.json` and the untracked `<repo>/.claude/areteloop.local.json` also accept `multiRepo`, which registers other repositories a run may read or, with write access granted in the local file, change on their own run branches ([Other repositories](docs/USAGE.md#other-repositories)).
+`laneSeed` names build output, such as `["target"]`, that parallel builders start with instead of compiling every dependency again ([details](docs/USAGE.md#configuration)).
 `notifyCommand`, a command run when a run ends or stops, is read only from `~/.claude/areteloop.json`.
 
 | Setting | Default |

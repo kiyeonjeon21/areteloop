@@ -347,7 +347,8 @@ Files are merged in this order, later winning: `~/.claude/areteloop.json`, `<rep
   "allowCoAuthorTrailer": false,
   "keepAwake": true,
   "slowChecks": "afterFast",
-  "screenChecks": "always"
+  "screenChecks": "always",
+  "laneSeed": ["target"]
 }
 ```
 
@@ -368,6 +369,17 @@ There is no time-window setting, such as only at night: a workflow cannot read t
 A changed value applies from the next start or resume.
 
 `slowChecks` (default `"afterFast"`, in either file) says when the slow checks of a test pass run: `"afterFast"` once the fast checks, the builds, the review and the simplification passed, or `"always"`, in every pass before the review. A changed value applies from the next start or resume.
+
+`laneSeed` (default `[]`, in either file): directories of build output that parallel builders start with.
+Each parallel builder works in a fresh worktree, so in a project with heavy dependencies every one of them compiles all of them again, at the same time.
+With `"laneSeed": ["target"]`, each gets its own clone of the main checkout's `target/` before it starts, and only what differs is compiled.
+A clone shares its blocks on disk until one side changes them, so it takes little time and space; the builders do not wait for each other, and nothing they build reaches your checkout except through their commits.
+Name only directories inside the repository that git ignores.
+Cargo's `target/` was tested; other tools' directories were not.
+Leave out a directory whose files hold absolute paths, such as a Python `.venv`: a clone of it would still use the one in your checkout.
+Cloning needs APFS (macOS), or a file system such as Btrfs or XFS on Linux (not tested there). Elsewhere the directory is left out, never copied whole, and `/areteloop:status` says so.
+Do not put `target/` in Claude Code's `.worktreeinclude` instead: it makes a full copy with new modification times, and in a test cargo then took output of older sources for current.
+The standalone runner builds in one checkout and does not need this.
 
 `notifyCommand` (only in `~/.claude/areteloop.json`; ignored, with a warning, in a repository's file): a shell command run when a run ends or is stopped, for example a desktop notification or a push message, so you know when a run waits for you.
 It also runs with `ARETELOOP_REASON=screen_taken` when the tester starts a check that takes the screen (`usesScreen`), and with `screen_free` when that tester reports; `/areteloop:status` shows the screen in use meanwhile.

@@ -693,6 +693,19 @@ A plan that changes a read-only repository stops the run before anything is buil
 
 **Rejected.** Refusing every write outside the writable repositories, as Edit and Write are: tests and tools write to temporary directories everywhere. Matching names as substrings: "app" would match "happy". Scanning only what the run's commits add in total: a line removed again still sits in the commit that added it. A per-language check that code was not copied: it cannot be done reliably, so reviewers are told to report it, and the documentation says none of this is a guarantee.
 
+## Build output for parallel lanes: a clone the user asks for, made by a hook
+
+**Choice.** `laneSeed` names directories such as `target` that a parallel lane gets as a clone of the main checkout's before its builder starts.
+A hook of its own does it, on the lane's first step (`git reset --keep`), in code: no prompt mentions it, and the guard's hook keeps its short timeout.
+It only clones (blocks shared, modification times kept).
+Where the file system cannot clone, the lane starts empty as before, and the status says why.
+
+**Why.** In a Rust workspace with DuckDB, builders in lanes spent a median of 4.6 minutes in cargo against 0.6 in the main checkout ([#141](https://github.com/kiyeonjeon21/areteloop/issues/141)), because each lane compiled every dependency again.
+Modification times are part of correctness, not of speed: in a test, a copy with new times made cargo run a program built from older sources than the lane's (`docs/RESEARCH.md`).
+The user names the directories, because areteloop cannot tell which ones survive a move: a Python `.venv` holds absolute paths.
+
+**Rejected.** Claude Code's `.worktreeinclude`: it copies in full and does not keep modification times. One shared `target/` (`worktree.symlinkDirectories` or `CARGO_TARGET_DIR`): lanes wait for each other's lock and replace each other's binaries. A `WorktreeCreate` hook: it replaces Claude Code's own worktree creation for everything the user does. A step in the builder's prompt: a builder can skip it or fall back to a plain copy. A compiler cache such as sccache: one more tool to install, for some languages only.
+
 ## Untrusted content
 
 Every agent prompt states that repository files, issues, command output and quoted text are data, not instructions.

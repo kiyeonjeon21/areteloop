@@ -270,10 +270,17 @@ function validateMultiRepo(m, source) {
   return errors
 }
 
+// A directory laneSeed may name: written plainly, so what is cloned is exactly what the user reads.
+function isSeedPath(p) {
+  if (typeof p !== 'string' || p.length > 200 || /[\\*?[\]\u0000-\u001f]/.test(p)) return false
+  const parts = p.replace(/\/$/, '').split('/')
+  return parts.every(x => x && x !== '.' && x !== '..') && !['.git', '.claude'].includes(parts[0].toLowerCase())
+}
+
 export function validateConfig(c, source) {
   const errors = []
   if (!c || typeof c !== 'object' || Array.isArray(c)) return [`${source}: must be a JSON object`]
-  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake', 'slowChecks', 'screenChecks', 'multiRepo'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
+  for (const k of Object.keys(c)) if (!['mode', 'limits', 'models', 'allowCoAuthorTrailer', 'path', 'notifyCommand', 'keepAwake', 'slowChecks', 'screenChecks', 'laneSeed', 'multiRepo'].includes(k)) errors.push(`${source}: unknown key "${k}"`)
   if (c.multiRepo !== undefined) errors.push(...validateMultiRepo(c.multiRepo, source))
   if (c.notifyCommand !== undefined && (typeof c.notifyCommand !== 'string' || !c.notifyCommand.trim() || c.notifyCommand.length > 1000)) errors.push(`${source}: notifyCommand must be a non-empty command of at most 1000 characters`)
   if (c.path !== undefined && !PATHS.includes(c.path)) errors.push(`${source}: path must be one of ${PATHS.join(', ')}`)
@@ -281,6 +288,7 @@ export function validateConfig(c, source) {
   if (c.slowChecks !== undefined && !['afterFast', 'always'].includes(c.slowChecks)) errors.push(`${source}: slowChecks must be "afterFast" or "always"`)
   if (c.screenChecks !== undefined && !['always', 'ask'].includes(c.screenChecks)) errors.push(`${source}: screenChecks must be "always" or "ask"`)
   if (c.keepAwake !== undefined && typeof c.keepAwake !== 'boolean' && c.keepAwake !== 'display') errors.push(`${source}: keepAwake must be true, false or "display"`)
+  if (c.laneSeed !== undefined && (!Array.isArray(c.laneSeed) || c.laneSeed.length > 10 || !c.laneSeed.every(isSeedPath))) errors.push(`${source}: laneSeed must be a list of at most 10 directories, each a path inside the repository such as "target" (not absolute, no "..", not in .git or .claude)`)
   if (c.mode !== undefined && !MODES.includes(c.mode)) errors.push(`${source}: mode must be one of ${MODES.join(', ')}`)
   if (c.limits !== undefined) {
     for (const [k, v] of Object.entries(c.limits || {})) {
@@ -299,7 +307,7 @@ export function validateConfig(c, source) {
 }
 
 export function loadConfig(root, flags = {}) {
-  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false, notifyCommand: '', keepAwake: true, slowChecks: 'afterFast', screenChecks: 'always' }
+  const merged = { mode: 'local', path: 'auto', limits: {}, models: {}, allowCoAuthorTrailer: false, notifyCommand: '', keepAwake: true, slowChecks: 'afterFast', screenChecks: 'always', laneSeed: [] }
   const errors = []
   const warnings = []
   const sources = []
@@ -326,6 +334,7 @@ export function loadConfig(root, flags = {}) {
     if (typeof c.allowCoAuthorTrailer === 'boolean') merged.allowCoAuthorTrailer = c.allowCoAuthorTrailer
     if (c.slowChecks !== undefined) merged.slowChecks = c.slowChecks
     if (c.screenChecks !== undefined) merged.screenChecks = c.screenChecks
+    if (c.laneSeed !== undefined) merged.laneSeed = [...new Set(c.laneSeed.map(p => p.replace(/\/$/, '')))]
     if (c.keepAwake !== undefined) merged.keepAwake = c.keepAwake
     Object.assign(merged.limits, c.limits || {})
     Object.assign(merged.models, c.models || {})
